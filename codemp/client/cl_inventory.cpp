@@ -75,7 +75,7 @@ typedef enum {
 	INV_STAFF
 } invPage_t;
 
-static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt" };	// ships come with 0.11.0
+static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "ship" };	// a ship: its type as its model
 #define INV_NUM_KINDS	( (int)ARRAY_LEN( invKinds ) )
 
 typedef struct {
@@ -86,8 +86,11 @@ typedef struct {
 	char		desc[320];
 	char		model[MAX_QPATH];
 	char		saber[MAX_QPATH];	// a hilt's saber
+	char		shipType[32];	// a ship's: its ship file
 	qboolean	starter;		// one every character's given
 } invItem_t;
+
+#define INV_MAX_CREW	16
 
 static struct {
 	qboolean	open;
@@ -110,6 +113,12 @@ static struct {
 	qboolean	giving;			// the picked item's page shows whom to give it to
 	int			giveTo;			// a client number, -1 none
 	int			giveScroll;
+
+	qboolean	crewing;		// a ship's page shows its crew
+	int			crewOf;			// the ship (item id) the crew below is
+	char		crew[INV_MAX_CREW][64];	// accounts
+	int			numCrew;
+	int			crewScroll;
 
 	// the staff page
 	int			target;			// a client number, -1 the account typed
@@ -137,7 +146,7 @@ static struct {
 	qboolean		ok;
 } invView;
 
-static httpRequest_t invListHttp, invActHttp, invTheirsHttp;
+static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp;
 static char invActWhat[16];
 
 /*
@@ -267,6 +276,7 @@ static int INV_ReadItems( const char *answer, invItem_t *items, int max ) {
 			const std::string data = CL_Presence_Unfield( f[7] );
 
 			INV_JsonString( data.c_str(), "saber", it->saber, sizeof( it->saber ) );
+			INV_JsonString( data.c_str(), "type", it->shipType, sizeof( it->shipType ) );
 			it->starter = (qboolean)( strstr( data.c_str(), "\"starter\": 1" ) || strstr( data.c_str(), "\"starter\":1" )
 				|| strstr( data.c_str(), "\"starter\": true" ) || strstr( data.c_str(), "\"starter\":true" ) );
 		}
@@ -313,6 +323,23 @@ void CL_Inventory_Frame( void ) {
 		}
 		// what changed comes back as cmd:char too; asked now, so it shows at once
 		inv.known = qfalse;
+	}
+	if ( HTTP_Poll( &invCrewHttp ) ) {
+		inv.numCrew = 0;
+		if ( invCrewHttp.status == 200 && !strncmp( invCrewHttp.answer, "ok", 2 ) ) {
+			for ( const char *l = strchr( invCrewHttp.answer, '\n' ); l && inv.numCrew < INV_MAX_CREW; l = strchr( l, '\n' ) ) {
+				l++;
+				if ( !strncmp( l, "crew\t", 5 ) ) {
+					const char *e = strchr( l + 5, '\n' );
+					const int n = Q_min( e ? (int)( e - l - 5 ) : (int)strlen( l + 5 ), 63 );
+
+					Q_strncpyz( inv.crew[inv.numCrew], l + 5, n + 1 );
+					inv.numCrew++;
+				}
+			}
+		} else {
+			INV_Message( invCrewHttp.answer[0] ? invCrewHttp.answer : "C1B3R didn't answer", qtrue );
+		}
 	}
 	if ( HTTP_Poll( &invTheirsHttp ) ) {
 		if ( invTheirsHttp.status == 200 && !strncmp( invTheirsHttp.answer, "ok", 2 ) ) {
@@ -645,11 +672,19 @@ static void INV_Close( void );
 
 // what using it does: the datapad opens; qfalse when it's not for using
 static qboolean INV_Usable( const invItem_t *it ) {
-	return (qboolean)!Q_stricmp( it->kind, "datapad" );
+	return (qboolean)( !Q_stricmp( it->kind, "datapad" ) || !Q_stricmp( it->kind, "ship" ) );
 }
 
 // your own datapad opens as it is; another opens on its own notes
 static void INV_Use( const invItem_t *it ) {
+	if ( !Q_stricmp( it->kind, "ship" ) ) {
+		// flown from space; a ship map's from its helm (C1B3R says so)
+		const int id = it->id;
+
+		INV_Close();
+		Cbuf_AddText( va( "space launch %i\n", id ) );
+		return;
+	}
 	if ( !Q_stricmp( it->kind, "datapad" ) ) {
 		INV_Close();
 		if ( it->starter )
@@ -661,7 +696,69 @@ static void INV_Use( const invItem_t *it ) {
 
 // one anyone can drop in the world (not the ones every character has)
 static qboolean INV_Placeable( const invItem_t *it ) {
-	return (qboolean)!it->starter;
+	return (qboolean)( !it->starter && Q_stricmp( it->kind, "ship" ) );
+}
+
+// a ship's crew: asked, added to (a player here) or taken from
+static void INV_Crew( int item, const char *action, const std::string &whom ) {
+	if ( invCrewHttp.state == HTTP_BUSY )
+		return;
+	inv.crewOf = item;
+	INV_Post( &invCrewHttp, "/v2/space/crew", va( ",\"item\":%i,\"action\":\"%s\"", item, action ) + whom );
+}
+
+// who may fly it besides you, and the players here to add
+static void INV_DrawCrew( const invItem_t *it, float x, float y, float w, float bottom ) {
+	int players[MAX_CLIENTS], num;
+	const float half = ( bottom - y - 14 ) * 0.45f;
+	float ly;
+
+	if ( inv.crewOf != it->id ) {
+		inv.numCrew = 0;
+		INV_Crew( it->id, "list", "" );
+	}
+	INV_Text( x, y, w, "Its crew: they may fly it too (from space, or its map's helm)", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	if ( invCrewHttp.state == HTTP_BUSY && !inv.numCrew )
+		INV_Text( x, y + 2, w, "Asking C1B3R...", ivDim, inv.font, IV_TEXT, qfalse );
+	else if ( !inv.numCrew )
+		INV_Text( x, y + 2, w, "No crew yet", ivDim, inv.font, IV_TEXT, qfalse );
+	ly = y;
+	for ( int i = 0; i < inv.numCrew && ly + 16 <= y + half; i++, ly += 18 ) {
+		INV_Box( x, ly, w, 16, ivItem );
+		INV_Text( x + 6, ly + 1, w - 80, inv.crew[i], ivWhite, inv.font, IV_TEXT, qfalse );
+		if ( INV_Button( x + w - 70, ly, 70, "Remove", qfalse, qtrue ) ) {
+			INV_Crew( it->id, "remove", INV_Str( "account", inv.crew[i] ) );
+			return;
+		}
+	}
+	y += half + 4;
+	INV_Text( x, y, w, "Add a player here (their game must be linked):", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	num = INV_Players( players, MAX_CLIENTS );
+	if ( !num ) {
+		INV_Text( x, y + 2, w, "Nobody else is on the server (or add an account on the web)", ivDim, inv.font, IV_TEXT, qfalse );
+		return;
+	}
+	{
+		const int visible = Q_max( 1, (int)( ( bottom - y ) / 18 ) );
+		const qboolean bar = WG_Scrollbar( x + w - WG_SCROLL_W, y, visible * 18, num, visible, &inv.crewScroll, inv.cursorX, inv.cursorY,
+			&inv.click, inv.clickX, inv.clickY );
+		const float rw = w - ( bar ? WG_SCROLL_W + 2 : 0 );
+
+		inv.crewScroll = Com_Clampi( 0, Q_max( 0, num - visible ), inv.crewScroll );
+		for ( int i = inv.crewScroll; i < num && i < inv.crewScroll + visible; i++ ) {
+			const float ry = y + ( i - inv.crewScroll ) * 18;
+
+			INV_Box( x, ry, rw, 16, INV_InRect( x, ry, rw, 16 ) ? ivItemHover : ivItem );
+			INV_Text( x + 6, ry + 1, rw - 60, CL_PlayerSlotName( players[i] ), ivWhite, inv.font, IV_TEXT, qfalse );
+			INV_Text( x + rw - 40, ry + 2, 36, "add", ivDim, inv.font, IV_SMALL, qfalse );
+			if ( INV_Clicked( x, ry, rw, 16 ) ) {
+				INV_Crew( it->id, "add", va( ",\"client\":%i", players[i] ) );
+				return;
+			}
+		}
+	}
 }
 
 // whom to give it to: the players here, then the button
@@ -727,6 +824,10 @@ static void INV_DrawDetail( void ) {
 		ty += 22;
 		INV_Text( tx, ty, tw, va( "Kind: %s", it->kind ), ivDim, inv.font, IV_TEXT, qfalse );
 		ty += 14;
+		if ( !Q_stricmp( it->kind, "ship" ) ) {
+			INV_Text( tx, ty, tw, va( "Ship: %s", it->shipType[0] ? it->shipType : "?" ), ivDim, inv.font, IV_TEXT, qfalse );
+			ty += 14;
+		}
 		if ( !Q_stricmp( it->kind, "hilt" ) ) {
 			clSaber_t saber;
 
@@ -735,12 +836,21 @@ static void INV_DrawDetail( void ) {
 			ty += 14;
 		}
 		ty = y + IV_VIEW - ( INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
-		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", qfalse, qtrue ) ) {
+		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? "Launch"
+				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", qfalse, qtrue ) ) {
 			INV_Use( it );
 			return;
 		}
 		ty += IV_CTRL_H + 4;
-		if ( INV_Placeable( it ) ) {
+		if ( !Q_stricmp( it->kind, "ship" ) ) {
+			if ( INV_Button( tx, ty, tw, "Crew...", inv.crewing, qtrue ) ) {
+				inv.crewing = (qboolean)!inv.crewing;
+				inv.giving = qfalse;
+				inv.crewOf = 0;
+				inv.crewScroll = 0;
+			}
+			ty += IV_CTRL_H + 4;
+		} else if ( INV_Placeable( it ) ) {
 			if ( INV_Button( tx, ty, tw, "Drop", qfalse, qtrue ) ) {
 				const int id = it->id;
 				char name[64];
@@ -757,6 +867,7 @@ static void INV_DrawDetail( void ) {
 		ty += IV_CTRL_H + 4;
 		if ( INV_Button( tx, ty, tw, "Give...", inv.giving, qtrue ) ) {
 			inv.giving = (qboolean)!inv.giving;
+			inv.crewing = qfalse;
 			inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
 			inv.giveScroll = 0;
 		}
@@ -766,6 +877,8 @@ static void INV_DrawDetail( void ) {
 	y += IV_VIEW + 10;
 	if ( inv.giving )
 		INV_DrawGive( it, x, y, w, bottom );
+	else if ( inv.crewing && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawCrew( it, x, y, w, bottom );
 	else if ( it->desc[0] )
 		INV_Para( x, y, w, bottom - y, it->desc, ivWhite );
 	else
@@ -796,6 +909,7 @@ static void INV_DrawMine( void ) {
 		if ( clicked >= 0 && inv.items[clicked].id != inv.sel ) {
 			inv.sel = inv.items[clicked].id;
 			inv.giving = qfalse;
+			inv.crewing = qfalse;
 		}
 	}
 	INV_DrawDetail();
@@ -873,8 +987,12 @@ static void INV_DrawStaff( void ) {
 	INV_Text( x, y + 2, label, "Description", ivOrange, inv.font, IV_TEXT, qfalse );
 	INV_Field( fx, y, fw, 70, inv.desc, 3, "what it is (optional)", qtrue );
 	y += 74;
-	INV_Text( x, y + 2, label, "Model", ivOrange, inv.font, IV_TEXT, qfalse );
-	INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, "models/... (optional)", qfalse );
+	{
+		const qboolean ship = (qboolean)!Q_stricmp( invKinds[inv.kind], "ship" );
+
+		INV_Text( x, y + 2, label, ship ? "Ship type" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..." : "models/... (optional)", qfalse );
+	}
 	y += IV_CTRL_H + 14;
 
 	if ( INV_Button( fx, y, fw, "Grant", qfalse, qtrue ) ) {
@@ -883,6 +1001,8 @@ static void INV_DrawStaff( void ) {
 			INV_Message( "Pick a player, or type an account", qtrue );
 		else if ( !inv.name[0] )
 			INV_Message( "Give it a name", qtrue );
+		else if ( !Q_stricmp( invKinds[inv.kind], "ship" ) && !inv.model[0] )
+			INV_Message( "Which ship? Its type: xwing, z95, tiefighter, jedi_shuttle...", qtrue );
 		else
 			INV_Act( "grant", "/v2/inv/staff", ",\"action\":\"grant\"" + INV_Whom() + INV_Str( "kind", invKinds[inv.kind] )
 				+ INV_Str( "name", inv.name ) + INV_Str( "desc", inv.desc ) + INV_Str( "model", inv.model ) );
@@ -929,6 +1049,7 @@ static void INV_Close( void ) {
 	inv.open = qfalse;
 	inv.focus = 0;
 	inv.giving = qfalse;
+	inv.crewing = qfalse;
 	INV_FreeView();
 	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INVENTORY );
 }

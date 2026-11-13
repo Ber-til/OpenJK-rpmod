@@ -71,7 +71,7 @@ static struct {
 	int			nextPose;
 } sn;
 
-static httpRequest_t snLaunchHttp, snLeaveHttp;
+static httpRequest_t snLaunchHttp, snLeaveHttp, snShipsHttp;
 
 static void SN_Put16( uint8_t *p, uint16_t v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); }
 static void SN_Put32( uint8_t *p, uint32_t v ) { for ( int i = 0; i < 4; i++ ) p[i] = (uint8_t)( v >> ( 8 * i ) ); }
@@ -320,8 +320,13 @@ void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 	Q_strncpyz( snShip, ship ? ship : "", sizeof( snShip ) );
 	Q_strncpyz( snSector, sector ? sector : "", sizeof( snSector ) );
 	CL_Presence_Json( body, session );
-	body += ",\"ship\":";
-	CL_Presence_Json( body, snShip );
+	// a number: a ship item of yours (or a crew's); else a ship file (the public shuttle)
+	if ( snShip[0] && strspn( snShip, "0123456789" ) == strlen( snShip ) )
+		body += va( ",\"item\":%i", atoi( snShip ) );
+	else {
+		body += ",\"ship\":";
+		CL_Presence_Json( body, snShip );
+	}
 	body += ",\"sector\":";
 	CL_Presence_Json( body, snSector );
 	body += "}";
@@ -360,10 +365,11 @@ static void SN_Leave( qboolean tell ) {
 }
 
 // /v2/space/launch's answer: ok <token> <key hex> <port> <tick> <sector> <ship> <id> <x> <y> <z> <yaw>
+// <docked> <its own name, - none>
 static void SN_Launched( const char *answer ) {
-	char host[256], keyHex[64], sector[64] = "", ship[64] = "";
+	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "";
 	unsigned int token = 0;
-	int port = 0, tick = 0, id = 0;
+	int port = 0, tick = 0, id = 0, docked = 0;
 	vec3_t pos = { 0, 0, 0 };
 	float yaw = 0.0f;
 
@@ -371,6 +377,26 @@ static void SN_Launched( const char *answer ) {
 			&pos[0], &pos[1], &pos[2], &yaw ) < 4 || strlen( keyHex ) != 32 ) {
 		Com_Printf( "space: C1B3R's answer wasn't a flight: %s\n", answer );
 		return;
+	}
+	{
+		// the two fields after the yaw, when C1B3R sends them
+		const char *f = answer;
+
+		for ( int n = 0; n < 12 && f; n++ ) {
+			f = strchr( f, '\t' );
+			if ( f )
+				f++;
+		}
+		if ( f ) {
+			docked = atoi( f );
+			f = strchr( f, '\t' );
+			if ( f ) {
+				Q_strncpyz( name, f + 1, sizeof( name ) );
+				name[strcspn( name, "\t\r\n" )] = '\0';
+				if ( !strcmp( name, "-" ) )
+					name[0] = '\0';
+			}
+		}
 	}
 	for ( int i = 0; i < 16; i++ ) {
 		unsigned int b;
@@ -393,7 +419,7 @@ static void SN_Launched( const char *answer ) {
 	memset( sn.seenEvents, 0, sizeof( sn.seenEvents ) );
 	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
 	if ( sector[0] && ship[0] )
-		CL_Space_Launched( sector, ship, id, pos, yaw );
+		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name );
 }
 
 void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle ) {
@@ -460,8 +486,13 @@ static void SN_Space_f( void ) {
 		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
 		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
+	} else if ( !Q_stricmp( arg, "ships" ) ) {
+		if ( !SN_Post( &snShipsHttp, "/v2/space/ships" ) )
+			Com_Printf( "space: not connected to C1B3R\n" );
 	} else {
 		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
+		Com_Printf( "       space launch <number>           fly a ship of yours (or one you're crew of): space ships lists them\n" );
+		Com_Printf( "       space ships                     the ships you may fly, and where they are\n" );
 		Com_Printf( "       space leave                     back to the ground\n" );
 		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
 		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
@@ -484,6 +515,41 @@ void CL_SpaceNet_Frame( void ) {
 			CL_Space_LaunchFailed( snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
 	}
 	HTTP_Poll( &snLeaveHttp );
+	if ( HTTP_Poll( &snShipsHttp ) ) {
+		// ship <item> <name> <type> <type's name> <owner> <state> <sector> <hull %> <map>
+		if ( snShipsHttp.status != 200 ) {
+			Com_Printf( "space: %s\n", snShipsHttp.answer[0] ? snShipsHttp.answer : "C1B3R didn't answer" );
+		} else {
+			std::string all( snShipsHttp.answer );
+			size_t at = 0;
+			int n = 0;
+
+			while ( at < all.size() ) {
+				size_t end = all.find( '\n', at );
+				char line[512], *f[10];
+				int k = 0;
+
+				if ( end == std::string::npos )
+					end = all.size();
+				Q_strncpyz( line, all.substr( at, end - at ).c_str(), sizeof( line ) );
+				at = end + 1;
+				if ( strncmp( line, "ship\t", 5 ) )
+					continue;
+				for ( char *p = line; p && k < 10; k++ ) {
+					f[k] = p;
+					p = strchr( p, '\t' );
+					if ( p )
+						*p++ = '\0';
+				}
+				if ( k < 10 )
+					continue;
+				Com_Printf( "  %-5s %s^7 (%s), %s%s%s, hull %s%%%s%s\n", f[1], f[2], f[4], f[6], strcmp( f[7], "-" ) ? " in " : "",
+					strcmp( f[7], "-" ) ? f[7] : "", f[8], strcmp( f[9], "-" ) ? ", its map: " : "", strcmp( f[9], "-" ) ? f[9] : "" );
+				n++;
+			}
+			Com_Printf( n ? "space launch <number> flies one; a ship map's is flown from its helm\n" : "space: no ships of yours (staff grant them)\n" );
+		}
+	}
 	// a flight that sends nothing else (the crew, listening) says it's there once a second: C1B3R sends
 	// where its packets come from, and the way back through a router stays open
 	if ( sn.flying && sn.adrKnown && cls.realtime - sn.lastSent > 1000 ) {

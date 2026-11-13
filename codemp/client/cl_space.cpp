@@ -436,7 +436,7 @@ static void SP_Leave( void ) {
 	SP_Message( "back on the ground" );
 }
 
-void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw ) {
+void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name ) {
 	auto sh = sp.ships.find( ship );
 	auto se = sp.sectors.find( sector );
 
@@ -466,7 +466,7 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.lastJump = -1;
 	sp.safeUntil = 0;
 	sp.hyperEnd = 0;
-	sp.docked = qfalse;
+	sp.docked = docked;
 	sp.lastFrame = cls.realtime;
 	sp.groundHealth = cl.snap.ps.stats[STAT_HEALTH];
 	VectorCopy( cl.snap.ps.origin, sp.groundOrigin );
@@ -480,13 +480,17 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 		sp.pendingRole = 0;
 		if ( sp.atHelm ) {
 			Key_SetCatcher( Key_GetCatcher() | KEYCATCH_SPACE );
-			SP_Message( va( "at the helm of the %s, %s", sp.ship->name.c_str(), sp.sector->name.c_str() ) );
+			SP_Message( va( "at the helm of the %s, %s%s", name && name[0] ? name : sp.ship->name.c_str(), sp.sector->name.c_str(),
+				docked ? ": docked (F to undock)" : "" ) );
 		}
 		return;
 	}
 	sp.mode = SP_FLYING;
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_SPACE );
-	SP_Message( va( "%s, %s", sp.ship->name.c_str(), sp.sector->name.c_str() ) );
+	if ( name && name[0] )
+		SP_Message( va( "%s^7 (%s), %s%s", name, sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? ": docked (F to undock)" : "" ) );
+	else
+		SP_Message( va( "%s, %s%s", sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? ": docked (F to undock)" : "" ) );
 }
 
 void CL_Space_LaunchFailed( const char *why ) {

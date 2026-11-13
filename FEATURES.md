@@ -74,7 +74,10 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
   - **F** near a sector's station, slowly, docks you at a berth beside it: the ship is repaired and out of the fight. F again undocks
   - **M** shows the sector map: its edge, the planet, the station, the gates and where they lead, the ships, and you. The radar marks the gates too
   - `/space course gate` or `/space course station` turns you toward the nearest gate or the station until you move the mouse
-- Ships of your own are on the way
+- **Ships of your own:** staff grant ships as items (kind ship, its type such as `xwing`, `z95`, `tiefighter` or a ship map's `jedi_shuttle`). So far there are three fighters made from the base game's models: the X-wing, the Z-95 Headhunter and the TIE fighter
+  - In the Inventory, **Launch** flies it (or `/space launch <its number>`; `/space ships` lists yours and where they are). A ship map's ship is flown from its helm: taking the helm on that map flies your own ship
+  - A ship of yours stays where you left it: its sector, its place, its hull and shield, and whether it was docked
+  - **Crew...** in the Inventory lists who may fly it besides you, and adds a player who's on the server. The C1B3R web pages (Ship and crew, beside the item) do the same by account. Only its crew may take an owned ship map's helm
 
 ## Model Manager
 

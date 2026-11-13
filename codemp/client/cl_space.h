@@ -23,7 +23,7 @@ void		CL_Space_Escape( void );
 void		CL_Space_RendererRestarted( void );
 void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	// /space launch|leave
 // from cl_spacenet.cpp
-void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw );
+void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name );
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
 void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel, float hull, float shield );
