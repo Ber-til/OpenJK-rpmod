@@ -68,7 +68,13 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
   - At no hull a ship blows up and is back at the sector's spawn, repaired. Nothing is ever lost
   - A box frames the ship nearest your nose, with its name, distance, hull and shield
   - On a ship map, **Use** at a turret spot mans it: Attack fires where you look, Use lets go. The crew see the ship's hull and shield at the top of the screen
-- More sectors with hyperspace, and ships of your own are on the way
+- **The galaxy:** two sectors so far, **Coruscant orbit** and the **Tatooine system**, joined by hyperspace gates (the pulsing blue lights)
+  - Fly into a gate to jump: hyperspace streaks past, and you come out in the other sector beside the gate back. For 10 seconds you can't fire or be hit
+  - A ship map's ship jumps with everyone aboard: its sky becomes the new sector's
+  - **F** near a sector's station, slowly, docks you at a berth beside it: the ship is repaired and out of the fight. F again undocks
+  - **M** shows the sector map: its edge, the planet, the station, the gates and where they lead, the ships, and you. The radar marks the gates too
+  - `/space course gate` or `/space course station` turns you toward the nearest gate or the station until you move the mouse
+- Ships of your own are on the way
 
 ## Model Manager
 

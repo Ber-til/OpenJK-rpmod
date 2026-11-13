@@ -42,6 +42,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // a ship map's turret spot mans it, and Attack fires where the character looks. Shots go to C1B3R,
 // which moves the bolts and says what they hit; we only draw what it says (bolts, hits, ships blown
 // up), and show the hull and shield it gives for our ship and the others.
+//
+// The galaxy (S4): a sector's gates lead to other sectors. Flying into one asks C1B3R for the jump
+// (over UDP, so it comes in step with the poses); its SECTOR answer puts the ship, and everyone
+// aboard a map's ship, in the other sector beside the gate back, safe from fire for 10 s. F near a
+// sector's station, slowly, docks (repaired, out of the fight); M shows the sector's map.
 
 #include "cl_space.h"
 #include "cl_presence.h"
@@ -64,6 +69,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_FLASH_MS		300			// a hit's flash
 #define SP_BLAST_MS		1400		// a ship blown up
 #define SP_TARGET_DOT	0.97f		// a ship within ~14 degrees of the nose is the target
+#define SP_HYPER_MS		1800		// hyperspace's streaks at least this long
+#define SP_JUMP_RETRY	700			// a jump asked again this often while unanswered
+#define SP_JUMP_TRIES	4
+#define SP_DOCK_SPEED	400.0f
 
 static const char *spFaces[6] = { "rt", "lf", "bk", "ft", "up", "dn" };	// the renderer's order: +X -X +Y -Y up down
 
@@ -83,7 +92,15 @@ typedef struct {
 } spShip_t;
 
 typedef struct {
+	std::string	id, to;				// the gate's id; the sector it leads to
+	vec3_t		pos;
+	float		radius;
+} spGate_t;
+
+typedef struct {
 	std::string	id, name, sky, planet, station;
+	std::vector<spGate_t>	gates;
+	float		dockRadius;			// how near the station a ship docks; 0: none
 	float		radius;
 	vec3_t		planetOrg, stationOrg;
 	float		planetRadius, stationYaw, stationScale;
@@ -151,6 +168,17 @@ static struct {
 	qhandle_t	hBoltCore, hBoltGlow, hFlash;
 	sfxHandle_t	sFire, sHit, sBlast;
 
+	// the galaxy
+	int			jumpAt, jumpTries;		// a jump asked for and not yet answered: when, how often
+	std::string	jumpGate;
+	int			hyperStart, hyperEnd;	// hyperspace's streaks
+	int			lastJump;				// the number of the last SECTOR news taken
+	int			safeUntil;				// out of hyperspace: no fire till then
+	qboolean	docked;
+	qboolean	mapOpen;
+	int			course;					// the autopilot's heading: 1 the nearest gate, 2 the station, 0 off
+	qhandle_t	hHyper, hGate;
+
 	// the character left on the ground
 	int			groundHealth;
 	vec3_t		groundOrigin;
@@ -216,6 +244,8 @@ static void SP_Register( void ) {
 	sp.sFire = S_RegisterSound( "sound/weapons/blaster/fire.mp3" );
 	sp.sHit = S_RegisterSound( "sound/weapons/blaster/hit_wall.mp3" );
 	sp.sBlast = S_RegisterSound( "sound/weapons/explosions/explosion_huge1.mp3" );
+	sp.hHyper = re->RegisterShader( "gfx/effects/sabers/blue_line" );
+	sp.hGate = re->RegisterShader( "gfx/effects/sabers/blue_glow" );
 }
 
 // the content's lines: <ship|sector> <id> <key> <values...>, tab-separated
@@ -295,6 +325,8 @@ static void SP_ReadContent( const char *answer ) {
 				s.planetRadius = 0.0f;
 				s.stationScale = 1.0f;
 				s.stationYaw = 0.0f;
+				s.dockRadius = 0.0f;
+				s.gates.clear();
 				VectorClear( s.planetOrg );
 				VectorClear( s.stationOrg );
 				continue;
@@ -304,6 +336,16 @@ static void SP_ReadContent( const char *answer ) {
 			if ( k == "name" && f.size() > 3 ) s.name = f[3];
 			else if ( k == "sky" && f.size() > 3 ) s.sky = f[3];
 			else if ( k == "radius" && f.size() > 3 ) s.radius = (float)atof( f[3].c_str() );
+			else if ( k == "dock" && f.size() > 3 ) s.dockRadius = (float)atof( f[3].c_str() );
+			else if ( k == "gate" && f.size() > 8 ) {
+				spGate_t g;
+
+				g.id = Q_strlwr( (char *)va( "%s", f[3].c_str() ) );
+				g.to = Q_strlwr( (char *)va( "%s", f[4].c_str() ) );
+				VectorSet( g.pos, (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ), (float)atof( f[7].c_str() ) );
+				g.radius = (float)atof( f[8].c_str() );
+				s.gates.push_back( g );
+			}
 			else if ( k == "planet" && f.size() > 7 ) {
 				s.planet = f[3];
 				VectorSet( s.planetOrg, (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
@@ -368,6 +410,11 @@ static void SP_Stop( void ) {
 	sp.pendingRole = 0;
 	sp.turret = 0;
 	sp.target = -1;
+	sp.jumpAt = 0;
+	sp.docked = qfalse;
+	sp.mapOpen = qfalse;
+	sp.course = 0;
+	sp.hyperEnd = 0;
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
@@ -415,6 +462,11 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.hull = sp.shield = 1.0f;
 	sp.turret = 0;
 	sp.target = -1;
+	sp.jumpAt = 0;
+	sp.lastJump = -1;
+	sp.safeUntil = 0;
+	sp.hyperEnd = 0;
+	sp.docked = qfalse;
 	sp.lastFrame = cls.realtime;
 	sp.groundHealth = cl.snap.ps.stats[STAT_HEALTH];
 	VectorCopy( cl.snap.ps.origin, sp.groundOrigin );
@@ -478,6 +530,8 @@ static void SP_Land( void ) {
 	CL_Presence_Post( &spLandHttp, "/v2/space/land", body );
 }
 
+static void SP_Dock( void );
+
 void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 	if ( !Q_stricmp( what, "launch" ) )
 		SP_Launch( arg1, arg2 );
@@ -497,6 +551,14 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 			sp.cockpit = (qboolean)!sp.cockpit;
 	} else if ( !Q_stricmp( what, "helm" ) )
 		SP_TakeHelm();
+	else if ( !Q_stricmp( what, "dock" ) )
+		SP_Dock();
+	else if ( !Q_stricmp( what, "course" ) && SP_Piloting() ) {
+		sp.course = !Q_stricmp( arg1, "station" ) ? 2 : !Q_stricmp( arg1, "gate" ) ? 1 : 0;
+		SP_Message( sp.course == 2 ? "course set: the station" : sp.course == 1 ? "course set: the nearest gate" : "course off" );
+	}
+	else if ( !Q_stricmp( what, "map" ) && ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) )
+		sp.mapOpen = (qboolean)!sp.mapOpen;
 	else if ( !Q_stricmp( what, "land" ) )
 		SP_Land();
 	else if ( !Q_stricmp( what, "mark" ) ) {
@@ -624,6 +686,65 @@ void CL_Space_Roster( int id, const char *ship, const char *name ) {
 	}
 }
 
+// out of hyperspace: another sector, where the ship is in it now
+void CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, float yaw ) {
+	auto se = sp.sectors.find( sector );
+
+	if ( ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD ) || number == sp.lastJump || se == sp.sectors.end() )
+		return;
+	sp.lastJump = number;
+	sp.sector = &se->second;
+	sp.id = id;
+	if ( SP_Piloting() ) {
+		VectorCopy( pos, sp.pos );
+		VectorSet( sp.ang, 0.0f, yaw, 0.0f );
+		AnglesToAxis( sp.ang, sp.axis );
+		VectorScale( sp.axis[0], sp.speed, sp.vel );
+		sp.pendingYaw = sp.pendingPitch = 0.0f;
+	}
+	sp.others.clear();
+	sp.bolts.clear();
+	sp.flashes.clear();
+	sp.target = -1;
+	// the streaks run on a moment past the arrival (the crew's start now: they didn't ask)
+	if ( !sp.jumpAt )
+		sp.hyperStart = cls.realtime;
+	sp.hyperEnd = Q_max( cls.realtime + 250, sp.hyperStart + SP_HYPER_MS );
+	sp.jumpAt = 0;
+	sp.course = 0;
+	sp.safeUntil = cls.realtime + 10000;
+	SP_Message( va( "%s: out of hyperspace, no fire either way for 10 seconds", sp.sector->name.c_str() ) );
+}
+
+void CL_Space_Docked( qboolean docked, int why ) {
+	static const char *whys[] = { "", "", "too far from the station to dock", "too fast to dock: slow down", "there's no station to dock at here" };
+
+	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
+		return;
+	if ( docked != sp.docked )
+		SP_Message( docked ? "docked at the station: repaired. F to undock" : "undocked" );
+	else if ( why > 0 && why < (int)ARRAY_LEN( whys ) )
+		SP_Message( whys[why] );
+	sp.docked = docked;
+	if ( docked ) {
+		sp.throttle = sp.speed = 0.0f;
+		VectorClear( sp.vel );
+	}
+}
+
+static void SP_Dock( void ) {
+	if ( !SP_Piloting() ) {
+		SP_Message( "only from the helm, or in a ship of your own" );
+		return;
+	}
+	if ( !sp.docked && sp.sector && sp.sector->dockRadius > 0.0f
+		&& Distance( sp.pos, sp.sector->stationOrg ) > sp.sector->dockRadius * 1.2f + ( sp.ship ? sp.ship->radius : 0.0f ) ) {
+		SP_Message( "fly to the station first (it's on the sector map: M)" );
+		return;
+	}
+	CL_SpaceNet_Dock( (qboolean)!sp.docked );
+}
+
 void CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel ) {
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
 		return;
@@ -712,6 +833,38 @@ static void SP_AxisAngles( void ) {
 	sp.ang[PITCH] = RAD2DEG( -asinf( Com_Clamp( -1.0f, 1.0f, sp.axis[0][2] ) ) );
 	sp.ang[YAW] = RAD2DEG( atan2f( sp.axis[0][1], sp.axis[0][0] ) );
 	sp.ang[ROLL] = RAD2DEG( atan2f( sp.axis[1][2], sp.axis[2][2] ) );
+}
+
+// the autopilot: the mouse's turn set toward the nearest gate or the station (SP_Fly turns at the ship's rate)
+static void SP_Course( void ) {
+	vec3_t target, rel;
+	float best = 1e30f;
+
+	if ( !sp.course || !sp.sector )
+		return;
+	if ( sp.course == 2 ) {
+		VectorCopy( sp.sector->stationOrg, target );
+	} else {
+		for ( const spGate_t &g : sp.sector->gates ) {
+			const float d = Distance( g.pos, sp.pos );
+
+			if ( d < best ) {
+				best = d;
+				VectorCopy( g.pos, target );
+			}
+		}
+		if ( best >= 1e30f ) {
+			sp.course = 0;
+			return;
+		}
+	}
+	VectorSubtract( target, sp.pos, rel );
+	{
+		const float f = DotProduct( rel, sp.axis[0] ), l = DotProduct( rel, sp.axis[1] ), u = DotProduct( rel, sp.axis[2] );
+
+		sp.pendingYaw = RAD2DEG( atan2f( l, f ) );
+		sp.pendingPitch = -RAD2DEG( atan2f( u, sqrtf( f * f + l * l ) ) );
+	}
 }
 
 static void SP_Fly( float dt ) {
@@ -856,9 +1009,40 @@ void CL_Space_Frame( void ) {
 	dt = Com_Clamp( 0.0f, 0.1f, ( cls.realtime - sp.lastFrame ) * 0.001f );
 	sp.lastFrame = cls.realtime;
 	if ( SP_Piloting() ) {
-		SP_Fly( dt );
-		CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
-		if ( sp.held[A_MOUSE1] && sp.ship && sp.ship->weaponDamage > 0.0f
+		if ( !sp.docked ) {
+			SP_Course();
+			SP_Fly( dt );
+		}
+		if ( sp.jumpAt ) {
+			// in hyperspace: no poses (they'd be the old sector's) till C1B3R answers
+			if ( cls.realtime - sp.jumpAt > SP_JUMP_RETRY * sp.jumpTries ) {
+				if ( sp.jumpTries >= SP_JUMP_TRIES ) {
+					sp.jumpAt = 0;
+					sp.hyperEnd = cls.realtime;
+					SP_Message( "the gate didn't open" );
+				} else {
+					sp.jumpTries++;
+					CL_SpaceNet_Jump( sp.jumpGate.c_str() );
+				}
+			}
+		} else {
+			CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
+			// into a gate: the jump
+			for ( const spGate_t &g : sp.sector ? sp.sector->gates : std::vector<spGate_t>() ) {
+				auto to = sp.sectors.find( g.to );
+
+				if ( !sp.docked && to != sp.sectors.end() && Distance( sp.pos, g.pos ) < g.radius ) {
+					sp.jumpAt = sp.hyperStart = cls.realtime;
+					sp.hyperEnd = cls.realtime + 60000;
+					sp.jumpTries = 1;
+					sp.jumpGate = g.id;
+					CL_SpaceNet_Jump( g.id.c_str() );
+					SP_Message( va( "into hyperspace: %s", to->second.name.c_str() ) );
+					break;
+				}
+			}
+		}
+		if ( sp.held[A_MOUSE1] && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
 			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire ) {
 			sp.lastShot = cls.realtime;
 			CL_SpaceNet_Fire( sp.axis[0] );
@@ -903,6 +1087,10 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 		return;
 	}
 	sp.held[key] = down;
+	if ( down && ( key == A_CAP_F || key == A_LOW_F ) )
+		SP_Dock();
+	if ( down && ( key == A_CAP_M || key == A_LOW_M ) )
+		sp.mapOpen = (qboolean)!sp.mapOpen;
 	if ( down && ( key == A_CAP_V || key == A_LOW_V ) ) {
 		if ( sp.mode == SP_ABOARD )
 			sp.chase = (qboolean)!sp.chase;
@@ -914,6 +1102,8 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 void CL_Space_MouseEvent( int dx, int dy ) {
 	if ( !SP_Piloting() )
 		return;
+	if ( abs( dx ) + abs( dy ) > 2 )
+		sp.course = 0;		// the mouse takes over from the autopilot
 	sp.pendingYaw -= dx * cl_sensitivity->value * m_yaw->value;
 	sp.pendingPitch += dy * cl_sensitivity->value * m_pitch->value;
 }
@@ -1156,6 +1346,62 @@ static void SP_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhand
 	re->AddRefEntityToScene( &ent );
 }
 
+// the way the ship we're on points (ours, or a map's as C1B3R says)
+static qboolean SP_ShipForward( vec3_t fwd ) {
+	if ( SP_Piloting() ) {
+		VectorCopy( sp.axis[0], fwd );
+		return qtrue;
+	}
+	{
+		auto it = sp.others.find( sp.id );
+		vec3_t pos, ang;
+
+		if ( it == sp.others.end() || !SP_OtherAt( it->second, pos, ang ) )
+			return qfalse;
+		AngleVectors( ang, fwd, NULL, NULL );
+	}
+	return qtrue;
+}
+
+// the sector's gates, and hyperspace's streaks past the camera
+static void SP_AddGalaxy( const vec3_t cam ) {
+	static const byte gateOuter[4] = { 80, 140, 255, 255 }, gateInner[4] = { 200, 230, 255, 255 };
+	vec3_t fwd, right, up;
+
+	if ( sp.sector ) {
+		for ( const spGate_t &g : sp.sector->gates ) {
+			const float pulse = 0.85f + 0.15f * sinf( cls.realtime * 0.003f );
+
+			SP_AddSprite( g.pos, cam, g.radius * pulse, sp.hGate, gateOuter );
+			SP_AddSprite( g.pos, cam, g.radius * 0.4f, sp.hGate, gateInner );
+		}
+	}
+	if ( cls.realtime >= sp.hyperEnd || !SP_ShipForward( fwd ) )
+		return;
+	PerpendicularVector( right, fwd );
+	CrossProduct( fwd, right, up );
+	{
+		const float t = ( cls.realtime - sp.hyperStart ) * 0.001f;
+		const float fade = Com_Clamp( 0.0f, 1.0f, ( sp.hyperEnd - cls.realtime ) / 300.0f );
+		const float len = Q_min( 1500.0f, 100.0f + t * 2500.0f );
+		const byte c = (byte)( 255 * fade ), rgba[4] = { c, c, c, c };
+
+		for ( int i = 0; i < 160; i++ ) {
+			const float a = i * 2.39996f, r = 90.0f + ( ( i * 53 ) % 520 );
+			// ahead of us, coming nearer: the near end (head) from 2600 ahead to 400 behind, the rest farther on
+			const float ahead = 2600.0f - fmodf( i * 173.0f + t * 5000.0f, 3000.0f );
+			vec3_t head, tail;
+
+			VectorMA( cam, ahead, fwd, head );
+			VectorMA( head, cosf( a ) * r, right, head );
+			VectorMA( head, sinf( a ) * r, up, head );
+			VectorMA( head, len, fwd, tail );
+			// they come at us: the head's the nearer end
+			SP_AddLine( tail, head, cam, 2.5f, sp.hHyper, rgba );
+		}
+	}
+}
+
 // the bolts in flight, hits' flashes, ships blown up
 static void SP_AddCombat( const vec3_t cam ) {
 	static const byte boltCore[4] = { 255, 255, 255, 255 }, boltGlow[4] = { 255, 60, 40, 255 };
@@ -1198,6 +1444,7 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 		SP_AddModel( ship->second.hModel, pos, ang, ship->second.scale, cam );
 	}
 	SP_AddCombat( cam );
+	SP_AddGalaxy( cam );
 }
 
 qboolean CL_Space_RenderScene( const refdef_t *fd ) {
@@ -1302,11 +1549,91 @@ static void SP_DrawTarget( void ) {
 	}
 }
 
+// a spot on the sector map
+static void SP_MapSpot( float cx, float cy, float sc, const vec3_t pos, float size, const float *color ) {
+	SCR_FillRect( cx + pos[0] * sc - size * 0.5f, cy - pos[1] * sc - size * 0.5f, size, size, color );
+}
+
+// the sector from above: its edge, planet, station, gates (and where they lead), ships, us
+static void SP_DrawMap( void ) {
+	static const vec4_t back = { 0.0f, 0.03f, 0.08f, 0.85f }, edge = { 0.3f, 0.85f, 1.0f, 0.5f };
+	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
+	static const vec4_t gate = { 0.45f, 0.65f, 1.0f, 1.0f }, planet = { 0.8f, 0.65f, 0.4f, 0.9f };
+	static const vec4_t station = { 0.9f, 0.9f, 0.9f, 0.9f }, ship = { 0.4f, 1.0f, 0.5f, 0.9f };
+	const float cx = SCREEN_WIDTH * 0.5f, cy = SCREEN_HEIGHT * 0.5f, half = 170.0f;
+	vec3_t me, meAng, pos, ang;
+	float sc;
+
+	if ( !sp.mapOpen || !sp.sector )
+		return;
+	sc = ( half - 14.0f ) / Q_max( 1.0f, sp.sector->radius );
+	SCR_FillRect( cx - half, cy - half, half * 2, half * 2, back );
+	WG_TypedText( cx - half, cy - half + 4, half * 2, sp.sector->name.c_str(), white, cls.menuFont, 0.7f, qtrue, qtrue );
+	for ( int i = 0; i < 96; i++ ) {
+		const float a = i * ( 2.0f * M_PI / 96.0f );
+
+		SCR_FillRect( cx + cosf( a ) * ( half - 14 ) - 0.5f, cy + sinf( a ) * ( half - 14 ) - 0.5f, 1.5f, 1.5f, edge );
+	}
+	if ( sp.sector->planetRadius > 0.0f ) {
+		// far past the edge, as planets are: a mark at the edge the way it lies
+		vec3_t at;
+		const float d = sqrtf( sp.sector->planetOrg[0] * sp.sector->planetOrg[0] + sp.sector->planetOrg[1] * sp.sector->planetOrg[1] );
+
+		VectorCopy( sp.sector->planetOrg, at );
+		if ( d > sp.sector->radius && d > 0.0f )
+			VectorScale( at, sp.sector->radius / d, at );
+		SP_MapSpot( cx, cy, sc, at, 9, planet );
+		WG_TypedText( cx + at[0] * sc + 7, cy - at[1] * sc - 5, 100, "Planet", planet, cls.menuFont, 0.45f, qfalse, qtrue );
+	}
+	if ( sp.sector->hStation ) {
+		SP_MapSpot( cx, cy, sc, sp.sector->stationOrg, 6, station );
+		WG_TypedText( cx + sp.sector->stationOrg[0] * sc + 6, cy - sp.sector->stationOrg[1] * sc - 5, 120,
+			sp.sector->dockRadius > 0.0f ? "Station (F: dock)" : "Station", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+	}
+	for ( const spGate_t &g : sp.sector->gates ) {
+		auto to = sp.sectors.find( g.to );
+
+		SP_MapSpot( cx, cy, sc, g.pos, 7, gate );
+		WG_TypedText( cx + g.pos[0] * sc + 6, cy - g.pos[1] * sc - 5, 140,
+			va( "Gate: %s", to != sp.sectors.end() ? to->second.name.c_str() : g.to.c_str() ), gate, cls.menuFont, 0.45f, qfalse, qtrue );
+	}
+	for ( auto &it : sp.others ) {
+		if ( it.first != sp.id && SP_OtherAt( it.second, pos, ang ) )
+			SP_MapSpot( cx, cy, sc, pos, 3, ship );
+	}
+	// us, and the way we're going
+	if ( SP_Piloting() ) {
+		VectorCopy( sp.pos, me );
+		VectorCopy( sp.ang, meAng );
+	} else {
+		auto it = sp.others.find( sp.id );
+
+		if ( it == sp.others.end() || !SP_OtherAt( it->second, me, meAng ) )
+			return;
+	}
+	SP_MapSpot( cx, cy, sc, me, 5, white );
+	for ( int i = 1; i <= 4; i++ ) {
+		const float yaw = DEG2RAD( meAng[YAW] );
+
+		SCR_FillRect( cx + me[0] * sc + cosf( yaw ) * i * 3 - 0.75f, cy - me[1] * sc - sinf( yaw ) * i * 3 - 0.75f, 1.5f, 1.5f, white );
+	}
+	WG_TypedText( cx - half, cy + half - 14, half * 2, "M: close the map", dim, cls.menuFont, 0.45f, qtrue, qtrue );
+}
+
 void CL_Space_Draw( void ) {
 	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
 	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
 	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f }, red = { 1.0f, 0.3f, 0.25f, 0.95f };
 	const float cx = SCREEN_WIDTH * 0.5f;
+
+	// out of hyperspace: a flash
+	if ( ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) && !sp.jumpAt && cls.realtime < sp.hyperEnd + 400 && cls.realtime > sp.hyperEnd - 150 ) {
+		const vec4_t flash = { 0.85f, 0.92f, 1.0f, 0.8f * Com_Clamp( 0.0f, 1.0f, ( sp.hyperEnd + 400 - cls.realtime ) / 550.0f ) };
+
+		SCR_FillRect( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, flash );
+	}
+	if ( sp.mode == SP_ABOARD && !SP_Piloting() )
+		SP_DrawMap();
 
 	if ( !SP_Piloting() ) {
 		if ( sp.message[0] && cls.realtime - sp.messageTime < 4000 && cls.state == CA_ACTIVE )
@@ -1364,6 +1691,16 @@ void CL_Space_Draw( void ) {
 	}
 	SP_DrawTarget();
 
+	// docked, just out of hyperspace, near the station
+	if ( sp.docked )
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, "Docked at the station   F: undock", cyan, cls.menuFont, 0.65f, qtrue, qtrue );
+	else if ( cls.realtime < sp.safeUntil )
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "Out of hyperspace: no fire for %i s", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
+	else if ( sp.sector && sp.sector->dockRadius > 0.0f && Distance( sp.pos, sp.sector->stationOrg ) < sp.sector->dockRadius + ( sp.ship ? sp.ship->radius : 0.0f ) )
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? "F: dock at the station" : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
+	if ( sp.jumpAt )
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f - 40, SCREEN_WIDTH, "Hyperspace", white, cls.menuFont, 0.9f, qtrue, qtrue );
+
 	// the radar: ships round us, seen from above, our nose up
 	{
 		static const vec4_t ring = { 0.3f, 0.85f, 1.0f, 0.35f }, back = { 0.0f, 0.05f, 0.1f, 0.5f };
@@ -1409,8 +1746,9 @@ void CL_Space_Draw( void ) {
 	}
 
 	WG_TypedText( 8, SCREEN_HEIGHT - 14, 480, sp.mode == SP_ABOARD
-		? "Mouse steer   W/S throttle   X stop   A/D roll   Shift boost   V outside   Esc leave the helm   /space land"
-		: "Mouse steer   W/S throttle   X stop   A/D roll   Shift boost   V view   Esc leave", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+		? "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   F dock   M map   V outside   Esc leave the helm"
+		: "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   F dock   M map   V view   Esc leave", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+	SP_DrawMap();
 }
 
 /*

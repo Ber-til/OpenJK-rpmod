@@ -38,7 +38,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
-enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8 };
+enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11 };
 enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3 };
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
@@ -236,6 +236,26 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		}
 		break;
 	}
+	case SN_SECTOR: {
+		const uint8_t *q = p + SN_HEADER;
+
+		if ( plen >= 20 && 20 + q[19] <= plen ) {
+			char sector[65];
+			vec3_t pos;
+			const int n = Q_min( (int)q[19], 64 );
+
+			for ( int k = 0; k < 3; k++ )
+				pos[k] = SN_GetF( q + 3 + k * 4 );
+			memcpy( sector, q + 20, n );
+			sector[n] = '\0';
+			CL_Space_Sector( q[0], SN_Get16( q + 1 ), sector, pos, SN_GetF( q + 15 ) );
+		}
+		break;
+	}
+	case SN_DOCK:
+		if ( plen >= 2 )
+			CL_Space_Docked( (qboolean)( p[SN_HEADER] != 0 ), p[SN_HEADER + 1] );
+		break;
 	case SN_CORRECT:
 		if ( plen >= 36 ) {
 			vec3_t pos, ang, vel;
@@ -400,6 +420,22 @@ void CL_SpaceNet_Fire( const vec3_t dir ) {
 	SN_Send( SN_FIRE, payload, sizeof( payload ) );
 }
 
+// into a gate: the jump asked for
+void CL_SpaceNet_Jump( const char *gate ) {
+	uint8_t payload[65];
+	const int n = Q_min( (int)strlen( gate ), 64 );
+
+	payload[0] = (uint8_t)n;
+	memcpy( payload + 1, gate, n );
+	SN_Send( SN_JUMP, payload, 1 + n );
+}
+
+void CL_SpaceNet_Dock( qboolean dock ) {
+	const uint8_t payload[1] = { (uint8_t)( dock ? 1 : 0 ) };
+
+	SN_Send( SN_DOCK, payload, sizeof( payload ) );
+}
+
 // how long since C1B3R was last heard from, in ms; 0 when not flying
 int CL_SpaceNet_Silence( void ) {
 	return sn.flying ? cls.realtime - sn.lastHeard : 0;
@@ -421,7 +457,8 @@ static void SN_Space_f( void ) {
 		if ( !sn.flying )
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
-		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" ) ) {
+		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
+		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else {
 		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
@@ -432,6 +469,9 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
 		Com_Printf( "       space mark                      on a ship map: where you stand and face, for a helm or turret\n" );
 		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
+		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
+		Com_Printf( "       space map                       the sector map (M)\n" );
+		Com_Printf( "       space course gate|station|off   the autopilot turns you toward the nearest gate or the station\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}
 }
