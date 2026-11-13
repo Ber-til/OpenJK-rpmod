@@ -37,6 +37,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // sky is, from where the ship is in the sector, the way a 3D skybox is (CL_Space_SkyScene). Use at
 // the helm spot (or /space helm) flies it: the character stays put, the view stays the ship's own
 // (out of its windows; V for the view from outside), the poses move the ship for everyone aboard.
+//
+// Combat (S3): Mouse1 at the helm (or in a free flight) fires the ship's guns along its nose; Use at
+// a ship map's turret spot mans it, and Attack fires where the character looks. Shots go to C1B3R,
+// which moves the bolts and says what they hit; we only draw what it says (bolts, hits, ships blown
+// up), and show the hull and shield it gives for our ship and the others.
 
 #include "cl_space.h"
 #include "cl_presence.h"
@@ -55,8 +60,16 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_GIVEUP_MS	15000		// and this long: back to the ground
 #define SP_STATES		16
 #define SP_PLANET_FRAMES	32
+#define SP_BOLT_LIFE	2000		// ms a bolt is drawn (as long as C1B3R lets one fly)
+#define SP_FLASH_MS		300			// a hit's flash
+#define SP_BLAST_MS		1400		// a ship blown up
+#define SP_TARGET_DOT	0.97f		// a ship within ~14 degrees of the nose is the target
 
 static const char *spFaces[6] = { "rt", "lf", "bk", "ft", "up", "dn" };	// the renderer's order: +X -X +Y -Y up down
+
+typedef struct {
+	float	v[4];					// x y z on the map, how near to man it
+} spTurret_t;
 
 typedef struct {
 	std::string	id, name, model;
@@ -65,6 +78,8 @@ typedef struct {
 	std::string	map;				// a ship map: walked, flown from its helm
 	vec3_t		helmOrg;			// the helm on the map, the yaw its nose points along, how near to take it
 	float		helmYaw, helmRadius;
+	float		weaponDamage, weaponSpeed, weaponRefire;	// no damage: unarmed
+	std::vector<spTurret_t>	turrets;	// a ship map's turret spots
 } spShip_t;
 
 typedef struct {
@@ -85,7 +100,21 @@ typedef struct {
 	int			count, head;			// head: the newest
 	int			lastSeen;
 	std::string	ship, name;
+	float		hull, shield;			// 0 to 1
 } spOther_t;
+
+typedef struct {
+	vec3_t	pos, dir;
+	float	speed;
+	int		born;
+	int		owner;
+} spBolt_t;
+
+typedef struct {
+	vec3_t	pos;
+	int		born;
+	qboolean	blast;				// a ship blown up, else a hit's flash
+} spFlash_t;
 
 typedef enum { SP_OFF, SP_CONTENT, SP_LAUNCHING, SP_FLYING, SP_ABOARD } spMode_t;	// ABOARD: a map's ship, crew or at its helm
 
@@ -109,6 +138,18 @@ static struct {
 	int			lastFrame;
 
 	std::map<int, spOther_t>	others;
+
+	// combat
+	float		hull, shield;			// our own ship's, 0 to 1, as C1B3R says
+	int			lastShot;
+	std::vector<spBolt_t>	bolts;
+	std::vector<spFlash_t>	flashes;
+	int			turret;					// manning this turret of the map's ship (1 on), 0 none
+	qboolean	attackHeld;
+	int			target;					// the ship nearest the nose, -1 none
+	float		fovX, fovY;				// the last view's, for the target box
+	qhandle_t	hBoltCore, hBoltGlow, hFlash;
+	sfxHandle_t	sFire, sHit, sBlast;
 
 	// the character left on the ground
 	int			groundHealth;
@@ -169,6 +210,12 @@ static void SP_Register( void ) {
 		for ( int i = 0; i < SP_PLANET_FRAMES; i++ )
 			s.planetFrame[i] = s.planet.empty() ? 0 : re->RegisterShaderNoMip( va( "%s%02i", s.planet.c_str(), i + 1 ) );
 	}
+	sp.hBoltCore = re->RegisterShader( "gfx/effects/sabers/red_line" );
+	sp.hBoltGlow = re->RegisterShader( "gfx/effects/sabers/red_glow" );
+	sp.hFlash = re->RegisterShader( "gfx/effects/sabers/orange_glow" );
+	sp.sFire = S_RegisterSound( "sound/weapons/blaster/fire.mp3" );
+	sp.sHit = S_RegisterSound( "sound/weapons/blaster/hit_wall.mp3" );
+	sp.sBlast = S_RegisterSound( "sound/weapons/explosions/explosion_huge1.mp3" );
 }
 
 // the content's lines: <ship|sector> <id> <key> <values...>, tab-separated
@@ -205,6 +252,8 @@ static void SP_ReadContent( const char *answer ) {
 				s.map.clear();
 				VectorClear( s.helmOrg );
 				s.helmYaw = s.helmRadius = 0.0f;
+				s.weaponDamage = s.weaponSpeed = s.weaponRefire = 0.0f;
+				s.turrets.clear();
 				continue;
 			}
 			const std::string &k = f[2];
@@ -222,6 +271,15 @@ static void SP_ReadContent( const char *answer ) {
 			else if ( k == "hull" ) s.hull = v;
 			else if ( k == "shield" ) s.shield = v;
 			else if ( k == "map" && f.size() > 3 ) s.map = Q_strlwr( (char *)va( "%s", f[3].c_str() ) );
+			else if ( k == "weapon" && f.size() > 5 ) {
+				s.weaponDamage = (float)atof( f[3].c_str() );
+				s.weaponSpeed = (float)atof( f[4].c_str() );
+				s.weaponRefire = (float)atof( f[5].c_str() );
+			} else if ( k == "turret" && f.size() > 6 ) {
+				spTurret_t t = { { (float)atof( f[3].c_str() ), (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) } };
+
+				s.turrets.push_back( t );
+			}
 			else if ( k == "helm" && f.size() > 7 ) {
 				VectorSet( s.helmOrg, (float)atof( f[3].c_str() ), (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ) );
 				s.helmYaw = (float)atof( f[6].c_str() );
@@ -308,7 +366,11 @@ static void SP_Stop( void ) {
 	sp.mode = SP_OFF;
 	sp.atHelm = sp.chase = qfalse;
 	sp.pendingRole = 0;
+	sp.turret = 0;
+	sp.target = -1;
 	sp.others.clear();
+	sp.bolts.clear();
+	sp.flashes.clear();
 	memset( sp.held, 0, sizeof( sp.held ) );
 }
 
@@ -348,6 +410,11 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.throttle = 0.0f;
 	sp.pendingYaw = sp.pendingPitch = 0.0f;
 	sp.others.clear();
+	sp.bolts.clear();
+	sp.flashes.clear();
+	sp.hull = sp.shield = 1.0f;
+	sp.turret = 0;
+	sp.target = -1;
 	sp.lastFrame = cls.realtime;
 	sp.groundHealth = cl.snap.ps.stats[STAT_HEALTH];
 	VectorCopy( cl.snap.ps.origin, sp.groundOrigin );
@@ -416,7 +483,12 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 		SP_Launch( arg1, arg2 );
 	else if ( !Q_stricmp( what, "leave" ) )
 		SP_Leave();
-	else if ( !Q_stricmp( what, "throttle" ) && SP_Piloting() )
+	else if ( !Q_stricmp( what, "fire" ) && SP_Piloting() && sp.ship && sp.ship->weaponDamage > 0.0f ) {
+		// one shot along the nose (Mouse1 holds the guns down)
+		sp.lastShot = cls.realtime;
+		CL_SpaceNet_Fire( sp.axis[0] );
+		S_StartLocalSound( sp.sFire, CHAN_AUTO );
+	} else if ( !Q_stricmp( what, "throttle" ) && SP_Piloting() )
 		sp.throttle = Com_Clamp( 0.0f, 1.0f, (float)atof( arg1 ) );
 	else if ( !Q_stricmp( what, "view" ) && SP_Piloting() ) {
 		if ( sp.mode == SP_ABOARD )
@@ -430,7 +502,8 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 	else if ( !Q_stricmp( what, "mark" ) ) {
 		// for a ship file: where you stand on this map and the way you face, as its helm
 		Com_Printf( "helm\t\t%.0f %.0f %.0f %.0f 48\n", cl.snap.ps.origin[0], cl.snap.ps.origin[1], cl.snap.ps.origin[2], cl.snap.ps.viewangles[YAW] );
-		Com_Printf( "(on %s: paste it in its ship file; 48 is how near the helm is taken)\n", sp.mapName[0] ? sp.mapName : "this map" );
+		Com_Printf( "turret\t\t%.0f %.0f %.0f 48\n", cl.snap.ps.origin[0], cl.snap.ps.origin[1], cl.snap.ps.origin[2] );
+		Com_Printf( "(on %s: the line you want goes in its ship file; 48 is how near it's taken)\n", sp.mapName[0] ? sp.mapName : "this map" );
 	}
 }
 
@@ -442,7 +515,7 @@ Other ships: their states as C1B3R says them, drawn SP_INTERP_MS behind
 ===============================================================================
 */
 
-void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel ) {
+void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel, float hull, float shield ) {
 	spState_t *s;
 
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
@@ -457,6 +530,89 @@ void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t ve
 	VectorCopy( ang, s->ang );
 	VectorCopy( vel, s->vel );
 	o.lastSeen = cls.realtime;
+	o.hull = hull;
+	o.shield = shield;
+}
+
+void CL_Space_Status( float hull, float shield ) {
+	sp.hull = hull;
+	sp.shield = shield;
+}
+
+// how loud something this far off is heard (space carries no sound: this is for the game's sake)
+static void SP_Sound( sfxHandle_t sfx, const vec3_t where, float range ) {
+	vec3_t me;
+
+	if ( !sfx )
+		return;
+	VectorCopy( sp.pos, me );
+	if ( !SP_Piloting() ) {
+		auto it = sp.others.find( sp.id );
+
+		if ( it != sp.others.end() )
+			VectorCopy( it->second.st[it->second.head].pos, me );
+	}
+	if ( Distance( where, me ) < range )
+		S_StartLocalSound( sfx, CHAN_AUTO );
+}
+
+void CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed ) {
+	spBolt_t b;
+
+	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
+		return;
+	VectorCopy( pos, b.pos );
+	VectorCopy( dir, b.dir );
+	b.speed = speed;
+	b.born = cls.realtime;
+	b.owner = owner;
+	if ( sp.bolts.size() < 256 )
+		sp.bolts.push_back( b );
+	if ( owner != sp.id )
+		SP_Sound( sp.sFire, pos, 4000.0f );
+}
+
+void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
+	spFlash_t f;
+
+	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
+		return;
+	VectorCopy( pos, f.pos );
+	f.born = cls.realtime;
+	f.blast = down;
+	if ( sp.flashes.size() < 64 )
+		sp.flashes.push_back( f );
+	// the bolt that hit is spent: the nearest one drawn to where it hit
+	if ( !down ) {
+		int best = -1;
+		float bestD = 1e9f;
+
+		for ( size_t i = 0; i < sp.bolts.size(); i++ ) {
+			const spBolt_t &b = sp.bolts[i];
+			vec3_t at;
+			float d;
+
+			VectorMA( b.pos, b.speed * ( cls.realtime - b.born ) * 0.001f, b.dir, at );
+			d = Distance( at, pos );
+			if ( d < bestD ) {
+				bestD = d;
+				best = (int)i;
+			}
+		}
+		if ( best >= 0 && bestD < 1500.0f )
+			sp.bolts.erase( sp.bolts.begin() + best );
+	}
+	SP_Sound( down ? sp.sBlast : sp.sHit, pos, down ? 30000.0f : 5000.0f );
+	if ( down ) {
+		auto it = sp.others.find( target );
+
+		// blown up and back at the spawn: not smoothed across the sector
+		if ( it != sp.others.end() )
+			it->second.count = 0;
+		if ( target == sp.id )
+			SP_Message( sp.mode == SP_ABOARD ? "the ship was blown up: back at the sector's spawn, repaired"
+				: "your ship was blown up: back at the sector's spawn, repaired" );
+	}
 }
 
 void CL_Space_Roster( int id, const char *ship, const char *name ) {
@@ -702,6 +858,25 @@ void CL_Space_Frame( void ) {
 	if ( SP_Piloting() ) {
 		SP_Fly( dt );
 		CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
+		if ( sp.held[A_MOUSE1] && sp.ship && sp.ship->weaponDamage > 0.0f
+			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire ) {
+			sp.lastShot = cls.realtime;
+			CL_SpaceNet_Fire( sp.axis[0] );
+			S_StartLocalSound( sp.sFire, CHAN_AUTO );
+		}
+	}
+	// bolts past their life, flashes done
+	for ( auto it = sp.bolts.begin(); it != sp.bolts.end(); ) {
+		if ( cls.realtime - it->born > SP_BOLT_LIFE )
+			it = sp.bolts.erase( it );
+		else
+			++it;
+	}
+	for ( auto it = sp.flashes.begin(); it != sp.flashes.end(); ) {
+		if ( cls.realtime - it->born > ( it->blast ? SP_BLAST_MS : SP_FLASH_MS ) )
+			it = sp.flashes.erase( it );
+		else
+			++it;
 	}
 	// ships not heard of for a while are gone
 	for ( auto it = sp.others.begin(); it != sp.others.end(); ) {
@@ -747,6 +922,21 @@ void CL_Space_Escape( void ) {
 	SP_Leave();
 }
 
+static void SP_MapToShip( const vec3_t v, const vec3_t shipAxis[3], vec3_t out );
+
+// the turret spot of the map's ship we stand at (1 on), or 0
+static int SP_NearTurret( void ) {
+	if ( !sp.mapShip )
+		return 0;
+	for ( size_t i = 0; i < sp.mapShip->turrets.size(); i++ ) {
+		const float *t = sp.mapShip->turrets[i].v;
+
+		if ( Distance( cl.snap.ps.origin, t ) < t[3] )
+			return (int)i + 1;
+	}
+	return 0;
+}
+
 // flying: the character on the ground stands still. Use at a ship map's helm takes it
 void CL_Space_FilterCmd( usercmd_t *cmd ) {
 	const qboolean use = (qboolean)( ( cmd->buttons & BUTTON_USE ) != 0 );
@@ -757,9 +947,42 @@ void CL_Space_FilterCmd( usercmd_t *cmd ) {
 		cmd->generic_cmd = 0;
 		return;
 	}
-	if ( use && !sp.useHeld && sp.mapShip && sp.mapShip->helmRadius > 0.0f
-		&& Distance( cl.snap.ps.origin, sp.mapShip->helmOrg ) < sp.mapShip->helmRadius )
-		SP_TakeHelm();
+	// manning a turret: the character stands, Attack fires where they look, Use (or walking off) lets go
+	if ( sp.turret ) {
+		const qboolean attack = (qboolean)( ( cmd->buttons & BUTTON_ATTACK ) != 0 );
+
+		if ( sp.mode != SP_ABOARD || !sp.mapShip || ( use && !sp.useHeld ) ) {
+			sp.turret = 0;
+			SP_Message( "you left the turret" );
+		} else {
+			vec3_t fwd, dir, pos, ang, axis[3];
+			auto it = sp.others.find( sp.id );
+
+			cmd->forwardmove = cmd->rightmove = cmd->upmove = 0;
+			cmd->buttons &= ~( BUTTON_ATTACK | BUTTON_ALT_ATTACK | BUTTON_USE );
+			if ( attack && sp.mapShip->weaponDamage > 0.0f && cls.realtime - sp.lastShot >= (int)sp.mapShip->weaponRefire
+				&& it != sp.others.end() && SP_OtherAt( it->second, pos, ang ) ) {
+				sp.lastShot = cls.realtime;
+				AnglesToAxis( ang, axis );
+				AngleVectors( cl.viewangles, fwd, NULL, NULL );
+				SP_MapToShip( fwd, axis, dir );
+				CL_SpaceNet_Fire( dir );
+				S_StartLocalSound( sp.sFire, CHAN_AUTO );
+			}
+		}
+		sp.useHeld = use;
+		return;
+	}
+	if ( use && !sp.useHeld && sp.mapShip ) {
+		const int t = SP_NearTurret();
+
+		if ( sp.mapShip->helmRadius > 0.0f && Distance( cl.snap.ps.origin, sp.mapShip->helmOrg ) < sp.mapShip->helmRadius )
+			SP_TakeHelm();
+		else if ( t && sp.mode == SP_ABOARD ) {
+			sp.turret = t;
+			SP_Message( "at the turret: Attack fires, Use lets go" );
+		}
+	}
 	sp.useHeld = use;
 }
 
@@ -894,6 +1117,70 @@ static void SP_AddBackground( const vec3_t cam ) {
 	}
 }
 
+// a line between two points, squeezed like everything else
+static void SP_AddLine( const vec3_t a, const vec3_t b, const vec3_t cam, float width, qhandle_t shader, const byte *rgba ) {
+	refEntity_t ent;
+	vec3_t ra, rb;
+	float k;
+
+	if ( !shader )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_LINE;
+	VectorSubtract( a, cam, ra );
+	VectorSubtract( b, cam, rb );
+	k = SP_Squeeze( ra, ent.origin );
+	SP_Squeeze( rb, ent.oldorigin );
+	ent.radius = width * k;
+	ent.customShader = shader;
+	ent.renderfx = RF_NOSHADOW;
+	for ( int i = 0; i < 4; i++ )
+		ent.shaderRGBA[i] = rgba[i];
+	re->AddRefEntityToScene( &ent );
+}
+
+static void SP_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba ) {
+	refEntity_t ent;
+	vec3_t rel;
+
+	if ( !shader )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_SPRITE;
+	VectorSubtract( at, cam, rel );
+	ent.radius = radius * SP_Squeeze( rel, ent.origin );
+	ent.customShader = shader;
+	ent.renderfx = RF_NOSHADOW;
+	for ( int i = 0; i < 4; i++ )
+		ent.shaderRGBA[i] = rgba[i];
+	re->AddRefEntityToScene( &ent );
+}
+
+// the bolts in flight, hits' flashes, ships blown up
+static void SP_AddCombat( const vec3_t cam ) {
+	static const byte boltCore[4] = { 255, 255, 255, 255 }, boltGlow[4] = { 255, 60, 40, 255 };
+
+	for ( const spBolt_t &b : sp.bolts ) {
+		const float t = ( cls.realtime - b.born ) * 0.001f;
+		vec3_t head, tail;
+
+		VectorMA( b.pos, b.speed * t, b.dir, head );
+		VectorMA( head, -Q_min( 220.0f, b.speed * t ), b.dir, tail );
+		SP_AddLine( head, tail, cam, 10.0f, sp.hBoltGlow, boltGlow );
+		SP_AddLine( head, tail, cam, 3.0f, sp.hBoltCore, boltCore );
+	}
+	for ( const spFlash_t &f : sp.flashes ) {
+		const float life = f.blast ? SP_BLAST_MS : SP_FLASH_MS;
+		const float k = Com_Clamp( 0.0f, 1.0f, ( cls.realtime - f.born ) / life );
+		const byte a = (byte)( 255 * ( 1.0f - k ) );
+		const byte rgba[4] = { a, (byte)( a * ( f.blast ? 0.6f : 0.85f ) ), (byte)( a * 0.3f ), a };
+
+		SP_AddSprite( f.pos, cam, f.blast ? 150.0f + 650.0f * k : 60.0f + 60.0f * k, sp.hFlash, rgba );
+		if ( f.blast )
+			SP_AddSprite( f.pos, cam, 80.0f + 300.0f * k, sp.hFlash, rgba );
+	}
+}
+
 // the station and the ships round the camera; skip: a ship not drawn (the one we're aboard)
 static void SP_AddObjects( const vec3_t cam, int skip ) {
 	if ( sp.sector && sp.sector->hStation ) {
@@ -910,6 +1197,7 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 			continue;
 		SP_AddModel( ship->second.hModel, pos, ang, ship->second.scale, cam );
 	}
+	SP_AddCombat( cam );
 }
 
 qboolean CL_Space_RenderScene( const refdef_t *fd ) {
@@ -922,6 +1210,8 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 	if ( fd->rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) )
 		return qtrue;
 
+	sp.fovX = fd->fov_x;
+	sp.fovY = fd->fov_y;
 	view = *fd;
 	view.rdflags = RDF_NOWORLDMODEL;
 	memset( view.areamask, 0, sizeof( view.areamask ) );
@@ -955,6 +1245,63 @@ static void SP_Bar( float x, float y, float w, float h, float frac, const float 
 	SCR_FillRect( x + 1, y + 1, ( w - 2 ) * Com_Clamp( 0.0f, 1.0f, frac ), h - 2, color );
 }
 
+// the ship nearest our nose: a box round it, its name, hull and shield
+static void SP_DrawTarget( void ) {
+	static const vec4_t box = { 1.0f, 0.45f, 0.3f, 0.9f }, dim = { 0.9f, 0.8f, 0.75f, 0.85f };
+	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
+	vec3_t cam, axis[3], pos, ang, rel;
+	float best = SP_TARGET_DOT, x, y, size, d;
+
+	sp.target = -1;
+	if ( !SP_ViewOurs() && !( sp.mode == SP_ABOARD && sp.atHelm ) )
+		return;
+	for ( auto &it : sp.others ) {
+		float dot;
+
+		if ( it.first == sp.id || !SP_OtherAt( it.second, pos, ang ) )
+			continue;
+		VectorSubtract( pos, sp.pos, rel );
+		d = VectorNormalize( rel );
+		dot = DotProduct( rel, sp.axis[0] );
+		if ( d < 30000.0f && dot > best ) {
+			best = dot;
+			sp.target = it.first;
+		}
+	}
+	if ( sp.target < 0 || !SP_ViewOurs() || sp.fovX <= 0.0f )
+		return;
+	{
+		const spOther_t &o = sp.others[sp.target];
+		auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
+		const float radius = ship != sp.ships.end() ? ship->second.radius : 128.0f;
+		float fwd, side, up;
+
+		SP_Camera( cam, axis );
+		SP_OtherAt( o, pos, ang );
+		VectorSubtract( pos, cam, rel );
+		fwd = DotProduct( rel, axis[0] );
+		side = DotProduct( rel, axis[1] );
+		up = DotProduct( rel, axis[2] );
+		if ( fwd < 1.0f )
+			return;
+		x = SCREEN_WIDTH * 0.5f * ( 1.0f - side / ( fwd * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) );
+		y = SCREEN_HEIGHT * 0.5f * ( 1.0f - up / ( fwd * tanf( DEG2RAD( sp.fovY * 0.5f ) ) ) );
+		size = Com_Clamp( 10.0f, 120.0f, radius / ( fwd * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) * SCREEN_WIDTH * 0.5f );
+		d = VectorLength( rel );
+		SCR_FillRect( x - size, y - size, size * 0.5f, 1, box );
+		SCR_FillRect( x + size * 0.5f, y - size, size * 0.5f, 1, box );
+		SCR_FillRect( x - size, y + size, size * 0.5f, 1, box );
+		SCR_FillRect( x + size * 0.5f, y + size, size * 0.5f, 1, box );
+		SCR_FillRect( x - size, y - size, 1, size * 0.5f, box );
+		SCR_FillRect( x - size, y + size * 0.5f, 1, size * 0.5f, box );
+		SCR_FillRect( x + size, y - size, 1, size * 0.5f, box );
+		SCR_FillRect( x + size, y + size * 0.5f, 1, size * 0.5f + 1, box );
+		WG_TypedText( x - 80, y + size + 4, 160, va( "%s  %i", o.name.empty() ? "A ship" : o.name.c_str(), (int)d ), dim, cls.menuFont, 0.5f, qtrue, qtrue );
+		SP_Bar( x - 30, y + size + 16, 60, 3, o.hull, green );
+		SP_Bar( x - 30, y + size + 20, 60, 3, o.shield, blue );
+	}
+}
+
 void CL_Space_Draw( void ) {
 	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
 	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
@@ -972,6 +1319,16 @@ void CL_Space_Draw( void ) {
 				WG_TypedText( 0, 8, SCREEN_WIDTH, va( "%s, in space: %s", sp.mapShip->name.c_str(), sp.sector->name.c_str() ), dim, cls.menuFont, 0.6f, qtrue, qtrue );
 			if ( nearHelm )
 				WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 40, SCREEN_WIDTH, "Use: take the helm", white, cls.menuFont, 0.65f, qtrue, qtrue );
+			else if ( sp.mode == SP_ABOARD && !sp.turret && SP_NearTurret() )
+				WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 40, SCREEN_WIDTH, "Use: man the turret", white, cls.menuFont, 0.65f, qtrue, qtrue );
+			if ( sp.mode == SP_ABOARD ) {
+				// the ship's hull and shield, for the crew
+				SP_Bar( SCREEN_WIDTH * 0.5f - 60, 22, 120, 4, sp.hull, sp.hull < 0.3f ? red : green );
+				if ( sp.mapShip->shield > 0 )
+					SP_Bar( SCREEN_WIDTH * 0.5f - 60, 27, 120, 4, sp.shield, blue );
+			}
+			if ( sp.turret )
+				WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 40, SCREEN_WIDTH, "Turret: Attack fires   Use lets go", dim, cls.menuFont, 0.55f, qtrue, qtrue );
 		}
 		return;
 	}
@@ -999,12 +1356,13 @@ void CL_Space_Draw( void ) {
 		SP_Bar( cx - 120, y, 240, 8, sp.ship->maxSpeed > 0 ? sp.speed / ( sp.ship->maxSpeed * sp.ship->boost ) : 0, cyan );
 		SP_Bar( cx - 120, y + 10, 240, 4, sp.throttle, dim );
 		WG_TypedText( cx - 120, y + 18, 60, "Hull", dim, cls.menuFont, 0.5f, qfalse, qtrue );
-		SP_Bar( cx - 80, y + 20, 200, 6, 1.0f, green );
+		SP_Bar( cx - 80, y + 20, 200, 6, sp.hull, sp.hull < 0.3f ? red : green );
 		if ( sp.ship->shield > 0 ) {
 			WG_TypedText( cx - 120, y + 28, 60, "Shield", dim, cls.menuFont, 0.5f, qfalse, qtrue );
-			SP_Bar( cx - 80, y + 30, 200, 6, 1.0f, blue );
+			SP_Bar( cx - 80, y + 30, 200, 6, sp.shield, blue );
 		}
 	}
+	SP_DrawTarget();
 
 	// the radar: ships round us, seen from above, our nose up
 	{

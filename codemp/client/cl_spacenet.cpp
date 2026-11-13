@@ -38,10 +38,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
-enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6 };
+enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8 };
+enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3 };
+#define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
 #define SN_POSE_MS		33			// poses 30 a second
-#define SN_SNAP_SHIP	26			// id u16, pos 3f, angles 3h, velocity 3h
+#define SN_SNAP_HEAD	7			// tick u32, count u8, my hull u8, my shield u8
+#define SN_SNAP_SHIP	28			// id u16, pos 3f, angles 3h, velocity 3h, hull u8, shield u8
 
 static struct {
 	qboolean	flying;				// a flight is launched
@@ -63,6 +66,8 @@ static struct {
 
 	int			lastHeard;			// cls.realtime of C1B3R's last signed packet
 	int			lastSent;			// and of our last
+	uint32_t	seenEvents[SN_SEEN_EVENTS];
+	int			seenAt;
 	int			nextPose;
 } sn;
 
@@ -153,11 +158,12 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 	switch ( p[5] ) {
 	case SN_SNAP: {
 		const uint8_t *q = p + SN_HEADER;
-		const int count = plen >= 5 ? q[4] : 0;
+		const int count = plen >= SN_SNAP_HEAD ? q[4] : 0;
 
-		if ( 5 + count * SN_SNAP_SHIP > plen )
+		if ( plen < SN_SNAP_HEAD || SN_SNAP_HEAD + count * SN_SNAP_SHIP > plen )
 			break;
-		q += 5;
+		CL_Space_Status( q[5] / 255.0f, q[6] / 255.0f );
+		q += SN_SNAP_HEAD;
 		for ( int i = 0; i < count; i++, q += SN_SNAP_SHIP ) {
 			vec3_t pos, ang, vel;
 
@@ -166,7 +172,42 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 				ang[k] = SN_GetAngle( q + 14 + k * 2 );
 				vel[k] = (int16_t)SN_Get16( q + 20 + k * 2 );
 			}
-			CL_Space_Other( SN_Get16( q ), pos, ang, vel );
+			CL_Space_Other( SN_Get16( q ), pos, ang, vel, q[26] / 255.0f, q[27] / 255.0f );
+		}
+		break;
+	}
+	case SN_EVENTS: {
+		const uint8_t *q = p + SN_HEADER, *end = q + plen;
+		const int count = plen >= 1 ? *q++ : 0;
+
+		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
+			const uint32_t number = SN_Get32( q );
+			const int kind = q[4];
+			const int size = kind == SN_E_BOLT ? 30 : 14;
+			qboolean seen = qfalse;
+			vec3_t pos, dir;
+
+			q += 5;
+			if ( q + size > end )
+				break;
+			for ( int k = 0; k < SN_SEEN_EVENTS && !seen; k++ )
+				seen = (qboolean)( sn.seenEvents[k] == number );
+			if ( !seen ) {
+				sn.seenEvents[sn.seenAt] = number;
+				sn.seenAt = ( sn.seenAt + 1 ) % SN_SEEN_EVENTS;
+				for ( int k = 0; k < 3; k++ )
+					pos[k] = SN_GetF( q + 2 + k * 4 );
+				if ( kind == SN_E_BOLT ) {
+					for ( int k = 0; k < 3; k++ )
+						dir[k] = SN_GetF( q + 14 + k * 4 );
+					CL_Space_Bolt( SN_Get16( q ), pos, dir, SN_GetF( q + 26 ) );
+				} else if ( kind == SN_E_HIT ) {
+					CL_Space_Hit( SN_Get16( q ), pos, qfalse );
+				} else if ( kind == SN_E_DOWN ) {
+					CL_Space_Hit( SN_Get16( q ), pos, qtrue );
+				}
+			}
+			q += size;
 		}
 		break;
 	}
@@ -329,6 +370,7 @@ static void SN_Launched( const char *answer ) {
 	sn.adrKnown = qtrue;
 	sn.flying = qtrue;
 	sn.lastHeard = cls.realtime;
+	memset( sn.seenEvents, 0, sizeof( sn.seenEvents ) );
 	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
 	if ( sector[0] && ship[0] )
 		CL_Space_Launched( sector, ship, id, pos, yaw );
@@ -347,6 +389,15 @@ void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel,
 	}
 	payload[36] = (uint8_t)Com_Clampi( 0, 255, (int)( throttle * 255.0f ) );
 	SN_Send( SN_POSE, payload, sizeof( payload ) );
+}
+
+// a shot: the guns along the nose, or a turret where it looks
+void CL_SpaceNet_Fire( const vec3_t dir ) {
+	uint8_t payload[12];
+
+	for ( int k = 0; k < 3; k++ )
+		SN_PutF( payload + k * 4, dir[k] );
+	SN_Send( SN_FIRE, payload, sizeof( payload ) );
 }
 
 // how long since C1B3R was last heard from, in ms; 0 when not flying
@@ -370,7 +421,7 @@ static void SN_Space_f( void ) {
 		if ( !sn.flying )
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
-		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) ) {
+		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else {
 		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
@@ -379,7 +430,8 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
 		Com_Printf( "       space helm                      on a ship map: its helm taken (Use at the helm does it too)\n" );
 		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
-		Com_Printf( "       space mark                      on a ship map: where you stand and face, for its helm\n" );
+		Com_Printf( "       space mark                      on a ship map: where you stand and face, for a helm or turret\n" );
+		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}
 }

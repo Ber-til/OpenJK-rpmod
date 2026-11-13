@@ -26,7 +26,10 @@ void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	
 void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw );
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
-void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel );
+void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel, float hull, float shield );
+void		CL_Space_Status( float hull, float shield );	// our own ship's, 0 to 1
+void		CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed );
+void		CL_Space_Hit( int target, const vec3_t pos, qboolean down );
 void		CL_Space_Roster( int id, const char *ship, const char *name );
 void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
 
@@ -40,5 +43,6 @@ void		CL_SpaceNet_Leave( qboolean tell );
 void		CL_SpaceNet_Aboard( const char *path, const char *mapname );	// /v2/space/helm or board
 qboolean	CL_SpaceNet_Busy( void );
 void		CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle );
+void		CL_SpaceNet_Fire( const vec3_t dir );
 int			CL_SpaceNet_Silence( void );		// ms since C1B3R was last heard; 0 not flying
 qboolean	CL_SpaceNet_Flying( void );

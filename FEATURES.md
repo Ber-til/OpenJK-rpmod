@@ -63,8 +63,12 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
 - **Ship maps:** `jedi_shuttle`, `jedi_transport`, `JEDI_RepublicShip` and `w_ship` are ships you walk in. When one's ship is in space, everyone on that map with the client is aboard: space shows where the map's sky is, seen from where the ship is in the sector, moving as it flies
   - **Use** at the helm (or `/space helm`) takes it, launching the ship if it isn't in space: your character stays put, you fly it with the same controls, and you look out of its own windows; V shows it from outside. Esc leaves the helm (the ship stops where it is, still in space); `/space land` brings it back, and the map's own sky with it. One ship per server and map; someone else already at the helm keeps it
   - A ship with no one aboard is gone from space after a minute
-  - `/space mark` prints where you stand and face on a ship map, as a helm spot for its ship file
-- Combat, more sectors with hyperspace, and ships of your own are on the way
+  - `/space mark` prints where you stand and face on a ship map, as a helm or turret spot for its ship file
+- **Combat:** Mouse1 fires the ship's guns along its nose, in a free flight or at a ship map's helm. Bolts are moved by C1B3R, the same for everyone: a hit takes the shield first, then the hull, and the shield comes back 3 seconds after the last hit
+  - At no hull a ship blows up and is back at the sector's spawn, repaired. Nothing is ever lost
+  - A box frames the ship nearest your nose, with its name, distance, hull and shield
+  - On a ship map, **Use** at a turret spot mans it: Attack fires where you look, Use lets go. The crew see the ship's hull and shield at the top of the screen
+- More sectors with hyperspace, and ships of your own are on the way
 
 ## Model Manager
 
