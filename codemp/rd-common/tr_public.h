@@ -314,6 +314,12 @@ typedef struct refexport_s {
 		// sprite image growing up from it, width by height, spacing apart (as surfaceSprites vertical);
 		// until the shaders are loaded again
 		void				(*MakeSpriteShader)						( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
+		// space travel: the client's own sky. What's added to the scene after SkySceneMark is drawn by
+		// RenderSkyScene as the next world scene's sky (as a 3D skybox's view: the world's sky surfaces
+		// left out, it shows through them), then taken out of the scene, what was there before the mark
+		// left for the world scene. RenderSkyScene( NULL ) gives the world its own sky back
+		void				(*SkySceneMark)							( void );
+		void				(*RenderSkyScene)						( const refdef_t *fd );
 	} ext;
 
 } refexport_t;

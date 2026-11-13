@@ -953,6 +953,7 @@ void CL_MouseEvent( int dx, int dy, int time );
 void CL_JoystickEvent( int axis, int value, int time );
 
 void CL_PacketEvent( const netadr_t *from, msg_t *msg );
+qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg );	// OpenJK-rpmod: cl_spacenet.cpp
 
 void CL_ConsolePrint( const char *text );
 

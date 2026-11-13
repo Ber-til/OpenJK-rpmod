@@ -1022,6 +1022,12 @@ void NET_Event(fd_set *fdr)
 					continue;          // drop this packet
 			}
 
+#ifndef DEDICATED
+			// OpenJK-rpmod: a space flight's packet from C1B3R is the client's even while it runs a
+			// server of its own (cl_spacenet.cpp)
+			if(CL_Space_Packet(&from, &netmsg))
+				continue;
+#endif
 			if(com_sv_running->integer)
 				Com_RunAndTimeServerPacket(&from, &netmsg);
 			else

@@ -2337,6 +2337,8 @@ void RE_RenderScene( const refdef_t *fd );
 void RE_SetSkyLook( const float *tint, const vec3_t angles, const vec3_t shift );	// OpenJK-rpmod
 void RE_SetSkyZoom( float zoom );													// OpenJK-rpmod
 void RE_SetSkyPortal( const vec3_t origin );										// OpenJK-rpmod
+void RE_SkySceneMark( void );													// OpenJK-rpmod
+void RE_RenderSkyScene( const refdef_t *fd );									// OpenJK-rpmod
 void RE_SetDepthOfField( float focus, float range, float blur );					// OpenJK-rpmod
 void RE_SetScreenFilter( const screenFilter_t *filter );							// OpenJK-rpmod
 int vk_rpmod_split( const drawSurf_t *drawSurfs, int numDrawSurfs );				// OpenJK-rpmod

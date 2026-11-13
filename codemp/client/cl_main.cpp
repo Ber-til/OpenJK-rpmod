@@ -35,6 +35,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
 #include "cl_lan.h"
+#include "cl_space.h"
 #include "snd_local.h"
 #include "sys/sys_loadlib.h"
 
@@ -863,6 +864,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_RpAdmin_Disconnect();
 	CL_ChatLog_Disconnect();
 	CL_Datapad_Disconnect();
+	CL_SpaceNet_Shutdown();
 	CL_Inventory_Disconnect();
 	CL_Inspect_Disconnect();
 	CL_Holster_Disconnect();
@@ -2197,6 +2199,10 @@ A packet has arrived from the main event loop
 void CL_PacketEvent( const netadr_t *from, msg_t *msg ) {
 	int		headerBytes;
 
+	// a space flight's packet from C1B3R (cl_spacenet.cpp): never the ground server's traffic
+	if ( CL_Space_Packet( from, msg ) )
+		return;
+
 	clc.lastPacketTime = cls.realtime;
 
 	if ( msg->cursize >= 4 && *(int *)msg->data == -1 ) {
@@ -2422,6 +2428,7 @@ void CL_Frame ( int msec ) {
 	CL_Pazaak_Frame();
 	CL_Notes_Frame();
 	CL_Chat_Frame();
+	CL_SpaceNet_Frame();
 	CL_RealShadows_Frame();
 	CL_Inventory_Frame();
 	CL_Inspect_Frame();
@@ -2550,6 +2557,7 @@ void CL_InitRenderer( void ) {
 	CL_WorldItems_RendererRestarted();
 	CL_MapEditor_WeatherRestarted();
 	CL_Dismember_RendererRestarted();
+	CL_Space_RendererRestarted();
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;
 	g_consoleField.widthInChars = g_console_field_width;
 
@@ -2978,6 +2986,8 @@ void CL_Init( void ) {
 	CL_Presets_Init ();
 	CL_SpecialMoves_Init ();
 	CL_BurstFire_Init ();
+	CL_SpaceNet_Init();
+	CL_Space_Init();
 	CL_EffectSwap_Init ();
 	CL_ChatLog_Init ();
 	CL_Inventory_Init();

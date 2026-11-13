@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/timing.h"
 #include "client.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "botlib/botlib.h"
 #include "snd_ambient.h"
 #include "FXExport.h"
@@ -401,6 +402,8 @@ static void CL_FX_PlayEntityEffectID( int id, vec3_t org, matrix3_t axis, const 
 }
 
 static void CL_R_RenderScene( const refdef_t *fd ) {
+	// space travel: space drawn first, as the world view's sky
+	CL_Space_SkyScene( fd );
 	// the lights held back, and the blades' own
 	CL_SaberLight_RenderScene();
 	// the sky's look the shader manager set, spinning

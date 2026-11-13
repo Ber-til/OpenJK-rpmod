@@ -1452,6 +1452,8 @@ int			RE_AddFog( const vec3_t mins, const vec3_t maxs, const float *color, float
 void		RE_ClearAddedFogs( void );
 void		RE_SetSkyLook( const float *tint, const vec3_t angles, const vec3_t shift );
 void		RE_SetSkyPortal( const vec3_t origin );
+void		RE_SkySceneMark( void );
+void		RE_RenderSkyScene( const refdef_t *fd );
 void		RE_SetSkyZoom( float zoom );
 int			RE_ForgetMissing( const char **shaderFiles, int numShaderFiles );
 int			R_ForgetBadModels( void );

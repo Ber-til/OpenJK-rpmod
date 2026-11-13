@@ -1486,6 +1486,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetSkyLook						= RE_SetSkyLook;		// OpenJK-rpmod
 	re.ext.SetSkyZoom						= RE_SetSkyZoom;		// OpenJK-rpmod
 	re.ext.SetSkyPortal						= RE_SetSkyPortal;		// OpenJK-rpmod
+	re.ext.SkySceneMark						= RE_SkySceneMark;		// OpenJK-rpmod
+	re.ext.RenderSkyScene					= RE_RenderSkyScene;	// OpenJK-rpmod
 	re.ext.SetDepthOfField					= RE_SetDepthOfField;	// OpenJK-rpmod
 	re.ext.SetScreenFilter					= RE_SetScreenFilter;	// OpenJK-rpmod
 	re.ext.ForgetMissing					= RE_ForgetMissing;		// OpenJK-rpmod
