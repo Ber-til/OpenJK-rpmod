@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "qcommon/stringed_ingame.h"
 /*
 
@@ -1695,6 +1696,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 			CL_Holster_Escape();
 			return;
 		}
+		if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && !( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) {
+			CL_Space_Escape();
+			return;
+		}
 		if ( ( Key_GetCatcher() & KEYCATCH_WORLD ) && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
 			CL_WorldItems_Escape();
 			return;
@@ -1844,6 +1849,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 	else if ( Key_GetCatcher() & KEYCATCH_HOLSTER ) {
 		CL_Holster_KeyEvent( key, qtrue );
 	}
+	// flying in space, under any other tool opened over it
+	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && !( Key_GetCatcher() & ( KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) {
+		CL_Space_KeyEvent( key, qtrue );
+	}
 	// the world's reader or editor
 	else if ( Key_GetCatcher() & KEYCATCH_WORLD ) {
 		CL_WorldItems_KeyEvent( key, qtrue );
@@ -1932,6 +1941,7 @@ void CL_KeyUpEvent( int key, unsigned time )
 	CL_Languages_KeyEvent( key, qfalse );
 	CL_Holster_KeyEvent( key, qfalse );
 	CL_WorldItems_KeyEvent( key, qfalse );
+	CL_Space_KeyEvent( key, qfalse );
 
 	if ( Key_GetCatcher( ) & KEYCATCH_UI && cls.uiStarted )
 		UIVM_KeyEvent( key, qfalse );

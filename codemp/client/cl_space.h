@@ -9,13 +9,34 @@
 void		CL_Sha256( const void *data, size_t len, uint8_t out[32] );
 void		CL_HmacSha256( const uint8_t *key, size_t keyLen, const void *data, size_t len, uint8_t out[32] );
 
-// cl_space.cpp: space drawn where a ship map's sky is; the flight
+// cl_space.cpp: the flight (view, controls, HUD), and space drawn where a ship map's sky is
 void		CL_Space_Init( void );
+void		CL_Space_Frame( void );
 void		CL_Space_SkyScene( const refdef_t *fd );		// before a world view: space as its sky
+qboolean	CL_Space_RenderScene( const refdef_t *fd );		// flying: the view is space (qtrue: drawn)
+void		CL_Space_Draw( void );							// the HUD
+qboolean	CL_Space_Hide2D( float x, float y, float w, float h );	// flying: the cgame's 2D hidden
+void		CL_Space_FilterCmd( usercmd_t *cmd );			// flying: the character on the ground stays still
+void		CL_Space_KeyEvent( int key, qboolean down );
+void		CL_Space_MouseEvent( int dx, int dy );
+void		CL_Space_Escape( void );
 void		CL_Space_RendererRestarted( void );
+void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	// /space launch|leave
+// from cl_spacenet.cpp
+void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw );
+void		CL_Space_LaunchFailed( const char *why );
+void		CL_Space_Ended( void );
+void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel );
+void		CL_Space_Roster( int id, const char *ship, const char *name );
+void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
 
 // cl_spacenet.cpp: the flight's UDP to C1B3R (packets signed with the flight's key)
 qboolean	CL_Space_Packet( const netadr_t *from, msg_t *msg );	// qtrue: it was ours, taken
 void		CL_SpaceNet_Init( void );
 void		CL_SpaceNet_Frame( void );
-void		CL_SpaceNet_Shutdown( void );		// a disconnect or a vid_restart: the flight ends
+void		CL_SpaceNet_Shutdown( void );		// a disconnect: the flight ends
+void		CL_SpaceNet_Launch( const char *ship, const char *sector );
+void		CL_SpaceNet_Leave( qboolean tell );
+void		CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle );
+int			CL_SpaceNet_Silence( void );		// ms since C1B3R was last heard; 0 not flying
+qboolean	CL_SpaceNet_Flying( void );

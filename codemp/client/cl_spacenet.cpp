@@ -38,7 +38,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
-enum { SN_PING = 1, SN_PONG = 2 };
+enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6 };
+
+#define SN_POSE_MS		33			// poses 30 a second
+#define SN_SNAP_SHIP	26			// id u16, pos 3f, angles 3h, velocity 3h
 
 static struct {
 	qboolean	flying;				// a flight is launched
@@ -57,6 +60,9 @@ static struct {
 	int			pingSent[8];		// when each was sent, by its number
 	int			rtt[8];
 	int			answered;
+
+	int			lastHeard;			// cls.realtime of C1B3R's last signed packet
+	int			nextPose;
 } sn;
 
 static httpRequest_t snLaunchHttp, snLeaveHttp;
@@ -65,6 +71,9 @@ static void SN_Put16( uint8_t *p, uint16_t v ) { p[0] = (uint8_t)v; p[1] = (uint
 static void SN_Put32( uint8_t *p, uint32_t v ) { for ( int i = 0; i < 4; i++ ) p[i] = (uint8_t)( v >> ( 8 * i ) ); }
 static uint16_t SN_Get16( const uint8_t *p ) { return (uint16_t)( p[0] | p[1] << 8 ); }
 static uint32_t SN_Get32( const uint8_t *p ) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void SN_PutF( uint8_t *p, float f ) { uint32_t u; memcpy( &u, &f, 4 ); SN_Put32( p, u ); }
+static float SN_GetF( const uint8_t *p ) { const uint32_t u = SN_Get32( p ); float f; memcpy( &f, &u, 4 ); return f; }
+static float SN_GetAngle( const uint8_t *p ) { return (int16_t)SN_Get16( p ) * ( 360.0f / 65536.0f ); }
 
 // C1B3R's host, from cl_c1b3rUrl ("https://c1b3r.keztor.tech", "http://192.168.1.110:8787/")
 static qboolean SN_Host( char *host, size_t size ) {
@@ -138,7 +147,64 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 	if ( memcmp( mac, p + len - SN_MAC, SN_MAC ) || !SN_Take( SN_Get16( p + 10 ) ) )
 		return qtrue;
 	plen = len - SN_HEADER - SN_MAC;
+	sn.lastHeard = cls.realtime;
 	switch ( p[5] ) {
+	case SN_SNAP: {
+		const uint8_t *q = p + SN_HEADER;
+		const int count = plen >= 5 ? q[4] : 0;
+
+		if ( 5 + count * SN_SNAP_SHIP > plen )
+			break;
+		q += 5;
+		for ( int i = 0; i < count; i++, q += SN_SNAP_SHIP ) {
+			vec3_t pos, ang, vel;
+
+			for ( int k = 0; k < 3; k++ ) {
+				pos[k] = SN_GetF( q + 2 + k * 4 );
+				ang[k] = SN_GetAngle( q + 14 + k * 2 );
+				vel[k] = (int16_t)SN_Get16( q + 20 + k * 2 );
+			}
+			CL_Space_Other( SN_Get16( q ), pos, ang, vel );
+		}
+		break;
+	}
+	case SN_ROSTER: {
+		const uint8_t *q = p + SN_HEADER, *end = q + plen;
+		const int count = plen >= 1 ? *q++ : 0;
+
+		for ( int i = 0; i < count && q + 4 <= end; i++ ) {
+			char ship[65], name[65];
+			const int id = SN_Get16( q );
+			int n = q[2];
+
+			q += 3;
+			if ( q + n + 1 > end )
+				break;
+			memcpy( ship, q, n );
+			ship[n] = '\0';
+			q += n;
+			n = *q++;
+			if ( q + n > end )
+				break;
+			memcpy( name, q, n );
+			name[n] = '\0';
+			q += n;
+			CL_Space_Roster( id, ship, name );
+		}
+		break;
+	}
+	case SN_CORRECT:
+		if ( plen >= 36 ) {
+			vec3_t pos, ang, vel;
+
+			for ( int k = 0; k < 3; k++ ) {
+				pos[k] = SN_GetF( p + SN_HEADER + k * 4 );
+				ang[k] = SN_GetF( p + SN_HEADER + 12 + k * 4 );
+				vel[k] = SN_GetF( p + SN_HEADER + 24 + k * 4 );
+			}
+			CL_Space_Correct( pos, ang, vel );
+		}
+		break;
 	case SN_PONG:
 		if ( plen >= 1 && p[SN_HEADER] < ARRAY_LEN( sn.pingSent ) && sn.pingSent[p[SN_HEADER]] ) {
 			const int n = p[SN_HEADER];
@@ -174,15 +240,36 @@ static qboolean SN_Post( httpRequest_t *req, const char *path ) {
 	return CL_Presence_Post( req, path, body );
 }
 
-static void SN_Launch( void ) {
-	if ( !CL_Presence_Session() ) {
+static char snShip[32], snSector[32];
+
+void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session ) {
 		Com_Printf( "space: not connected to C1B3R (join a server with cl_c1b3rUrl set)\n" );
 		return;
 	}
-	if ( !SN_Post( &snLaunchHttp, "/v2/space/launch" ) )
+	if ( snLaunchHttp.state == HTTP_BUSY ) {
 		Com_Printf( "space: a moment, still asking\n" );
+		return;
+	}
+	Q_strncpyz( snShip, ship ? ship : "", sizeof( snShip ) );
+	Q_strncpyz( snSector, sector ? sector : "", sizeof( snSector ) );
+	CL_Presence_Json( body, session );
+	body += ",\"ship\":";
+	CL_Presence_Json( body, snShip );
+	body += ",\"sector\":";
+	CL_Presence_Json( body, snSector );
+	body += "}";
+	CL_Presence_Post( &snLaunchHttp, "/v2/space/launch", body );
 }
 
+static void SN_Launch( void ) {
+	CL_SpaceNet_Launch( "", "" );
+}
+
+void CL_SpaceNet_Leave( qboolean tell );
 static void SN_Leave( qboolean tell ) {
 	if ( sn.flying && tell )
 		SN_Post( &snLeaveHttp, "/v2/space/leave" );
@@ -191,13 +278,16 @@ static void SN_Leave( qboolean tell ) {
 	sn.pings = 0;
 }
 
-// /v2/space/launch's answer: ok <token> <key hex> <port> <tick>
+// /v2/space/launch's answer: ok <token> <key hex> <port> <tick> <sector> <ship> <id> <x> <y> <z> <yaw>
 static void SN_Launched( const char *answer ) {
-	char host[256], keyHex[64];
+	char host[256], keyHex[64], sector[64] = "", ship[64] = "";
 	unsigned int token = 0;
-	int port = 0, tick = 0;
+	int port = 0, tick = 0, id = 0;
+	vec3_t pos = { 0, 0, 0 };
+	float yaw = 0.0f;
 
-	if ( sscanf( answer, "ok\t%u\t%63s\t%i\t%i", &token, keyHex, &port, &tick ) < 4 || strlen( keyHex ) != 32 ) {
+	if ( sscanf( answer, "ok\t%u\t%63s\t%i\t%i\t%63s\t%63s\t%i\t%f\t%f\t%f\t%f", &token, keyHex, &port, &tick, sector, ship, &id,
+			&pos[0], &pos[1], &pos[2], &yaw ) < 4 || strlen( keyHex ) != 32 ) {
 		Com_Printf( "space: C1B3R's answer wasn't a flight: %s\n", answer );
 		return;
 	}
@@ -218,7 +308,34 @@ static void SN_Launched( const char *answer ) {
 	}
 	sn.adrKnown = qtrue;
 	sn.flying = qtrue;
-	Com_Printf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
+	sn.lastHeard = cls.realtime;
+	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
+	if ( sector[0] && ship[0] )
+		CL_Space_Launched( sector, ship, id, pos, yaw );
+}
+
+void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle ) {
+	uint8_t payload[37];
+
+	if ( !sn.flying || cls.realtime < sn.nextPose )
+		return;
+	sn.nextPose = cls.realtime + SN_POSE_MS;
+	for ( int k = 0; k < 3; k++ ) {
+		SN_PutF( payload + k * 4, pos[k] );
+		SN_PutF( payload + 12 + k * 4, ang[k] );
+		SN_PutF( payload + 24 + k * 4, vel[k] );
+	}
+	payload[36] = (uint8_t)Com_Clampi( 0, 255, (int)( throttle * 255.0f ) );
+	SN_Send( SN_POSE, payload, sizeof( payload ) );
+}
+
+// how long since C1B3R was last heard from, in ms; 0 when not flying
+int CL_SpaceNet_Silence( void ) {
+	return sn.flying ? cls.realtime - sn.lastHeard : 0;
+}
+
+qboolean CL_SpaceNet_Flying( void ) {
+	return sn.flying;
 }
 
 static void SN_Space_f( void ) {
@@ -232,15 +349,14 @@ static void SN_Space_f( void ) {
 		sn.nextPing = cls.realtime + ( sn.flying ? 0 : 500 );
 		if ( !sn.flying )
 			SN_Launch();
-	} else if ( !Q_stricmp( arg, "launch" ) ) {
-		SN_Launch();
-	} else if ( !Q_stricmp( arg, "leave" ) ) {
-		SN_Leave( qtrue );
-		Com_Printf( "space: left\n" );
+	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" ) ) {
+		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else {
-		Com_Printf( "usage: space ping     a flight's UDP to C1B3R tried: 5 pings and their round trips\n" );
-		Com_Printf( "       space launch   a flight launched\n" );
-		Com_Printf( "       space leave    the flight ended\n" );
+		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
+		Com_Printf( "       space leave                     back to the ground\n" );
+		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
+		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
+		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}
 }
 
@@ -249,7 +365,7 @@ void CL_SpaceNet_Frame( void ) {
 		if ( snLaunchHttp.status == 200 )
 			SN_Launched( snLaunchHttp.answer );
 		else
-			Com_Printf( "space: not launched: %s\n", snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
+			CL_Space_LaunchFailed( snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
 	}
 	HTTP_Poll( &snLeaveHttp );
 	if ( sn.pings > 0 && sn.flying && cls.realtime >= sn.nextPing ) {
@@ -270,9 +386,14 @@ void CL_SpaceNet_Frame( void ) {
 
 void CL_SpaceNet_Shutdown( void ) {
 	SN_Leave( qfalse );
+	CL_Space_Ended();
+}
+
+void CL_SpaceNet_Leave( qboolean tell ) {
+	SN_Leave( tell );
 }
 
 void CL_SpaceNet_Init( void ) {
 	memset( &sn, 0, sizeof( sn ) );
-	Cmd_AddCommand( "space", SN_Space_f, "Space travel: space ping tries the flight's link to C1B3R" );
+	Cmd_AddCommand( "space", SN_Space_f, "Space travel: space launch, space leave, space ping" );
 }

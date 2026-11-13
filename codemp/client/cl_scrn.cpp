@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "client.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 
 extern console_t con;
 qboolean	scr_initialized;		// ready to draw
@@ -486,6 +487,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 			CL_Languages_Frame();
 			CL_CGameRendering( stereoFrame );
 			CL_RpCinematic_Draw();
+			CL_Space_Draw();
 			CL_NpcNames_Draw();
 			CL_Inspect_DrawHint();
 			CL_AdminFlags_Draw();

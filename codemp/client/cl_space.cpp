@@ -18,40 +18,629 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 ===========================================================================
 */
 
-// cl_space.cpp -- space travel: space drawn where a ship map's sky is, and (to come) the flight itself
+// cl_space.cpp -- space travel: flying a ship in a galaxy shared by every server's games
 //
-// Space outside a ship map: before each world view, the space scene (its sky box, planets, ships)
-// is drawn as the view's sky, the way a map's 3D skybox is: the renderer leaves the map's sky
-// surfaces out and space shows through them (re->ext.SkySceneMark / RenderSkyScene).
+// /space launch: the character stays where they are on the ground server, still (their commands
+// sent empty), while the game shows them flying a ship. The ships and sectors are C1B3R's
+// (/v2/space/content); the flight is launched there (/v2/space/launch, cl_spacenet.cpp), and from
+// then on our ship's place goes to C1B3R 30 times a second, and the other ships in the sector come
+// back 20 times a second, drawn 100 ms behind so they move smoothly.
+//
+// The view is all ours while flying: a scene without the world, drawn in two passes (the sector's
+// sky and planet, then the station and the ships), round the camera (a floating origin: sector
+// distances are past what floats keep precise). Things past SP_NEAR are drawn nearer and smaller,
+// the same size on screen, as the renderer sees 2048 units at most in a scene without a world.
+//
+// Space as a ship map's sky (S2) is drawn by CL_Space_SkyScene, the way a 3D skybox is.
 
 #include "cl_space.h"
+#include "cl_presence.h"
+#include "cl_widgets.h"
+#include <map>
+#include <string>
+#include <vector>
 
-#define SP_BOX		1024.0f		// the sky box's half size round the camera (the scene's far plane is beyond it)
+#define SP_NEAR			1400.0f		// nearer than this, drawn where it is
+#define SP_FAR			1950.0f		// everything farther squeezed in before this
+#define SP_BOX			900.0f		// the sky's polygons round the camera
+#define SP_INTERP_MS	100			// other ships drawn this far behind
+#define SP_EXTRAP_MS	250			// and run on at most this far past their last word
+#define SP_GONE_MS		3000		// not in a snapshot this long: gone
+#define SP_LOST_MS		3000		// C1B3R silent this long: "signal lost"
+#define SP_GIVEUP_MS	15000		// and this long: back to the ground
+#define SP_STATES		16
+#define SP_PLANET_FRAMES	32
 
 static const char *spFaces[6] = { "rt", "lf", "bk", "ft", "up", "dn" };	// the renderer's order: +X -X +Y -Y up down
 
+typedef struct {
+	std::string	id, name, model;
+	float		scale, radius, maxSpeed, boost, accel, turnRate, rollRate, hull, shield;
+	qhandle_t	hModel;
+} spShip_t;
+
+typedef struct {
+	std::string	id, name, sky, planet, station;
+	float		radius;
+	vec3_t		planetOrg, stationOrg;
+	float		planetRadius, stationYaw, stationScale;
+	qhandle_t	hSky, hStation, planetFrame[SP_PLANET_FRAMES];
+} spSector_t;
+
+typedef struct {
+	int		time;
+	vec3_t	pos, ang, vel;
+} spState_t;
+
+typedef struct {
+	spState_t	st[SP_STATES];
+	int			count, head;			// head: the newest
+	int			lastSeen;
+	std::string	ship, name;
+} spOther_t;
+
+typedef enum { SP_OFF, SP_CONTENT, SP_LAUNCHING, SP_FLYING } spMode_t;
+
 static struct {
-	qboolean	skyTest;			// /space skytest: space as the sky, a ship going round
-	qboolean	skyShown;			// the world's sky is ours now
-	qhandle_t	face[6];
-	qhandle_t	ship;
-	char		sky[MAX_QPATH];
+	spMode_t	mode;
+	std::map<std::string, spShip_t>		ships;
+	std::map<std::string, spSector_t>	sectors;
+	qboolean	contentKnown;
+	std::string	wantShip, wantSector;
+
+	// our flight
+	spShip_t	*ship;
+	spSector_t	*sector;
+	int			id;
+	vec3_t		pos, ang, vel;
+	vec3_t		axis[3];
+	float		speed, throttle;
+	float		pendingYaw, pendingPitch;	// the mouse's turn, given out at the ship's rate
+	qboolean	held[MAX_KEYS];
+	qboolean	cockpit;				// the view from the cockpit, else from behind
+	int			lastFrame;
+
+	std::map<int, spOther_t>	others;
+
+	// the character left on the ground
+	int			groundHealth;
+	vec3_t		groundOrigin;
+
+	char		message[160];
+	int			messageTime;
+
+	// the S0 test: space as the sky
+	qboolean	skyTest, skyShown;
+	qhandle_t	testFace[6], testShip;
 } sp;
 
+static httpRequest_t spContentHttp;
+
+static void SP_Message( const char *text ) {
+	Q_strncpyz( sp.message, text, sizeof( sp.message ) );
+	sp.messageTime = cls.realtime;
+	Com_Printf( "space: %s\n", text );
+}
+
+static qboolean SP_Held( int capKey, int lowKey ) {
+	return (qboolean)( sp.held[capKey] || ( lowKey >= 0 && sp.held[lowKey] ) );
+}
+
+/*
+===============================================================================
+
+Content: C1B3R's ships and sectors
+
+===============================================================================
+*/
+
 static void SP_Register( void ) {
-	for ( int i = 0; i < 6; i++ ) {
-		// the content's own face shaders (depth written, so ships in front of the box stay in front)
-		sp.face[i] = re->RegisterShader( va( "space/sky_%s_%s", sp.sky, spFaces[i] ) );
-		if ( !sp.face[i] )
-			sp.face[i] = re->RegisterShaderNoMip( va( "textures/skies/%s_%s", sp.sky, spFaces[i] ) );
+	for ( auto &it : sp.ships )
+		it.second.hModel = it.second.model.empty() ? 0 : re->RegisterModel( it.second.model.c_str() );
+	for ( auto &it : sp.sectors ) {
+		spSector_t &s = it.second;
+
+		s.hSky = re->RegisterShader( s.sky.empty() ? "textures/skies/space" : s.sky.c_str() );
+		s.hStation = s.station.empty() ? 0 : re->RegisterModel( s.station.c_str() );
+		for ( int i = 0; i < SP_PLANET_FRAMES; i++ )
+			s.planetFrame[i] = s.planet.empty() ? 0 : re->RegisterShaderNoMip( va( "%s%02i", s.planet.c_str(), i + 1 ) );
 	}
-	sp.ship = re->RegisterModel( "models/map_objects/ships/x_wing_nogear.md3" );
+}
+
+// the content's lines: <ship|sector> <id> <key> <values...>, tab-separated
+static void SP_ReadContent( const char *answer ) {
+	const char *p = strchr( answer, '\n' );
+
+	sp.ships.clear();
+	sp.sectors.clear();
+	while ( p && *p ) {
+		const char *end = strchr( ++p, '\n' );
+		std::string line( p, end ? end - p : strlen( p ) );
+		std::vector<std::string> f;
+		size_t at = 0;
+
+		p = end;
+		while ( at <= line.size() ) {
+			size_t tab = line.find( '\t', at );
+
+			if ( tab == std::string::npos )
+				tab = line.size();
+			f.push_back( line.substr( at, tab - at ) );
+			at = tab + 1;
+		}
+		if ( f.size() < 2 )
+			continue;
+		if ( f[0] == "ship" ) {
+			spShip_t &s = sp.ships[f[1]];
+
+			if ( f.size() == 2 ) {
+				s.id = f[1];
+				s.name = f[1];
+				s.scale = 1.0f; s.radius = 128.0f; s.maxSpeed = 800.0f; s.boost = 1.5f; s.accel = 400.0f;
+				s.turnRate = 60.0f; s.rollRate = 90.0f; s.hull = 1000.0f; s.shield = 0.0f; s.hModel = 0;
+				continue;
+			}
+			const std::string &k = f[2];
+			const float v = f.size() > 3 ? (float)atof( f[3].c_str() ) : 0.0f;
+
+			if ( k == "name" && f.size() > 3 ) s.name = f[3];
+			else if ( k == "model" && f.size() > 3 ) s.model = f[3];
+			else if ( k == "scale" ) s.scale = v;
+			else if ( k == "radius" ) s.radius = v;
+			else if ( k == "maxSpeed" ) s.maxSpeed = v;
+			else if ( k == "boost" ) s.boost = v;
+			else if ( k == "accel" ) s.accel = v;
+			else if ( k == "turnRate" ) s.turnRate = v;
+			else if ( k == "rollRate" ) s.rollRate = v;
+			else if ( k == "hull" ) s.hull = v;
+			else if ( k == "shield" ) s.shield = v;
+		} else if ( f[0] == "sector" ) {
+			spSector_t &s = sp.sectors[f[1]];
+
+			if ( f.size() == 2 ) {
+				s.id = f[1];
+				s.name = f[1];
+				s.radius = 40000.0f;
+				s.planetRadius = 0.0f;
+				s.stationScale = 1.0f;
+				s.stationYaw = 0.0f;
+				VectorClear( s.planetOrg );
+				VectorClear( s.stationOrg );
+				continue;
+			}
+			const std::string &k = f[2];
+
+			if ( k == "name" && f.size() > 3 ) s.name = f[3];
+			else if ( k == "sky" && f.size() > 3 ) s.sky = f[3];
+			else if ( k == "radius" && f.size() > 3 ) s.radius = (float)atof( f[3].c_str() );
+			else if ( k == "planet" && f.size() > 7 ) {
+				s.planet = f[3];
+				VectorSet( s.planetOrg, (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
+				s.planetRadius = (float)atof( f[7].c_str() );
+			} else if ( k == "station" && f.size() > 8 ) {
+				s.station = f[3];
+				VectorSet( s.stationOrg, (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
+				s.stationYaw = (float)atof( f[7].c_str() );
+				s.stationScale = (float)atof( f[8].c_str() );
+			}
+		}
+	}
+	sp.contentKnown = qtrue;
+	SP_Register();
+}
+
+/*
+===============================================================================
+
+Launching and leaving
+
+===============================================================================
+*/
+
+static void SP_AskContent( void ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session || spContentHttp.state == HTTP_BUSY )
+		return;
+	CL_Presence_Json( body, session );
+	body += "}";
+	CL_Presence_Post( &spContentHttp, "/v2/space/content", body );
+}
+
+static void SP_Launch( const char *ship, const char *sector ) {
+	if ( sp.mode != SP_OFF ) {
+		SP_Message( "already flying (/space leave first)" );
+		return;
+	}
+	if ( cls.state != CA_ACTIVE || !CL_Presence_Session() ) {
+		SP_Message( "join a server first: space is reached through C1B3R" );
+		return;
+	}
+	sp.wantShip = ship ? ship : "";
+	sp.wantSector = sector ? sector : "";
+	if ( !sp.contentKnown ) {
+		sp.mode = SP_CONTENT;
+		SP_AskContent();
+		return;
+	}
+	sp.mode = SP_LAUNCHING;
+	CL_SpaceNet_Launch( sp.wantShip.c_str(), sp.wantSector.c_str() );
+}
+
+static void SP_Stop( void ) {
+	if ( sp.mode == SP_FLYING )
+		Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_SPACE );
+	sp.mode = SP_OFF;
+	sp.others.clear();
+	memset( sp.held, 0, sizeof( sp.held ) );
+}
+
+static void SP_Leave( void ) {
+	if ( sp.mode == SP_OFF )
+		return;
+	CL_SpaceNet_Leave( qtrue );
+	SP_Stop();
+	SP_Message( "back on the ground" );
+}
+
+void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw ) {
+	auto sh = sp.ships.find( ship );
+	auto se = sp.sectors.find( sector );
+
+	if ( sh == sp.ships.end() || se == sp.sectors.end() ) {
+		CL_SpaceNet_Leave( qtrue );
+		SP_Stop();
+		SP_Message( "C1B3R's ship or sector isn't one this game knows" );
+		return;
+	}
+	sp.ship = &sh->second;
+	sp.sector = &se->second;
+	sp.id = id;
+	VectorCopy( pos, sp.pos );
+	VectorSet( sp.ang, 0.0f, yaw, 0.0f );
+	AnglesToAxis( sp.ang, sp.axis );
+	VectorClear( sp.vel );
+	sp.speed = 0.0f;
+	sp.throttle = 0.0f;
+	sp.pendingYaw = sp.pendingPitch = 0.0f;
+	sp.others.clear();
+	sp.lastFrame = cls.realtime;
+	sp.groundHealth = cl.snap.ps.stats[STAT_HEALTH];
+	VectorCopy( cl.snap.ps.origin, sp.groundOrigin );
+	memset( sp.held, 0, sizeof( sp.held ) );
+	sp.mode = SP_FLYING;
+	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_SPACE );
+	SP_Message( va( "%s, %s", sp.ship->name.c_str(), sp.sector->name.c_str() ) );
+}
+
+void CL_Space_LaunchFailed( const char *why ) {
+	if ( sp.mode == SP_LAUNCHING )
+		sp.mode = SP_OFF;
+	SP_Message( va( "not launched: %s", why ) );
+}
+
+// a disconnect: the flight's gone with the session
+void CL_Space_Ended( void ) {
+	SP_Stop();
+}
+
+void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
+	if ( !Q_stricmp( what, "launch" ) )
+		SP_Launch( arg1, arg2 );
+	else if ( !Q_stricmp( what, "leave" ) )
+		SP_Leave();
+	else if ( !Q_stricmp( what, "throttle" ) && sp.mode == SP_FLYING )
+		sp.throttle = Com_Clamp( 0.0f, 1.0f, (float)atof( arg1 ) );
+	else if ( !Q_stricmp( what, "view" ) && sp.mode == SP_FLYING )
+		sp.cockpit = (qboolean)!sp.cockpit;
+}
+
+/*
+===============================================================================
+
+Other ships: their states as C1B3R says them, drawn SP_INTERP_MS behind
+
+===============================================================================
+*/
+
+void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel ) {
+	spState_t *s;
+
+	if ( sp.mode != SP_FLYING )
+		return;
+	spOther_t &o = sp.others[id];
+	o.head = ( o.head + 1 ) % SP_STATES;
+	if ( o.count < SP_STATES )
+		o.count++;
+	s = &o.st[o.head];
+	s->time = cls.realtime;
+	VectorCopy( pos, s->pos );
+	VectorCopy( ang, s->ang );
+	VectorCopy( vel, s->vel );
+	o.lastSeen = cls.realtime;
+}
+
+void CL_Space_Roster( int id, const char *ship, const char *name ) {
+	auto it = sp.others.find( id );
+
+	if ( it != sp.others.end() ) {
+		it->second.ship = ship;
+		it->second.name = name;
+	}
+}
+
+void CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel ) {
+	if ( sp.mode != SP_FLYING )
+		return;
+	VectorCopy( pos, sp.pos );
+	VectorCopy( ang, sp.ang );
+	AnglesToAxis( sp.ang, sp.axis );
+	VectorCopy( vel, sp.vel );
+	sp.speed = VectorLength( sp.vel );
+}
+
+static float SP_LerpAngle( float a, float b, float f ) {
+	float d = AngleNormalize180( b - a );
+
+	return a + d * f;
+}
+
+// where another ship is now, to draw: between the two states round the time drawn, by their
+// velocities (Hermite), or run on from the last for a little
+static qboolean SP_OtherAt( const spOther_t &o, vec3_t pos, vec3_t ang ) {
+	const int t = cls.realtime - SP_INTERP_MS;
+	const spState_t *older = NULL, *newer = NULL;
+
+	if ( !o.count )
+		return qfalse;
+	for ( int i = 0; i < o.count; i++ ) {
+		const spState_t *s = &o.st[( o.head - i + SP_STATES ) % SP_STATES];
+
+		if ( s->time > t ) {
+			newer = s;
+		} else {
+			older = s;
+			break;
+		}
+	}
+	if ( older && newer && newer->time > older->time ) {
+		const float span = ( newer->time - older->time ) * 0.001f;
+		const float f = ( t - older->time ) * 0.001f / span;
+		const float f2 = f * f, f3 = f2 * f;
+		const float h00 = 2 * f3 - 3 * f2 + 1, h10 = f3 - 2 * f2 + f, h01 = -2 * f3 + 3 * f2, h11 = f3 - f2;
+
+		for ( int k = 0; k < 3; k++ ) {
+			pos[k] = h00 * older->pos[k] + h10 * span * older->vel[k] + h01 * newer->pos[k] + h11 * span * newer->vel[k];
+			ang[k] = SP_LerpAngle( older->ang[k], newer->ang[k], f );
+		}
+		return qtrue;
+	}
+	// past the newest: run on, a little
+	{
+		const spState_t *last = &o.st[o.head];
+		const float ahead = Com_Clamp( 0.0f, SP_EXTRAP_MS * 0.001f, ( t - last->time ) * 0.001f );
+
+		VectorMA( last->pos, ahead, last->vel, pos );
+		VectorCopy( last->ang, ang );
+	}
+	return qtrue;
+}
+
+/*
+===============================================================================
+
+Flying
+
+===============================================================================
+*/
+
+// the ship's axes turned about one of their own: axis[a] stays, the other two turn by deg
+static void SP_Turn( int a, float deg ) {
+	const int b = ( a + 1 ) % 3, c = ( a + 2 ) % 3;
+	const float r = DEG2RAD( deg ), cs = cosf( r ), sn = sinf( r );
+	vec3_t nb, nc;
+
+	for ( int k = 0; k < 3; k++ ) {
+		nb[k] = sp.axis[b][k] * cs + sp.axis[c][k] * sn;
+		nc[k] = sp.axis[c][k] * cs - sp.axis[b][k] * sn;
+	}
+	VectorCopy( nb, sp.axis[b] );
+	VectorCopy( nc, sp.axis[c] );
+}
+
+// the axes back as angles, as AnglesToAxis made them (forward, left, up)
+static void SP_AxisAngles( void ) {
+	VectorNormalize( sp.axis[0] );
+	CrossProduct( sp.axis[2], sp.axis[0], sp.axis[1] );
+	VectorNormalize( sp.axis[1] );
+	CrossProduct( sp.axis[0], sp.axis[1], sp.axis[2] );
+	sp.ang[PITCH] = RAD2DEG( -asinf( Com_Clamp( -1.0f, 1.0f, sp.axis[0][2] ) ) );
+	sp.ang[YAW] = RAD2DEG( atan2f( sp.axis[0][1], sp.axis[0][0] ) );
+	sp.ang[ROLL] = RAD2DEG( atan2f( sp.axis[1][2], sp.axis[2][2] ) );
+}
+
+static void SP_Fly( float dt ) {
+	const spShip_t *s = sp.ship;
+	const qboolean boost = (qboolean)( sp.held[A_SHIFT] || sp.held[A_SHIFT2] );
+	float turn = s->turnRate * dt, take, target;
+
+	// the mouse's turn, at most the ship's rate (the rest waits); yaw about the ship's up, pitch its left
+	take = Com_Clamp( -turn, turn, sp.pendingYaw );
+	sp.pendingYaw -= take;
+	SP_Turn( 2, take );
+	take = Com_Clamp( -turn, turn, sp.pendingPitch );
+	sp.pendingPitch -= take;
+	SP_Turn( 1, take );
+	// roll: A and D
+	if ( SP_Held( A_CAP_A, A_LOW_A ) )
+		SP_Turn( 0, -s->rollRate * dt );
+	if ( SP_Held( A_CAP_D, A_LOW_D ) )
+		SP_Turn( 0, s->rollRate * dt );
+	SP_AxisAngles();
+	// what the mouse asked more than a second's turn is let go
+	sp.pendingYaw = Com_Clamp( -s->turnRate, s->turnRate, sp.pendingYaw );
+	sp.pendingPitch = Com_Clamp( -s->turnRate, s->turnRate, sp.pendingPitch );
+
+	// throttle: W and S; X stops
+	if ( SP_Held( A_CAP_W, A_LOW_W ) )
+		sp.throttle = Com_Clamp( 0.0f, 1.0f, sp.throttle + 0.6f * dt );
+	if ( SP_Held( A_CAP_S, A_LOW_S ) )
+		sp.throttle = Com_Clamp( 0.0f, 1.0f, sp.throttle - 0.6f * dt );
+	if ( SP_Held( A_CAP_X, A_LOW_X ) )
+		sp.throttle = 0.0f;
+	target = sp.throttle * s->maxSpeed * ( boost && sp.throttle > 0.0f ? s->boost : 1.0f );
+	if ( sp.speed < target )
+		sp.speed = Q_min( target, sp.speed + s->accel * dt );
+	else
+		sp.speed = Q_max( target, sp.speed - s->accel * 1.5f * dt );
+	VectorScale( sp.axis[0], sp.speed, sp.vel );
+	VectorMA( sp.pos, dt, sp.vel, sp.pos );
+
+	// the sector's edge
+	if ( sp.sector && VectorLength( sp.pos ) > sp.sector->radius * 0.995f ) {
+		VectorNormalize( sp.pos );
+		VectorScale( sp.pos, sp.sector->radius * 0.995f, sp.pos );
+		sp.speed *= 0.5f;
+		if ( cls.realtime - sp.messageTime > 3000 )
+			SP_Message( "the sector's edge: turn back" );
+	}
+}
+
+void CL_Space_Frame( void ) {
+	float dt;
+
+	if ( HTTP_Poll( &spContentHttp ) ) {
+		if ( spContentHttp.status == 200 && !strncmp( spContentHttp.answer, "ok", 2 ) ) {
+			SP_ReadContent( spContentHttp.answer );
+			if ( sp.mode == SP_CONTENT ) {
+				sp.mode = SP_LAUNCHING;
+				CL_SpaceNet_Launch( sp.wantShip.c_str(), sp.wantSector.c_str() );
+			}
+		} else if ( sp.mode == SP_CONTENT ) {
+			sp.mode = SP_OFF;
+			SP_Message( va( "no space content: %s", spContentHttp.answer[0] ? spContentHttp.answer : "C1B3R didn't answer" ) );
+		}
+	}
+	if ( sp.mode != SP_FLYING )
+		return;
+	if ( cls.state != CA_ACTIVE ) {
+		SP_Leave();
+		return;
+	}
+	// C1B3R gone quiet: back to the ground after a while
+	if ( CL_SpaceNet_Silence() > SP_GIVEUP_MS ) {
+		SP_Leave();
+		SP_Message( "the signal was lost: back on the ground" );
+		return;
+	}
+	dt = Com_Clamp( 0.0f, 0.1f, ( cls.realtime - sp.lastFrame ) * 0.001f );
+	sp.lastFrame = cls.realtime;
+	SP_Fly( dt );
+	CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
+	// ships not heard of for a while are gone
+	for ( auto it = sp.others.begin(); it != sp.others.end(); ) {
+		if ( cls.realtime - it->second.lastSeen > SP_GONE_MS )
+			it = sp.others.erase( it );
+		else
+			++it;
+	}
+}
+
+/*
+===============================================================================
+
+Input
+
+===============================================================================
+*/
+
+void CL_Space_KeyEvent( int key, qboolean down ) {
+	if ( key < 0 || key >= MAX_KEYS )
+		return;
+	if ( sp.mode != SP_FLYING ) {
+		sp.held[key] = qfalse;
+		return;
+	}
+	sp.held[key] = down;
+	if ( down && ( key == A_CAP_V || key == A_LOW_V ) )
+		sp.cockpit = (qboolean)!sp.cockpit;
+}
+
+void CL_Space_MouseEvent( int dx, int dy ) {
+	if ( sp.mode != SP_FLYING )
+		return;
+	sp.pendingYaw -= dx * cl_sensitivity->value * m_yaw->value;
+	sp.pendingPitch += dy * cl_sensitivity->value * m_pitch->value;
+}
+
+void CL_Space_Escape( void ) {
+	SP_Leave();
+}
+
+// flying: the character on the ground stands still
+void CL_Space_FilterCmd( usercmd_t *cmd ) {
+	if ( sp.mode != SP_FLYING )
+		return;
+	cmd->forwardmove = cmd->rightmove = cmd->upmove = 0;
+	cmd->buttons = 0;
+	cmd->generic_cmd = 0;
+}
+
+qboolean CL_Space_Hide2D( float x, float y, float w, float h ) {
+	return (qboolean)( sp.mode == SP_FLYING );
+}
+
+/*
+===============================================================================
+
+The view
+
+===============================================================================
+*/
+
+// a point relative to the camera, drawn nearer and smaller when far: where, and the scale
+static float SP_Squeeze( const vec3_t rel, vec3_t out ) {
+	const float d = VectorLength( rel );
+	float to;
+
+	if ( d <= SP_NEAR ) {
+		VectorCopy( rel, out );
+		return 1.0f;
+	}
+	to = SP_NEAR + ( SP_FAR - SP_NEAR ) * ( 1.0f - expf( -( d - SP_NEAR ) / 30000.0f ) );
+	VectorScale( rel, to / d, out );
+	return to / d;
+}
+
+static void SP_AddModel( qhandle_t model, const vec3_t worldPos, const vec3_t angles, float scale, const vec3_t cam ) {
+	refEntity_t ent;
+	vec3_t rel;
+	float k;
+
+	if ( !model )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_MODEL;
+	ent.hModel = model;
+	VectorSubtract( worldPos, cam, rel );
+	k = SP_Squeeze( rel, ent.origin ) * scale;
+	VectorCopy( ent.origin, ent.oldorigin );
+	AnglesToAxis( angles, ent.axis );
+	if ( k != 1.0f ) {
+		for ( int i = 0; i < 3; i++ )
+			VectorScale( ent.axis[i], k, ent.axis[i] );
+		ent.nonNormalizedAxes = qtrue;
+	}
+	ent.renderfx = RF_NOSHADOW;
+	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
+	re->AddRefEntityToScene( &ent );
 }
 
 // a point of the sky box's face axis at s, t (-1..1), as the renderer's own sky box has it
-static void SP_SkyVec( float s, float t, int axis, vec3_t out ) {
+static void SP_SkyVec( float s, float t, int axis, float size, vec3_t out ) {
 	static const int stToVec[6][3] = { { 3, -1, 2 }, { -3, 1, 2 }, { 1, 3, 2 }, { -1, -3, 2 }, { -2, -1, 3 }, { 2, -1, -3 } };
-	const vec3_t b = { s * SP_BOX, t * SP_BOX, SP_BOX };
+	const vec3_t b = { s * size, t * size, size };
 
 	for ( int j = 0; j < 3; j++ ) {
 		const int k = stToVec[axis][j];
@@ -60,34 +649,231 @@ static void SP_SkyVec( float s, float t, int axis, vec3_t out ) {
 	}
 }
 
-// the sky box round the camera, at the scene's origin
-static void SP_AddSkyBox( void ) {
+// a box round the camera: a sky shader (all) draws its sky box through it, as a map's sky surfaces
+// do; plain faces (the S0 test) are drawn as they are
+static void SP_AddBox( const qhandle_t *faces, qhandle_t all ) {
 	static const float corners[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
 
 	for ( int f = 0; f < 6; f++ ) {
+		const qhandle_t shader = all ? all : faces[f];
 		polyVert_t v[4];
 
-		if ( !sp.face[f] )
+		if ( !shader )
 			continue;
 		memset( v, 0, sizeof( v ) );
 		for ( int c = 0; c < 4; c++ ) {
-			SP_SkyVec( corners[c][0], corners[c][1], f, v[c].xyz );
+			SP_SkyVec( corners[c][0], corners[c][1], f, SP_BOX, v[c].xyz );
 			v[c].st[0] = ( corners[c][0] + 1.0f ) * 0.5f;
 			v[c].st[1] = 1.0f - ( corners[c][1] + 1.0f ) * 0.5f;
 			v[c].modulate[0] = v[c].modulate[1] = v[c].modulate[2] = v[c].modulate[3] = 255;
 		}
-		re->AddPolyToScene( sp.face[f], 4, v, 1 );
+		re->AddPolyToScene( shader, 4, v, 1 );
 	}
 }
 
-// before a world view: space drawn as its sky. The camera turns as the view does; space doesn't move
-// with it, it's around (later: the ship's place and facing)
+// the camera: behind and above the ship, or in its cockpit
+static void SP_Camera( vec3_t org, vec3_t axis[3] ) {
+	const float r = sp.ship ? sp.ship->radius : 128.0f;
+
+	if ( sp.cockpit ) {
+		VectorMA( sp.pos, r * 0.7f, sp.axis[0], org );
+		VectorMA( org, r * 0.15f, sp.axis[2], org );
+		AxisCopy( sp.axis, axis );
+		return;
+	}
+	VectorMA( sp.pos, -r * 3.2f, sp.axis[0], org );
+	VectorMA( org, r * 0.9f, sp.axis[2], org );
+	// looking a little down at the ship
+	{
+		vec3_t look, ang;
+
+		VectorMA( sp.pos, r * 4.0f, sp.axis[0], look );
+		VectorSubtract( look, org, look );
+		vectoangles( look, ang );
+		ang[ROLL] = sp.ang[ROLL];
+		AnglesToAxis( ang, axis );
+	}
+}
+
+qboolean CL_Space_RenderScene( const refdef_t *fd ) {
+	refdef_t view;
+	vec3_t cam;
+
+	if ( sp.mode != SP_FLYING )
+		return qfalse;
+	// the cgame's other scenes (its HUD's heads, a skybox's view) aren't drawn while flying
+	if ( fd->rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) )
+		return qtrue;
+
+	view = *fd;
+	view.rdflags = RDF_NOWORLDMODEL;
+	memset( view.areamask, 0, sizeof( view.areamask ) );
+	SP_Camera( cam, view.viewaxis );
+	VectorClear( view.vieworg );
+
+	// first the sky and the planet, as far as anything can be
+	re->ClearScene();
+	if ( sp.sector ) {
+		SP_AddBox( NULL, sp.sector->hSky );
+		if ( sp.sector->planetFrame[0] && sp.sector->planetRadius > 0.0f ) {
+			refEntity_t ent;
+			vec3_t rel;
+			const int frame = ( cls.realtime / 250 ) % SP_PLANET_FRAMES;
+
+			memset( &ent, 0, sizeof( ent ) );
+			ent.reType = RT_SPRITE;
+			VectorSubtract( sp.sector->planetOrg, cam, rel );
+			// at the far edge of what's drawn, as big on screen as it really is
+			VectorNormalize( rel );
+			VectorScale( rel, SP_FAR, ent.origin );
+			ent.radius = sp.sector->planetRadius * SP_FAR / Q_max( 1.0f, Distance( sp.sector->planetOrg, cam ) );
+			ent.customShader = sp.sector->planetFrame[frame] ? sp.sector->planetFrame[frame] : sp.sector->planetFrame[0];
+			ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
+			re->AddRefEntityToScene( &ent );
+		}
+	}
+	re->RenderScene( &view );
+
+	// then the station and the ships, over it
+	re->ClearScene();
+	if ( sp.sector && sp.sector->hStation ) {
+		const vec3_t ang = { 0.0f, sp.sector->stationYaw, 0.0f };
+
+		SP_AddModel( sp.sector->hStation, sp.sector->stationOrg, ang, sp.sector->stationScale, cam );
+	}
+	for ( auto &it : sp.others ) {
+		const spOther_t &o = it.second;
+		auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
+		vec3_t pos, ang;
+
+		if ( ship == sp.ships.end() || !SP_OtherAt( o, pos, ang ) )
+			continue;
+		SP_AddModel( ship->second.hModel, pos, ang, ship->second.scale, cam );
+	}
+	if ( !sp.cockpit && sp.ship )
+		SP_AddModel( sp.ship->hModel, sp.pos, sp.ang, sp.ship->scale, cam );
+	re->RenderScene( &view );
+	return qtrue;
+}
+
+/*
+===============================================================================
+
+The HUD
+
+===============================================================================
+*/
+
+static void SP_Bar( float x, float y, float w, float h, float frac, const float *color ) {
+	static const vec4_t back = { 0.0f, 0.0f, 0.0f, 0.55f };
+
+	SCR_FillRect( x, y, w, h, back );
+	SCR_FillRect( x + 1, y + 1, ( w - 2 ) * Com_Clamp( 0.0f, 1.0f, frac ), h - 2, color );
+}
+
+void CL_Space_Draw( void ) {
+	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
+	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
+	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f }, red = { 1.0f, 0.3f, 0.25f, 0.95f };
+	const float cx = SCREEN_WIDTH * 0.5f;
+
+	if ( sp.mode != SP_FLYING ) {
+		if ( sp.message[0] && cls.realtime - sp.messageTime < 4000 && cls.state == CA_ACTIVE )
+			WG_TypedText( 0, 60, SCREEN_WIDTH, sp.message, white, cls.menuFont, 0.7f, qtrue, qtrue );
+		return;
+	}
+	// the sector, and what was last said
+	if ( sp.sector )
+		WG_TypedText( 0, 8, SCREEN_WIDTH, sp.sector->name.c_str(), white, cls.menuFont, 0.8f, qtrue, qtrue );
+	if ( sp.message[0] && cls.realtime - sp.messageTime < 4000 )
+		WG_TypedText( 0, 28, SCREEN_WIDTH, sp.message, dim, cls.menuFont, 0.6f, qtrue, qtrue );
+	if ( CL_SpaceNet_Silence() > SP_LOST_MS )
+		WG_TypedText( 0, 120, SCREEN_WIDTH, "Signal lost...", red, cls.menuFont, 1.0f, qtrue, qtrue );
+
+	// in the cockpit, where the nose points
+	if ( sp.cockpit ) {
+		SCR_FillRect( cx - 8, SCREEN_HEIGHT * 0.5f, 6, 1, cyan );
+		SCR_FillRect( cx + 3, SCREEN_HEIGHT * 0.5f, 6, 1, cyan );
+		SCR_FillRect( cx, SCREEN_HEIGHT * 0.5f - 8, 1, 6, cyan );
+		SCR_FillRect( cx, SCREEN_HEIGHT * 0.5f + 3, 1, 6, cyan );
+	}
+
+	// speed and throttle, hull and shield
+	if ( sp.ship ) {
+		const float y = SCREEN_HEIGHT - 70;
+
+		WG_TypedText( cx - 120, y - 16, 240, va( "%i  /  %i", (int)sp.speed, (int)sp.ship->maxSpeed ), white, cls.menuFont, 0.65f, qtrue, qtrue );
+		SP_Bar( cx - 120, y, 240, 8, sp.ship->maxSpeed > 0 ? sp.speed / ( sp.ship->maxSpeed * sp.ship->boost ) : 0, cyan );
+		SP_Bar( cx - 120, y + 10, 240, 4, sp.throttle, dim );
+		WG_TypedText( cx - 120, y + 18, 60, "Hull", dim, cls.menuFont, 0.5f, qfalse, qtrue );
+		SP_Bar( cx - 80, y + 20, 200, 6, 1.0f, green );
+		if ( sp.ship->shield > 0 ) {
+			WG_TypedText( cx - 120, y + 28, 60, "Shield", dim, cls.menuFont, 0.5f, qfalse, qtrue );
+			SP_Bar( cx - 80, y + 30, 200, 6, 1.0f, blue );
+		}
+	}
+
+	// the radar: ships round us, seen from above, our nose up
+	{
+		static const vec4_t ring = { 0.3f, 0.85f, 1.0f, 0.35f }, back = { 0.0f, 0.05f, 0.1f, 0.5f };
+		const float rx = SCREEN_WIDTH - 70, ry = SCREEN_HEIGHT - 70, rr = 55, range = 8000.0f;
+		const float yaw = DEG2RAD( sp.ang[YAW] ), cs = cosf( yaw ), sn = sinf( yaw );
+		int listed = 0;
+
+		SCR_FillRect( rx - rr, ry - rr, rr * 2, rr * 2, back );
+		SCR_FillRect( rx - rr, ry, rr * 2, 1, ring );
+		SCR_FillRect( rx, ry - rr, 1, rr * 2, ring );
+		SCR_FillRect( rx - 1, ry - 1, 3, 3, white );
+		for ( auto &it : sp.others ) {
+			vec3_t pos, ang, rel;
+			float fx, fy;
+
+			if ( !SP_OtherAt( it.second, pos, ang ) )
+				continue;
+			VectorSubtract( pos, sp.pos, rel );
+			// in our heading's frame: ahead is up
+			fy = -( rel[0] * cs + rel[1] * sn ) / range * rr;
+			fx = -( -rel[0] * sn + rel[1] * cs ) / range * rr;
+			fx = Com_Clamp( -rr + 2, rr - 2, fx );
+			fy = Com_Clamp( -rr + 2, rr - 2, fy );
+			SCR_FillRect( rx + fx - 1.5f, ry + fy - 1.5f, 3, 3, rel[2] > 200 ? cyan : rel[2] < -200 ? blue : green );
+			if ( listed < 6 ) {
+				WG_TypedText( SCREEN_WIDTH - 240, SCREEN_HEIGHT - 150 - listed * 12, 160,
+					va( "%s  %i", it.second.name.empty() ? "A ship" : it.second.name.c_str(), (int)VectorLength( rel ) ), dim, cls.menuFont, 0.5f, qfalse, qtrue );
+				listed++;
+			}
+		}
+	}
+
+	// your character, left on the ground: hurt or moved
+	{
+		const int health = cl.snap.ps.stats[STAT_HEALTH];
+
+		// health over 100 ticks down by itself after a spawn: only a fall below where it was, or below 100, is a hurt
+		const qboolean hurt = (qboolean)( health < Q_min( sp.groundHealth, 100 ) - 2 );
+
+		if ( hurt || Distance( cl.snap.ps.origin, sp.groundOrigin ) > 64.0f )
+			WG_TypedText( 0, 44, SCREEN_WIDTH, va( "^1Your character on the ground: %s", hurt ? "hurt" : "moved" ),
+				red, cls.menuFont, 0.65f, qtrue, qtrue );
+	}
+
+	WG_TypedText( 8, SCREEN_HEIGHT - 14, 420, "Mouse steer   W/S throttle   X stop   A/D roll   Shift boost   V view   Esc leave", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+}
+
+/*
+===============================================================================
+
+Space as a ship map's sky (the S0 test: /spaceskytest)
+
+===============================================================================
+*/
+
 void CL_Space_SkyScene( const refdef_t *fd ) {
 	refdef_t sky;
 
 	if ( !re->ext.SkySceneMark || !re->ext.RenderSkyScene )
 		return;
-	if ( !sp.skyTest ) {
+	if ( !sp.skyTest || sp.mode == SP_FLYING ) {
 		if ( sp.skyShown ) {
 			re->ext.RenderSkyScene( NULL );
 			sp.skyShown = qfalse;
@@ -98,24 +884,22 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 		return;
 
 	re->ext.SkySceneMark();
-	SP_AddSkyBox();
-	// a ship going round, a little above the camera
-	if ( sp.ship ) {
+	SP_AddBox( sp.testFace, 0 );
+	if ( sp.testShip ) {
 		refEntity_t ent;
 		const float a = cls.realtime * 0.0004f;
 		vec3_t angles;
 
 		memset( &ent, 0, sizeof( ent ) );
 		ent.reType = RT_MODEL;
-		ent.hModel = sp.ship;
+		ent.hModel = sp.testShip;
 		// in front of the camera, swinging a little from side to side
 		VectorScale( fd->viewaxis[0], 300.0f, ent.origin );
 		VectorMA( ent.origin, sinf( a * 3.0f ) * 80.0f, fd->viewaxis[1], ent.origin );
 		VectorCopy( ent.origin, ent.oldorigin );
 		VectorSet( angles, 0.0f, RAD2DEG( a ) + 90.0f, 25.0f );
 		AnglesToAxis( angles, ent.axis );
-		ent.renderfx = RF_NOSHADOW | RF_LIGHTING_ORIGIN;
-		VectorCopy( ent.origin, ent.lightingOrigin );
+		ent.renderfx = RF_NOSHADOW;
 		ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
 		re->AddRefEntityToScene( &ent );
 	}
@@ -129,21 +913,31 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 
 static void SP_SkyTest_f( void ) {
 	sp.skyTest = (qboolean)!sp.skyTest;
-	if ( Cmd_Argc() > 1 )
-		Q_strncpyz( sp.sky, Cmd_Argv( 1 ), sizeof( sp.sky ) );
-	if ( sp.skyTest )
-		SP_Register();
-	Com_Printf( "space: sky test %s (%s)\n", sp.skyTest ? "on" : "off", sp.sky );
+	if ( sp.skyTest ) {
+		const char *sky = Cmd_Argc() > 1 ? Cmd_Argv( 1 ) : "space";
+
+		for ( int i = 0; i < 6; i++ ) {
+			sp.testFace[i] = re->RegisterShader( va( "space/sky_%s_%s", sky, spFaces[i] ) );
+			if ( !sp.testFace[i] )
+				sp.testFace[i] = re->RegisterShaderNoMip( va( "textures/skies/%s_%s", sky, spFaces[i] ) );
+		}
+		sp.testShip = re->RegisterModel( "models/map_objects/ships/x_wing_nogear.md3" );
+	}
+	Com_Printf( "space: sky test %s\n", sp.skyTest ? "on" : "off" );
 }
 
 void CL_Space_RendererRestarted( void ) {
-	if ( sp.skyTest )
+	if ( sp.contentKnown )
 		SP_Register();
 	sp.skyShown = qfalse;
+	if ( sp.skyTest ) {
+		sp.skyTest = qfalse;
+		SP_SkyTest_f();
+	}
 }
 
 void CL_Space_Init( void ) {
-	memset( &sp, 0, sizeof( sp ) );
-	Q_strncpyz( sp.sky, "space", sizeof( sp.sky ) );
+	sp.mode = SP_OFF;
+	sp.contentKnown = qfalse;
 	Cmd_AddCommand( "spaceskytest", SP_SkyTest_f, "Space travel test: space drawn as the sky [sky name]" );
 }

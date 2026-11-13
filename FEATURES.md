@@ -4,6 +4,7 @@ Everything this client adds on top of OpenJK. The commands and settings are in [
 
 Some features reach other players through workarounds only this client understands; they are marked *(experimental)* and listed under [Experimental features](#experimental-features).
 
+- [Space Travel](#space-travel-in-progress)
 - [Model Manager](#model-manager)
 - [NPC Manager](#npc-manager)
 - [Shader Manager](#shader-manager)
@@ -50,6 +51,16 @@ Some features reach other players through workarounds only this client understan
 - [C1B3R: Everyone with the Client Connected](#c1b3r-everyone-with-the-client-connected)
 - [Vulkan Renderer](#vulkan-renderer-experimental)
 - [Experimental features](#experimental-features)
+
+## Space Travel *(in progress)*
+
+A galaxy shared by every JEDI server's players with this client, run by C1B3R: you fly a ship while your character stays where they are on the ground server.
+
+- `/space launch` (or **Space** in the Esc menu) takes off in the **public shuttle**, which anyone may fly, in **Coruscant orbit**: a station, the planet, the stars. Your character stands still on the ground meanwhile, and a red line says so if they're hurt or moved
+- **Flying:** the mouse steers, W and S set the throttle (X stops), A and D roll, Shift boosts, V switches between the view from behind and the cockpit's; Esc lands you back on the ground (`/space leave`). `/space throttle <0 to 1>` sets the throttle, for a bind
+- **Everyone flying** in the sector is seen, whatever server they play on, moving smoothly; the radar (bottom right) and the list beside it show who's near and how far
+- The HUD has the speed and throttle, hull and shield, and the sector's name. If C1B3R stops answering, "Signal lost" shows, and after 15 seconds you're back on the ground
+- Ship maps as interiors, combat, more sectors with hyperspace, and ships of your own are on the way
 
 ## Model Manager
 

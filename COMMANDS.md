@@ -19,6 +19,7 @@ The console commands, keys and settings this client adds. What each feature does
 - [Radial Menus](#radial-menus)
 - [Saber Styles](#saber-styles)
 - [Special Moves](#special-moves)
+- [Space Travel](#space-travel)
 - [Other tools](#other-tools)
 - [Console and scripts](#console-and-scripts)
 - [Settings](#settings)
@@ -240,6 +241,13 @@ The console commands, keys and settings this client adds. What each feature does
 - `/specialmoves` opens or closes the special moves menu; `/specialmoves list` lists them in the console with how they're done
 - `/specialmove <name>` plays a move: its keys pressed for you for a moment. Bind keys to it, e.g. `bind k "specialmove kata"`. Names: `kata`, `lunge`, `spinattack`, `dfa`, `flipslash`, `staffleap`, `dualleap`, `stabdown`, `backattack`, `backattackcrouch`, `backflipattack`, `cartwheelleft`, `cartwheelright`, `butterflyleft`, `butterflyright`, `kickfront`, `kickback`, `kickleft`, `kickright`, `rollstab`, `rollforward`, `rollback`, `rollleft`, `rollright`, `backflip`, `flipforward`, `flipleft`, `flipright`, `wallrunleft`, `wallrunright`, `wallflipleft`, `wallflipright`, `wallrunup`, `wallgrab`
 - `cl_specialMovesDebug 1` prints each step of a move played and what the game shows
+
+## Space Travel
+
+- `/space launch [ship] [sector]` takes off (the public shuttle, from Coruscant orbit); `/space leave` lands you back on the ground
+- `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
+- `/space ping` tries the link to C1B3R: 5 pings and their round trips
+- Keys while flying: mouse steer, W/S throttle, X stop, A/D roll, Shift boost, V view, Esc leave
 
 ## Other tools
 

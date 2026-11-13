@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "qcommon/cm_public.h"
 #ifndef _WIN32
 #include <cmath>
@@ -1126,6 +1127,8 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		CL_Inspect_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_HOLSTER ) {
 		CL_Holster_MouseEvent( dx, dy );
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_SPACE ) && !( Key_GetCatcher( ) & ( KEYCATCH_UI | KEYCATCH_CONSOLE | ( KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) ) {
+		CL_Space_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_WORLD ) {
 		CL_WorldItems_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_CHARACTERS ) {
@@ -1560,6 +1563,7 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// a special move playing: its keys in place of the player's
 	CL_SpecialMoves_FilterCmd( &cmd );
+	CL_Space_FilterCmd( &cmd );
 	CL_BurstFire_FilterCmd( &cmd );
 
 	// fighters share jump between takeoff and boost
