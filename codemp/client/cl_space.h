@@ -37,6 +37,8 @@ void		CL_SpaceNet_Frame( void );
 void		CL_SpaceNet_Shutdown( void );		// a disconnect: the flight ends
 void		CL_SpaceNet_Launch( const char *ship, const char *sector );
 void		CL_SpaceNet_Leave( qboolean tell );
+void		CL_SpaceNet_Aboard( const char *path, const char *mapname );	// /v2/space/helm or board
+qboolean	CL_SpaceNet_Busy( void );
 void		CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle );
 int			CL_SpaceNet_Silence( void );		// ms since C1B3R was last heard; 0 not flying
 qboolean	CL_SpaceNet_Flying( void );

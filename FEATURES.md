@@ -60,7 +60,11 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
 - **Flying:** the mouse steers, W and S set the throttle (X stops), A and D roll, Shift boosts, V switches between the view from behind and the cockpit's; Esc lands you back on the ground (`/space leave`). `/space throttle <0 to 1>` sets the throttle, for a bind
 - **Everyone flying** in the sector is seen, whatever server they play on, moving smoothly; the radar (bottom right) and the list beside it show who's near and how far
 - The HUD has the speed and throttle, hull and shield, and the sector's name. If C1B3R stops answering, "Signal lost" shows, and after 15 seconds you're back on the ground
-- Ship maps as interiors, combat, more sectors with hyperspace, and ships of your own are on the way
+- **Ship maps:** `jedi_shuttle`, `jedi_transport`, `JEDI_RepublicShip` and `w_ship` are ships you walk in. When one's ship is in space, everyone on that map with the client is aboard: space shows where the map's sky is, seen from where the ship is in the sector, moving as it flies
+  - **Use** at the helm (or `/space helm`) takes it, launching the ship if it isn't in space: your character stays put, you fly it with the same controls, and you look out of its own windows; V shows it from outside. Esc leaves the helm (the ship stops where it is, still in space); `/space land` brings it back, and the map's own sky with it. One ship per server and map; someone else already at the helm keeps it
+  - A ship with no one aboard is gone from space after a minute
+  - `/space mark` prints where you stand and face on a ship map, as a helm spot for its ship file
+- Combat, more sectors with hyperspace, and ships of your own are on the way
 
 ## Model Manager
 

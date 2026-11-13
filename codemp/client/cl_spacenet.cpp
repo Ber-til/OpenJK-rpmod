@@ -62,6 +62,7 @@ static struct {
 	int			answered;
 
 	int			lastHeard;			// cls.realtime of C1B3R's last signed packet
+	int			lastSent;			// and of our last
 	int			nextPose;
 } sn;
 
@@ -107,6 +108,7 @@ static void SN_Send( int type, const void *payload, int len ) {
 	CL_HmacSha256( sn.key, sizeof( sn.key ), buf, SN_HEADER + len, mac );
 	memcpy( buf + SN_HEADER + len, mac, SN_MAC );
 	NET_SendPacket( NS_CLIENT, SN_HEADER + len + SN_MAC, buf, &sn.adr );
+	sn.lastSent = cls.realtime;
 }
 
 // a seq from C1B3R: new (and now taken), or one already seen or too old
@@ -265,6 +267,24 @@ void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 	CL_Presence_Post( &snLaunchHttp, "/v2/space/launch", body );
 }
 
+// aboard a ship map's ship: /v2/space/helm or board, the map named; answered as a launch
+void CL_SpaceNet_Aboard( const char *path, const char *mapname ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session || snLaunchHttp.state == HTTP_BUSY )
+		return;
+	CL_Presence_Json( body, session );
+	body += ",\"map\":";
+	CL_Presence_Json( body, mapname );
+	body += "}";
+	CL_Presence_Post( &snLaunchHttp, path, body );
+}
+
+qboolean CL_SpaceNet_Busy( void ) {
+	return (qboolean)( snLaunchHttp.state == HTTP_BUSY );
+}
+
 static void SN_Launch( void ) {
 	CL_SpaceNet_Launch( "", "" );
 }
@@ -349,13 +369,17 @@ static void SN_Space_f( void ) {
 		sn.nextPing = cls.realtime + ( sn.flying ? 0 : 500 );
 		if ( !sn.flying )
 			SN_Launch();
-	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" ) ) {
+	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
+		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else {
 		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
 		Com_Printf( "       space leave                     back to the ground\n" );
 		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
 		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
+		Com_Printf( "       space helm                      on a ship map: its helm taken (Use at the helm does it too)\n" );
+		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
+		Com_Printf( "       space mark                      on a ship map: where you stand and face, for its helm\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}
 }
@@ -368,6 +392,13 @@ void CL_SpaceNet_Frame( void ) {
 			CL_Space_LaunchFailed( snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
 	}
 	HTTP_Poll( &snLeaveHttp );
+	// a flight that sends nothing else (the crew, listening) says it's there once a second: C1B3R sends
+	// where its packets come from, and the way back through a router stays open
+	if ( sn.flying && sn.adrKnown && cls.realtime - sn.lastSent > 1000 ) {
+		const uint8_t still[1] = { 0xFF };
+
+		SN_Send( SN_PING, still, sizeof( still ) );
+	}
 	if ( sn.pings > 0 && sn.flying && cls.realtime >= sn.nextPing ) {
 		const int n = 5 - sn.pings;
 		uint8_t payload[1] = { (uint8_t)n };
