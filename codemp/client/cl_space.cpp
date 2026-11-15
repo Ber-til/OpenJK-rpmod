@@ -73,6 +73,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_JUMP_RETRY	700			// a jump asked again this often while unanswered
 #define SP_JUMP_TRIES	4
 #define SP_DOCK_SPEED	400.0f
+#define SP_HEAT_COOLED	0.3f		// an overheated ship fires again from this (as C1B3R has it)
+#define SP_HEAT_TRUST_MS	400		// after a shot of ours, C1B3R's heat may not have it yet
 
 static const char *spFaces[6] = { "rt", "lf", "bk", "ft", "up", "dn" };	// the renderer's order: +X -X +Y -Y up down
 
@@ -88,6 +90,7 @@ typedef struct {
 	vec3_t		helmOrg;			// the helm on the map, the yaw its nose points along, how near to take it
 	float		helmYaw, helmRadius;
 	float		weaponDamage, weaponSpeed, weaponRefire;	// no damage: unarmed
+	float		heatShots, heatSeconds, heatDelay;	// the weapons' bar: shots from full, seconds back to full, ms before it starts
 	std::vector<spTurret_t>	turrets;	// a ship map's turret spots
 } spShip_t;
 
@@ -118,6 +121,7 @@ typedef struct {
 	int			lastSeen;
 	std::string	ship, name;
 	float		hull, shield;			// 0 to 1
+	int			kind;					// 0 a player's, 1 a passive NPC, 2 an aggressive one
 } spOther_t;
 
 typedef struct {
@@ -159,6 +163,8 @@ static struct {
 	// combat
 	float		hull, shield;			// our own ship's, 0 to 1, as C1B3R says
 	int			lastShot;
+	float		heat;					// the weapons' bar, 0 to 1 (C1B3R's, run on between snapshots); -1 no weapon
+	qboolean	overheated;				// at 0: nothing fires till it's back to SP_HEAT_COOLED
 	std::vector<spBolt_t>	bolts;
 	std::vector<spFlash_t>	flashes;
 	int			turret;					// manning this turret of the map's ship (1 on), 0 none
@@ -283,6 +289,7 @@ static void SP_ReadContent( const char *answer ) {
 				VectorClear( s.helmOrg );
 				s.helmYaw = s.helmRadius = 0.0f;
 				s.weaponDamage = s.weaponSpeed = s.weaponRefire = 0.0f;
+				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;
 				s.turrets.clear();
 				continue;
 			}
@@ -305,6 +312,10 @@ static void SP_ReadContent( const char *answer ) {
 				s.weaponDamage = (float)atof( f[3].c_str() );
 				s.weaponSpeed = (float)atof( f[4].c_str() );
 				s.weaponRefire = (float)atof( f[5].c_str() );
+			} else if ( k == "heat" && f.size() > 5 && atof( f[3].c_str() ) >= 1.0 && atof( f[4].c_str() ) > 0.0 ) {
+				s.heatShots = (float)atof( f[3].c_str() );
+				s.heatSeconds = (float)atof( f[4].c_str() );
+				s.heatDelay = (float)atof( f[5].c_str() );
 			} else if ( k == "turret" && f.size() > 6 ) {
 				spTurret_t t = { { (float)atof( f[3].c_str() ), (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) } };
 
@@ -460,6 +471,8 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.bolts.clear();
 	sp.flashes.clear();
 	sp.hull = sp.shield = 1.0f;
+	sp.heat = sp.ship->weaponDamage > 0.0f ? 1.0f : -1.0f;
+	sp.overheated = qfalse;
 	sp.turret = 0;
 	sp.target = -1;
 	sp.jumpAt = 0;
@@ -536,16 +549,45 @@ static void SP_Land( void ) {
 
 static void SP_Dock( void );
 
+// the weapons' bar: whether the guns may fire; a shot taken off it (run on here, C1B3R's word as it comes)
+static qboolean SP_CanFire( void ) {
+	return (qboolean)( !sp.overheated && sp.heat != 0.0f );
+}
+
+static void SP_Shot( const spShip_t *ship ) {
+	sp.lastShot = cls.realtime;
+	if ( sp.heat < 0.0f || !ship )
+		return;
+	sp.heat -= 1.0f / Q_max( 1.0f, ship->heatShots );
+	if ( sp.heat < 1e-4f ) {
+		sp.heat = 0.0f;
+		sp.overheated = qtrue;
+		SP_Message( "weapons overheated" );
+	}
+}
+
+static void SP_Cool( int ms ) {
+	const spShip_t *ship = sp.mode == SP_ABOARD ? sp.mapShip : sp.ship;
+
+	if ( !ship || sp.heat < 0.0f || sp.heat >= 1.0f || cls.realtime - sp.lastShot < (int)ship->heatDelay )
+		return;
+	sp.heat = Q_min( 1.0f, sp.heat + ms / ( 1000.0f * Q_max( 0.1f, ship->heatSeconds ) ) );
+	if ( sp.overheated && sp.heat >= SP_HEAT_COOLED )
+		sp.overheated = qfalse;
+}
+
 void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 	if ( !Q_stricmp( what, "launch" ) )
 		SP_Launch( arg1, arg2 );
 	else if ( !Q_stricmp( what, "leave" ) )
 		SP_Leave();
 	else if ( !Q_stricmp( what, "fire" ) && SP_Piloting() && sp.ship && sp.ship->weaponDamage > 0.0f ) {
-		// one shot along the nose (Mouse1 holds the guns down)
-		sp.lastShot = cls.realtime;
-		CL_SpaceNet_Fire( sp.axis[0] );
-		S_StartLocalSound( sp.sFire, CHAN_AUTO );
+		// one shot along the nose (Mouse1 holds the guns down), as the guns allow
+		if ( !sp.docked && cls.realtime >= sp.safeUntil && cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
+			SP_Shot( sp.ship );
+			CL_SpaceNet_Fire( sp.axis[0] );
+			S_StartLocalSound( sp.sFire, CHAN_AUTO );
+		}
 	} else if ( !Q_stricmp( what, "throttle" ) && SP_Piloting() )
 		sp.throttle = Com_Clamp( 0.0f, 1.0f, (float)atof( arg1 ) );
 	else if ( !Q_stricmp( what, "view" ) && SP_Piloting() ) {
@@ -600,9 +642,24 @@ void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t ve
 	o.shield = shield;
 }
 
-void CL_Space_Status( float hull, float shield ) {
+void CL_Space_Status( float hull, float shield, float heat, qboolean overheated ) {
 	sp.hull = hull;
 	sp.shield = shield;
+	if ( heat < 0.0f ) {
+		sp.heat = -1.0f;
+		sp.overheated = qfalse;
+	} else if ( cls.realtime - sp.lastShot < SP_HEAT_TRUST_MS ) {
+		// our last shots may not be in it yet: the lower of the two
+		sp.heat = sp.heat < 0.0f ? heat : Q_min( sp.heat, heat );
+		sp.overheated = (qboolean)( sp.overheated || overheated );
+	} else {
+		sp.heat = heat;
+		sp.overheated = overheated;
+	}
+}
+
+int CL_Space_TargetId( void ) {
+	return sp.target;
 }
 
 // how loud something this far off is heard (space carries no sound: this is for the game's sake)
@@ -681,12 +738,13 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 	}
 }
 
-void CL_Space_Roster( int id, const char *ship, const char *name ) {
+void CL_Space_Roster( int id, const char *ship, const char *name, int kind ) {
 	auto it = sp.others.find( id );
 
 	if ( it != sp.others.end() ) {
 		it->second.ship = ship;
 		it->second.name = name;
+		it->second.kind = kind;
 	}
 }
 
@@ -983,7 +1041,12 @@ static void SP_MapFrame( void ) {
 }
 
 void CL_Space_Frame( void ) {
+	static int lastCool;
 	float dt;
+
+	if ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD )
+		SP_Cool( Q_min( 200, cls.realtime - lastCool ) );
+	lastCool = cls.realtime;
 
 	if ( HTTP_Poll( &spContentHttp ) ) {
 		if ( spContentHttp.status == 200 && !strncmp( spContentHttp.answer, "ok", 2 ) ) {
@@ -1047,8 +1110,8 @@ void CL_Space_Frame( void ) {
 			}
 		}
 		if ( sp.held[A_MOUSE1] && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
-			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire ) {
-			sp.lastShot = cls.realtime;
+			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
+			SP_Shot( sp.ship );
 			CL_SpaceNet_Fire( sp.axis[0] );
 			S_StartLocalSound( sp.sFire, CHAN_AUTO );
 		}
@@ -1155,8 +1218,8 @@ void CL_Space_FilterCmd( usercmd_t *cmd ) {
 			cmd->forwardmove = cmd->rightmove = cmd->upmove = 0;
 			cmd->buttons &= ~( BUTTON_ATTACK | BUTTON_ALT_ATTACK | BUTTON_USE );
 			if ( attack && sp.mapShip->weaponDamage > 0.0f && cls.realtime - sp.lastShot >= (int)sp.mapShip->weaponRefire
-				&& it != sp.others.end() && SP_OtherAt( it->second, pos, ang ) ) {
-				sp.lastShot = cls.realtime;
+				&& SP_CanFire() && it != sp.others.end() && SP_OtherAt( it->second, pos, ang ) ) {
+				SP_Shot( sp.mapShip );
 				AnglesToAxis( ang, axis );
 				AngleVectors( cl.viewangles, fwd, NULL, NULL );
 				SP_MapToShip( fwd, axis, dir );
@@ -1496,6 +1559,36 @@ static void SP_Bar( float x, float y, float w, float h, float frac, const float 
 	SCR_FillRect( x + 1, y + 1, ( w - 2 ) * Com_Clamp( 0.0f, 1.0f, frac ), h - 2, color );
 }
 
+// an NPC's colour (aggressive red, passive yellow), or NULL for a player's ship
+static const float *SP_NpcColor( const spOther_t &o ) {
+	static const vec4_t hostile = { 1.0f, 0.25f, 0.2f, 0.95f }, passive = { 1.0f, 0.85f, 0.25f, 0.95f };
+
+	return o.kind == 2 ? hostile : o.kind == 1 ? passive : NULL;
+}
+
+static const char *SP_OtherName( const spOther_t &o ) {
+	const char *name = o.name.empty() ? "A ship" : o.name.c_str();
+
+	return o.kind ? va( "%s (NPC)", name ) : name;
+}
+
+// the weapons' bar: cyan when cool, orange as it runs low, OVERHEATED blinking at none
+static void SP_HeatBar( float x, float y, float w, float h, qboolean label ) {
+	static const vec4_t red = { 1.0f, 0.3f, 0.25f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
+	vec4_t color = { 0.3f + 0.7f * ( 1.0f - sp.heat ), 0.85f - 0.3f * ( 1.0f - sp.heat ), 1.0f - 0.85f * ( 1.0f - sp.heat ), 0.9f };
+
+	if ( sp.heat < 0.0f )
+		return;
+	if ( sp.overheated )
+		VectorCopy4( red, color );
+	if ( label )
+		WG_TypedText( x - 40, y - 2, 60, "Weapons", dim, cls.menuFont, 0.5f, qfalse, qtrue );
+	SP_Bar( x, y, w, h, sp.heat, color );
+	// under the crosshair, where the eyes are while firing
+	if ( sp.overheated && ( cls.realtime / 300 ) & 1 )
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 24, SCREEN_WIDTH, "OVERHEATED", red, cls.menuFont, 0.7f, qtrue, qtrue );
+}
+
 // the ship nearest our nose: a box round it, its name, hull and shield
 static void SP_DrawTarget( void ) {
 	static const vec4_t box = { 1.0f, 0.45f, 0.3f, 0.9f }, dim = { 0.9f, 0.8f, 0.75f, 0.85f };
@@ -1547,7 +1640,7 @@ static void SP_DrawTarget( void ) {
 		SCR_FillRect( x - size, y + size * 0.5f, 1, size * 0.5f, box );
 		SCR_FillRect( x + size, y - size, 1, size * 0.5f, box );
 		SCR_FillRect( x + size, y + size * 0.5f, 1, size * 0.5f + 1, box );
-		WG_TypedText( x - 80, y + size + 4, 160, va( "%s  %i", o.name.empty() ? "A ship" : o.name.c_str(), (int)d ), dim, cls.menuFont, 0.5f, qtrue, qtrue );
+		WG_TypedText( x - 80, y + size + 4, 160, va( "%s  %i", SP_OtherName( o ), (int)d ), SP_NpcColor( o ) ? SP_NpcColor( o ) : dim, cls.menuFont, 0.5f, qtrue, qtrue );
 		SP_Bar( x - 30, y + size + 16, 60, 3, o.hull, green );
 		SP_Bar( x - 30, y + size + 20, 60, 3, o.shield, blue );
 	}
@@ -1603,7 +1696,7 @@ static void SP_DrawMap( void ) {
 	}
 	for ( auto &it : sp.others ) {
 		if ( it.first != sp.id && SP_OtherAt( it.second, pos, ang ) )
-			SP_MapSpot( cx, cy, sc, pos, 3, ship );
+			SP_MapSpot( cx, cy, sc, pos, 3, SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : ship );
 	}
 	// us, and the way we're going
 	if ( SP_Piloting() ) {
@@ -1657,6 +1750,8 @@ void CL_Space_Draw( void ) {
 				SP_Bar( SCREEN_WIDTH * 0.5f - 60, 22, 120, 4, sp.hull, sp.hull < 0.3f ? red : green );
 				if ( sp.mapShip->shield > 0 )
 					SP_Bar( SCREEN_WIDTH * 0.5f - 60, 27, 120, 4, sp.shield, blue );
+				// the guns' bar, shared by the pilot and every gunner
+				SP_HeatBar( SCREEN_WIDTH * 0.5f - 60, sp.mapShip->shield > 0 ? 32 : 27, 120, 4, qfalse );
 			}
 			if ( sp.turret )
 				WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 40, SCREEN_WIDTH, "Turret: Attack fires   Use lets go", dim, cls.menuFont, 0.55f, qtrue, qtrue );
@@ -1692,6 +1787,7 @@ void CL_Space_Draw( void ) {
 			WG_TypedText( cx - 120, y + 28, 60, "Shield", dim, cls.menuFont, 0.5f, qfalse, qtrue );
 			SP_Bar( cx - 80, y + 30, 200, 6, sp.shield, blue );
 		}
+		SP_HeatBar( cx - 80, y + ( sp.ship->shield > 0 ? 40 : 30 ), 200, 6, qtrue );
 	}
 	SP_DrawTarget();
 
@@ -1728,10 +1824,11 @@ void CL_Space_Draw( void ) {
 			fx = -( -rel[0] * sn + rel[1] * cs ) / range * rr;
 			fx = Com_Clamp( -rr + 2, rr - 2, fx );
 			fy = Com_Clamp( -rr + 2, rr - 2, fy );
-			SCR_FillRect( rx + fx - 1.5f, ry + fy - 1.5f, 3, 3, rel[2] > 200 ? cyan : rel[2] < -200 ? blue : green );
+			// NPCs by what they are (red or yellow); players' ships by their height, above or below
+			SCR_FillRect( rx + fx - 1.5f, ry + fy - 1.5f, 3, 3, SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : rel[2] > 200 ? cyan : rel[2] < -200 ? blue : green );
 			if ( listed < 6 ) {
 				WG_TypedText( SCREEN_WIDTH - 240, SCREEN_HEIGHT - 150 - listed * 12, 160,
-					va( "%s  %i", it.second.name.empty() ? "A ship" : it.second.name.c_str(), (int)VectorLength( rel ) ), dim, cls.menuFont, 0.5f, qfalse, qtrue );
+					va( "%s  %i", SP_OtherName( it.second ), (int)VectorLength( rel ) ), SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : dim, cls.menuFont, 0.5f, qfalse, qtrue );
 				listed++;
 			}
 		}

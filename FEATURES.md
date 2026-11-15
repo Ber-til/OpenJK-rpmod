@@ -67,7 +67,13 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
 - **Combat:** Mouse1 fires the ship's guns along its nose, in a free flight or at a ship map's helm. Bolts are moved by C1B3R, the same for everyone: a hit takes the shield first, then the hull, and the shield comes back 3 seconds after the last hit
   - At no hull a ship blows up and is back at the sector's spawn, repaired. Nothing is ever lost
   - A box frames the ship nearest your nose, with its name, distance, hull and shield
-  - On a ship map, **Use** at a turret spot mans it: Attack fires where you look, Use lets go. The crew see the ship's hull and shield at the top of the screen
+  - On a ship map, **Use** at a turret spot mans it: Attack fires where you look, Use lets go. The crew see the ship's hull, shield and weapons at the top of the screen
+  - **Weapon heat:** the guns share a **Weapons** bar under hull and shield (cyan, orange as it runs low). Each shot takes some of it; at none they're **OVERHEATED** and won't fire until it's back to 30%. It refills a moment after the last shot. On a ship map the pilot and the gunners share it
+- **NPC ships** (RPMod admins): `/space npc spawn <ship> [passive|aggressive] [count] [name]` puts ships C1B3R flies a little ahead of you, up to 10 at once and 24 in a sector (any ship but a ship map's)
+  - **Passive** ones roam near where they were put, and flee from whoever shoots them. **Aggressive** ones roam too, and attack the nearest player within 4000 units (not docked, not just out of hyperspace), leading their shots; they let go when you're twice as far, docked, gone through a gate or blown up. They never fire at each other
+  - They use the same guns, heat and shields as players' ships, keep out of the station's docking zone, and keep apart from each other
+  - Red (aggressive) or yellow (passive), with "(NPC)", on the radar, the target box and the sector map. One blown up is gone for good
+  - `/space npc remove` takes away the one in your target box (or `/space npc remove <id>`), `/space npc clear` all in the sector, `/space npc list` lists them nearest first. They stay until removed or C1B3R restarts
 - **The galaxy:** two sectors so far, **Coruscant orbit** and the **Tatooine system**, joined by hyperspace gates (the pulsing blue lights)
   - Fly into a gate to jump: hyperspace streaks past, and you come out in the other sector beside the gate back. For 10 seconds you can't fire or be hit
   - A ship map's ship jumps with everyone aboard: its sky becomes the new sector's

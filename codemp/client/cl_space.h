@@ -22,15 +22,16 @@ void		CL_Space_MouseEvent( int dx, int dy );
 void		CL_Space_Escape( void );
 void		CL_Space_RendererRestarted( void );
 void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	// /space launch|leave
+int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
 // from cl_spacenet.cpp
 void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name );
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
 void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel, float hull, float shield );
-void		CL_Space_Status( float hull, float shield );	// our own ship's, 0 to 1
+void		CL_Space_Status( float hull, float shield, float heat, qboolean overheated );	// our own ship's, 0 to 1 (heat -1: no weapon)
 void		CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed );
 void		CL_Space_Hit( int target, const vec3_t pos, qboolean down );
-void		CL_Space_Roster( int id, const char *ship, const char *name );
+void		CL_Space_Roster( int id, const char *ship, const char *name, int kind );	// kind: 0 a player's, 1 a passive NPC, 2 an aggressive one
 void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
 void		CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, float yaw );	// out of hyperspace
 void		CL_Space_Docked( qboolean docked, int why );
@@ -50,3 +51,4 @@ void		CL_SpaceNet_Jump( const char *gate );
 void		CL_SpaceNet_Dock( qboolean dock );
 int			CL_SpaceNet_Silence( void );		// ms since C1B3R was last heard; 0 not flying
 qboolean	CL_SpaceNet_Flying( void );
+void		CL_SpaceNet_Npc( void );			// /space npc ...: for RPMod admins, through /v2/space/npc

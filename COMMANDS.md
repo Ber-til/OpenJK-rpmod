@@ -252,8 +252,9 @@ The console commands, keys and settings this client adds. What each feature does
 - `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
 - `/space helm` on a ship map takes its helm (Use at the helm spot does it too); `/space land` aboard brings the ship back; `/space mark` prints your spot and facing as a helm or turret line for a ship file
-- `/space fire` fires one shot of your ship's guns (Mouse1 holds them down), for a bind
+- `/space fire` fires one shot of your ship's guns (Mouse1 holds them down), for a bind, as the guns' refire and heat allow
 - `/space dock` docks at the sector's station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course gate|station|off` turns you toward the nearest gate or the station
+- `/space npc spawn <ship> [passive|aggressive] [count] [name]` (RPMod admins) puts NPC ships ahead of you; `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
 - `/space ping` tries the link to C1B3R: 5 pings and their round trips
 - Keys while flying: mouse steer, W/S throttle, X stop, A/D roll, Shift boost, V view, Esc leave
 

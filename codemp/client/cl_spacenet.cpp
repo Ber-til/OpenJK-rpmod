@@ -32,7 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		1
+#define SN_VERSION		2			// 2: heat in SNAP, kind in ROSTER
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
@@ -43,7 +43,7 @@ enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3 };
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
 #define SN_POSE_MS		33			// poses 30 a second
-#define SN_SNAP_HEAD	7			// tick u32, count u8, my hull u8, my shield u8
+#define SN_SNAP_HEAD	8			// tick u32, count u8, my hull u8, my shield u8, my heat u8 (0-100, 0x80 overheated, 255 no weapon)
 #define SN_SNAP_SHIP	28			// id u16, pos 3f, angles 3h, velocity 3h, hull u8, shield u8
 
 static struct {
@@ -71,7 +71,7 @@ static struct {
 	int			nextPose;
 } sn;
 
-static httpRequest_t snLaunchHttp, snLeaveHttp, snShipsHttp;
+static httpRequest_t snLaunchHttp, snLeaveHttp, snShipsHttp, snNpcHttp;
 
 static void SN_Put16( uint8_t *p, uint16_t v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); }
 static void SN_Put32( uint8_t *p, uint32_t v ) { for ( int i = 0; i < 4; i++ ) p[i] = (uint8_t)( v >> ( 8 * i ) ); }
@@ -162,7 +162,7 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 
 		if ( plen < SN_SNAP_HEAD || SN_SNAP_HEAD + count * SN_SNAP_SHIP > plen )
 			break;
-		CL_Space_Status( q[5] / 255.0f, q[6] / 255.0f );
+		CL_Space_Status( q[5] / 255.0f, q[6] / 255.0f, q[7] == 255 ? -1.0f : ( q[7] & 0x7f ) / 100.0f, (qboolean)( q[7] != 255 && ( q[7] & 0x80 ) ) );
 		q += SN_SNAP_HEAD;
 		for ( int i = 0; i < count; i++, q += SN_SNAP_SHIP ) {
 			vec3_t pos, ang, vel;
@@ -215,12 +215,13 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		const uint8_t *q = p + SN_HEADER, *end = q + plen;
 		const int count = plen >= 1 ? *q++ : 0;
 
-		for ( int i = 0; i < count && q + 4 <= end; i++ ) {
+		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
 			char ship[65], name[65];
 			const int id = SN_Get16( q );
-			int n = q[2];
+			const int kind = q[2];		// 0 a player's, 1 a passive NPC, 2 an aggressive one
+			int n = q[3];
 
-			q += 3;
+			q += 4;
 			if ( q + n + 1 > end )
 				break;
 			memcpy( ship, q, n );
@@ -232,7 +233,7 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 			memcpy( name, q, n );
 			name[n] = '\0';
 			q += n;
-			CL_Space_Roster( id, ship, name );
+			CL_Space_Roster( id, ship, name, kind );
 		}
 		break;
 	}
@@ -304,6 +305,103 @@ static qboolean SN_Post( httpRequest_t *req, const char *path ) {
 }
 
 static char snShip[32], snSector[32];
+
+// /space npc spawn <ship> [passive|aggressive] [count] [name], remove (the ship in the target box), clear,
+// list: NPC ships C1B3R flies, put where you fly; RPMod admins only (C1B3R asks RPMod as well)
+void CL_SpaceNet_Npc( void ) {
+	const char *session = CL_Presence_Session();
+	const char *action = Cmd_Argv( 2 );
+	std::string body = "{\"session\":";
+
+	if ( !CL_RpAdmin_Allow( "Space NPCs", "space" ) )
+		return;
+	if ( !session || !sn.flying ) {
+		Com_Printf( "space npc: fly first (space launch): NPCs are put where you are\n" );
+		return;
+	}
+	if ( snNpcHttp.state == HTTP_BUSY ) {
+		Com_Printf( "space npc: a moment, still asking\n" );
+		return;
+	}
+	CL_Presence_Json( body, session );
+	body += ",\"action\":";
+	if ( !Q_stricmp( action, "spawn" ) && Cmd_Argc() >= 4 ) {
+		CL_Presence_Json( body, "spawn" );
+		body += ",\"ship\":";
+		CL_Presence_Json( body, Cmd_Argv( 3 ) );
+		if ( Cmd_Argc() >= 5 ) {
+			body += ",\"mode\":";
+			CL_Presence_Json( body, Cmd_Argv( 4 ) );
+		}
+		if ( Cmd_Argc() >= 6 )
+			body += va( ",\"count\":%i", atoi( Cmd_Argv( 5 ) ) );
+		if ( Cmd_Argc() >= 7 ) {
+			body += ",\"name\":";
+			CL_Presence_Json( body, Cmd_ArgsFrom( 6 ) );
+		}
+	} else if ( !Q_stricmp( action, "remove" ) ) {
+		const int id = Cmd_Argc() >= 4 ? atoi( Cmd_Argv( 3 ) ) : CL_Space_TargetId();
+
+		if ( id <= 0 ) {
+			Com_Printf( "space npc remove: put the NPC in your target box first (or give its id: space npc list)\n" );
+			return;
+		}
+		CL_Presence_Json( body, "remove" );
+		body += va( ",\"id\":%i", id );
+	} else if ( !Q_stricmp( action, "clear" ) || !Q_stricmp( action, "list" ) ) {
+		CL_Presence_Json( body, action );
+	} else {
+		Com_Printf( "usage: space npc spawn <ship> [passive|aggressive] [count] [name]   put NPC ships ahead of you\n" );
+		Com_Printf( "       space npc remove [id]     the NPC in your target box (or by its id) taken away\n" );
+		Com_Printf( "       space npc clear           every NPC in this sector taken away\n" );
+		Com_Printf( "       space npc list            the NPCs in this sector, nearest first\n" );
+		Com_Printf( "Passive ones roam and flee when shot; aggressive ones attack whoever comes within 4000 units\n" );
+		return;
+	}
+	body += "}";
+	if ( !CL_Presence_Post( &snNpcHttp, "/v2/space/npc", body ) )
+		Com_Printf( "space npc: not connected to C1B3R\n" );
+}
+
+// C1B3R's answer: npc <id> <name> <ship> <mode> <hull %> <distance> lines, or ok <count> for a clear
+static void SN_NpcAnswer( void ) {
+	std::string all( snNpcHttp.answer );
+	size_t at = 0;
+	int n = 0;
+
+	if ( snNpcHttp.status != 200 ) {
+		Com_Printf( "space npc: %s", snNpcHttp.answer[0] ? snNpcHttp.answer : "C1B3R didn't answer\n" );
+		return;
+	}
+	if ( !strncmp( snNpcHttp.answer, "ok\t", 3 ) ) {
+		Com_Printf( "space npc: %i taken away\n", atoi( snNpcHttp.answer + 3 ) );
+		return;
+	}
+	while ( at < all.size() ) {
+		size_t end = all.find( '\n', at );
+		char line[256], *f[7];
+		int k = 0;
+
+		if ( end == std::string::npos )
+			end = all.size();
+		Q_strncpyz( line, all.substr( at, end - at ).c_str(), sizeof( line ) );
+		at = end + 1;
+		if ( strncmp( line, "npc\t", 4 ) )
+			continue;
+		for ( char *p = line; p && k < 7; k++ ) {
+			f[k] = p;
+			p = strchr( p, '\t' );
+			if ( p )
+				*p++ = '\0';
+		}
+		if ( k < 7 )
+			continue;
+		Com_Printf( "  %-5s %s^7 (%s, %s), hull %s%%, %s away\n", f[1], f[2], f[3], f[4], f[5], f[6] );
+		n++;
+	}
+	if ( !n )
+		Com_Printf( "space npc: none here\n" );
+}
 
 void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 	const char *session = CL_Presence_Session();
@@ -486,6 +584,8 @@ static void SN_Space_f( void ) {
 		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
 		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
+	} else if ( !Q_stricmp( arg, "npc" ) ) {
+		CL_SpaceNet_Npc();
 	} else if ( !Q_stricmp( arg, "ships" ) ) {
 		if ( !SN_Post( &snShipsHttp, "/v2/space/ships" ) )
 			Com_Printf( "space: not connected to C1B3R\n" );
@@ -503,6 +603,7 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
 		Com_Printf( "       space map                       the sector map (M)\n" );
 		Com_Printf( "       space course gate|station|off   the autopilot turns you toward the nearest gate or the station\n" );
+		Com_Printf( "       space npc ...                   RPMod admins: NPC ships in the sector (space npc for its words)\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}
 }
@@ -515,6 +616,8 @@ void CL_SpaceNet_Frame( void ) {
 			CL_Space_LaunchFailed( snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
 	}
 	HTTP_Poll( &snLeaveHttp );
+	if ( HTTP_Poll( &snNpcHttp ) )
+		SN_NpcAnswer();
 	if ( HTTP_Poll( &snShipsHttp ) ) {
 		// ship <item> <name> <type> <type's name> <owner> <state> <sector> <hull %> <map>
 		if ( snShipsHttp.status != 200 ) {
