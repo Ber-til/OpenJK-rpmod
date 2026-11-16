@@ -488,6 +488,7 @@ static void CL_FX_AddScheduledEffects( qboolean portal ) {
 // speakers go with them, after the cgame cleared the last frame's
 static void CL_S_Respatialize( int entityNum, const vec3_t head, matrix3_t axis, int inwater ) {
 	CL_MapEditor_Sounds( head );
+	CL_Space_Sounds( head, axis );
 	S_Respatialize( entityNum, head, axis, inwater );
 }
 

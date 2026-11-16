@@ -49,6 +49,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // sector's station, slowly, docks (repaired, out of the fight); M shows the sector's map.
 
 #include "cl_space.h"
+#include <algorithm>
 #include "cl_presence.h"
 #include "cl_widgets.h"
 #include <map>
@@ -73,6 +74,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_JUMP_RETRY	700			// a jump asked again this often while unanswered
 #define SP_JUMP_TRIES	4
 #define SP_DOCK_SPEED	400.0f
+#define SP_PUFFS		700			// smoke, fire, sparks and fireballs at once, at most
+#define SP_DUST			90			// the specks of dust round the camera that show we move
+#define SP_DUST_BOX		1200.0f		// half the size of the box they're in
 #define SP_HEAT_COOLED	0.3f		// an overheated ship fires again from this (as C1B3R has it)
 #define SP_HEAT_TRUST_MS	400		// after a shot of ours, C1B3R's heat may not have it yet
 
@@ -92,6 +96,8 @@ typedef struct {
 	float		weaponDamage, weaponSpeed, weaponRefire;	// no damage: unarmed
 	float		heatShots, heatSeconds, heatDelay;	// the weapons' bar: shots from full, seconds back to full, ms before it starts
 	std::vector<spTurret_t>	turrets;	// a ship map's turret spots
+	std::string	engineSound, flybySound;	// its engine's hum (louder with the throttle), and as it passes near
+	sfxHandle_t	sEngine, sFlyby;
 } spShip_t;
 
 typedef struct {
@@ -137,6 +143,18 @@ typedef struct {
 	qboolean	blast;				// a ship blown up, else a hit's flash
 } spFlash_t;
 
+// a bit of smoke, fire, a fireball or a spark: drawn from born (it may be later) for life ms
+typedef struct {
+	vec3_t		pos, vel;
+	int			born, life;
+	float		size0, size1;		// its radius as it starts and ends
+	float		rotation;
+	float		shaderTime;			// a fireball's animation starts then (the view's time, seconds)
+	qhandle_t	shader;
+	byte		rgba[4];
+	qboolean	line;				// a spark: a streak along its way
+} spPuff_t;
+
 typedef enum { SP_OFF, SP_CONTENT, SP_LAUNCHING, SP_FLYING, SP_ABOARD } spMode_t;	// ABOARD: a map's ship, crew or at its helm
 
 static struct {
@@ -172,7 +190,17 @@ static struct {
 	int			target;					// the ship nearest the nose, -1 none
 	float		fovX, fovY;				// the last view's, for the target box
 	qhandle_t	hBoltCore, hBoltGlow, hFlash;
-	sfxHandle_t	sFire, sHit, sBlast;
+	sfxHandle_t	sFire, sHit, sBlast, sDebris;
+
+	// the look of it: engines, smoke, fireballs, sparks, the dust we fly through
+	std::vector<spPuff_t>	puffs;
+	std::map<int, int>		smokeNext, flybyAt;	// a ship's next puff of smoke; when its fly-by was last heard
+	int			ownSmokeNext;
+	vec3_t		dust[SP_DUST];
+	qboolean	dustSet;
+	vec3_t		camPos, camAxis[3];		// the last view's, for the sounds
+	int			viewTime, viewAt;		// the last view's time, and when (for fireballs' animations)
+	qhandle_t	hExplosion[3], hSmoke, hEngine, hFire, hSpark, hShield;
 
 	// the galaxy
 	int			jumpAt, jumpTries;		// a jump asked for and not yet answered: when, how often
@@ -252,6 +280,18 @@ static void SP_Register( void ) {
 	sp.sBlast = S_RegisterSound( "sound/weapons/explosions/explosion_huge1.mp3" );
 	sp.hHyper = re->RegisterShader( "gfx/effects/sabers/blue_line" );
 	sp.hGate = re->RegisterShader( "gfx/effects/sabers/blue_glow" );
+	for ( int i = 0; i < 3; i++ )
+		sp.hExplosion[i] = re->RegisterShader( va( "gfx/exp/explosion%i", i + 1 ) );
+	sp.hSmoke = re->RegisterShader( "gfx/misc/black_smoke" );
+	sp.hEngine = re->RegisterShader( "gfx/effects/engine" );
+	sp.hFire = re->RegisterShader( "gfx/effects/fire2" );
+	sp.hSpark = re->RegisterShader( "gfx/misc/spark" );
+	sp.hShield = re->RegisterShader( "gfx/effects/sabers/blue_glow" );
+	sp.sDebris = S_RegisterSound( "sound/weapons/explosions/debris1.wav" );
+	for ( auto &it : sp.ships ) {
+		it.second.sEngine = S_RegisterSound( it.second.engineSound.empty() ? "sound/vehicles/shuttle/loop.wav" : it.second.engineSound.c_str() );
+		it.second.sFlyby = it.second.flybySound.empty() ? 0 : S_RegisterSound( it.second.flybySound.c_str() );
+	}
 }
 
 // the content's lines: <ship|sector> <id> <key> <values...>, tab-separated
@@ -289,6 +329,9 @@ static void SP_ReadContent( const char *answer ) {
 				VectorClear( s.helmOrg );
 				s.helmYaw = s.helmRadius = 0.0f;
 				s.weaponDamage = s.weaponSpeed = s.weaponRefire = 0.0f;
+				s.engineSound.clear();
+				s.flybySound.clear();
+				s.sEngine = s.sFlyby = 0;
 				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;
 				s.turrets.clear();
 				continue;
@@ -312,6 +355,10 @@ static void SP_ReadContent( const char *answer ) {
 				s.weaponDamage = (float)atof( f[3].c_str() );
 				s.weaponSpeed = (float)atof( f[4].c_str() );
 				s.weaponRefire = (float)atof( f[5].c_str() );
+			} else if ( k == "engineSound" && f.size() > 3 ) {
+				s.engineSound = f[3];
+			} else if ( k == "flybySound" && f.size() > 3 ) {
+				s.flybySound = f[3];
 			} else if ( k == "heat" && f.size() > 5 && atof( f[3].c_str() ) >= 1.0 && atof( f[4].c_str() ) > 0.0 ) {
 				s.heatShots = (float)atof( f[3].c_str() );
 				s.heatSeconds = (float)atof( f[4].c_str() );
@@ -429,6 +476,9 @@ static void SP_Stop( void ) {
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.puffs.clear();
+	sp.smokeNext.clear();
+	sp.flybyAt.clear();
 	memset( sp.held, 0, sizeof( sp.held ) );
 }
 
@@ -470,6 +520,9 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.puffs.clear();
+	sp.smokeNext.clear();
+	sp.flybyAt.clear();
 	sp.hull = sp.shield = 1.0f;
 	sp.heat = sp.ship->weaponDamage > 0.0f ? 1.0f : -1.0f;
 	sp.overheated = qfalse;
@@ -679,6 +732,105 @@ static void SP_Sound( sfxHandle_t sfx, const vec3_t where, float range ) {
 		S_StartLocalSound( sfx, CHAN_AUTO );
 }
 
+// the view's time now (fireballs' animations run on it)
+static float SP_ShaderTime( int delay ) {
+	return ( sp.viewTime + ( cls.realtime - sp.viewAt ) + delay ) * 0.001f;
+}
+
+static spPuff_t *SP_Puff( const vec3_t pos, const vec3_t vel, int delay, int life, float size0, float size1, qhandle_t shader,
+	byte r, byte g, byte b, byte a ) {
+	spPuff_t p;
+
+	if ( !shader || (int)sp.puffs.size() >= SP_PUFFS )
+		return NULL;
+	memset( &p, 0, sizeof( p ) );
+	VectorCopy( pos, p.pos );
+	VectorCopy( vel, p.vel );
+	p.born = cls.realtime + delay;
+	p.life = life;
+	p.size0 = size0;
+	p.size1 = size1;
+	p.rotation = (float)( rand() % 360 );
+	p.shaderTime = SP_ShaderTime( delay );
+	p.shader = shader;
+	p.rgba[0] = r; p.rgba[1] = g; p.rgba[2] = b; p.rgba[3] = a;
+	sp.puffs.push_back( p );
+	return &sp.puffs.back();
+}
+
+static float SP_Rand( void ) {
+	return ( rand() & 0x7fff ) / 16383.5f - 1.0f;		// -1 to 1
+}
+
+static void SP_RandDir( vec3_t out ) {
+	VectorSet( out, SP_Rand(), SP_Rand(), SP_Rand() );
+	if ( VectorNormalize( out ) < 0.01f )
+		VectorSet( out, 0.0f, 0.0f, 1.0f );
+}
+
+// sparks flying out from where
+static void SP_Sparks( const vec3_t where, int count, float speed ) {
+	for ( int i = 0; i < count; i++ ) {
+		vec3_t dir;
+		spPuff_t *p;
+
+		SP_RandDir( dir );
+		VectorScale( dir, speed * ( 0.4f + 0.6f * ( rand() & 255 ) / 255.0f ), dir );
+		if ( ( p = SP_Puff( where, dir, 0, 300 + rand() % 400, 2.0f, 1.0f, sp.hSpark, 255, 200, 120, 255 ) ) != NULL )
+			p->line = qtrue;
+	}
+}
+
+// a hit: on a shield, its shimmer; on the hull, a small fireball and sparks
+static void SP_HitLook( const vec3_t where, float radius, qboolean shield ) {
+	if ( shield ) {
+		SP_Puff( where, vec3_origin, 0, 250, radius * 0.5f, radius * 0.9f, sp.hShield, 120, 180, 255, 255 );
+		return;
+	}
+	SP_Puff( where, vec3_origin, 0, 900, radius * 0.3f, radius * 0.45f, sp.hExplosion[rand() % 3], 255, 255, 255, 255 );
+	SP_Sparks( where, 6, 500.0f );
+}
+
+// a ship blown up: fireballs one after another over it, sparks and debris flying, then a cloud of smoke
+static void SP_Explode( const vec3_t where, const vec3_t vel, float radius ) {
+	vec3_t drift;
+
+	VectorScale( vel, 0.3f, drift );
+	for ( int i = 0; i < 7; i++ ) {
+		vec3_t at, dir;
+
+		SP_RandDir( dir );
+		VectorMA( where, i ? radius * 0.7f * ( rand() & 255 ) / 255.0f : 0.0f, dir, at );
+		SP_Puff( at, drift, i * 90 + rand() % 60, 1000, radius * ( i ? 0.7f : 1.2f ), radius * ( i ? 1.0f : 1.6f ),
+			sp.hExplosion[rand() % 3], 255, 255, 255, 255 );
+	}
+	SP_Sparks( where, 24, 1400.0f );
+	for ( int i = 0; i < 8; i++ ) {
+		vec3_t dir;
+
+		SP_RandDir( dir );
+		VectorMA( drift, 60.0f + rand() % 80, dir, dir );
+		SP_Puff( where, dir, 300 + rand() % 400, 3500 + rand() % 1500, radius * 0.6f, radius * 2.2f, sp.hSmoke, 25, 25, 25, 235 );
+	}
+}
+
+// a damaged ship trailing smoke (under half its hull), and burning (under a quarter)
+static void SP_Smoke( int *next, const vec3_t pos, const vec3_t vel, float radius, float hull ) {
+	vec3_t at, dir, drift;
+
+	if ( hull >= 0.5f || hull <= 0.0f || cls.realtime < *next )
+		return;
+	*next = cls.realtime + ( hull < 0.25f ? 45 : 110 ) + rand() % 40;
+	SP_RandDir( dir );
+	VectorMA( pos, radius * 0.35f, dir, at );
+	VectorScale( vel, 0.15f, drift );
+	VectorMA( drift, 40.0f, dir, drift );
+	SP_Puff( at, drift, 0, 1600 + rand() % 900, radius * 0.25f, radius * ( hull < 0.25f ? 1.1f : 0.8f ), sp.hSmoke, 30, 30, 30,
+		(byte)( hull < 0.25f ? 210 : 150 ) );
+	if ( hull < 0.25f && ( rand() & 1 ) )
+		SP_Puff( at, drift, 0, 260 + rand() % 120, radius * 0.25f, radius * 0.1f, sp.hFire, 255, 170, 90, 255 );
+}
+
 void CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed ) {
 	spBolt_t b;
 
@@ -726,6 +878,31 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 			sp.bolts.erase( sp.bolts.begin() + best );
 	}
 	SP_Sound( down ? sp.sBlast : sp.sHit, pos, down ? 30000.0f : 5000.0f );
+	{
+		// the ship hit: how big, whether its shield took it, where it's going
+		float radius = 120.0f, shield = 0.0f;
+		vec3_t vel = { 0.0f, 0.0f, 0.0f };
+		auto it = sp.others.find( target );
+
+		if ( target == sp.id && SP_Piloting() && sp.ship ) {
+			radius = sp.ship->radius;
+			shield = sp.shield;
+			VectorCopy( sp.vel, vel );
+		} else if ( it != sp.others.end() ) {
+			auto ship = sp.ships.find( it->second.ship.empty() ? "shuttle" : it->second.ship );
+
+			if ( ship != sp.ships.end() )
+				radius = ship->second.radius;
+			shield = it->second.shield;
+			VectorCopy( it->second.st[it->second.head].vel, vel );
+		}
+		if ( down ) {
+			SP_Explode( pos, vel, radius );
+			SP_Sound( sp.sDebris, pos, 8000.0f );
+		} else {
+			SP_HitLook( pos, radius, (qboolean)( shield > 0.03f ) );
+		}
+	}
 	if ( down ) {
 		auto it = sp.others.find( target );
 
@@ -767,6 +944,9 @@ void CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, 
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.puffs.clear();
+	sp.smokeNext.clear();
+	sp.flybyAt.clear();
 	sp.target = -1;
 	// the streaks run on a moment past the arrival (the crew's start now: they didn't ask)
 	if ( !sp.jumpAt )
@@ -1413,6 +1593,170 @@ static void SP_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhand
 	re->AddRefEntityToScene( &ent );
 }
 
+// a sprite turned, its animation (a fireball's) started at shaderTime
+static void SP_AddSpriteEx( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba, float rotation, float shaderTime ) {
+	refEntity_t ent;
+	vec3_t rel;
+
+	if ( !shader )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_SPRITE;
+	VectorSubtract( at, cam, rel );
+	ent.radius = radius * SP_Squeeze( rel, ent.origin );
+	ent.customShader = shader;
+	ent.renderfx = RF_NOSHADOW;
+	ent.rotation = rotation;
+	ent.shaderTime = shaderTime;
+	for ( int i = 0; i < 4; i++ )
+		ent.shaderRGBA[i] = rgba[i];
+	re->AddRefEntityToScene( &ent );
+}
+
+// smoke, fire, fireballs and sparks: moved on, grown, faded; those done forgotten
+static void SP_AddPuffs( const vec3_t cam ) {
+	for ( auto it = sp.puffs.begin(); it != sp.puffs.end(); ) {
+		const spPuff_t &p = *it;
+		const int age = cls.realtime - p.born;
+		float k, size;
+		vec3_t at;
+		byte rgba[4];
+
+		if ( age >= p.life ) {
+			it = sp.puffs.erase( it );
+			continue;
+		}
+		++it;
+		if ( age < 0 )
+			continue;		// not yet
+		k = age / (float)p.life;
+		VectorMA( p.pos, age * 0.001f, p.vel, at );
+		size = p.size0 + ( p.size1 - p.size0 ) * k;
+		if ( p.shader == sp.hSmoke ) {
+			// smoke thickens a moment, then thins away
+			const float a = p.rgba[3] * Q_min( 1.0f, k * 5.0f ) * ( 1.0f - k * k );
+
+			memcpy( rgba, p.rgba, 4 );
+			rgba[3] = (byte)a;
+		} else if ( p.shader == sp.hExplosion[0] || p.shader == sp.hExplosion[1] || p.shader == sp.hExplosion[2] ) {
+			memcpy( rgba, p.rgba, 4 );	// the fireball's own animation fades it
+		} else {
+			// additive: fading is darkening
+			const float f = 1.0f - k;
+
+			for ( int i = 0; i < 3; i++ )
+				rgba[i] = (byte)( p.rgba[i] * f );
+			rgba[3] = (byte)( p.rgba[3] * f );
+		}
+		if ( p.line ) {
+			vec3_t tail;
+
+			VectorMA( at, -0.04f, p.vel, tail );
+			SP_AddLine( at, tail, cam, size, p.shader, rgba );
+		} else {
+			SP_AddSpriteEx( at, cam, size, p.shader, rgba, p.rotation + k * 40.0f, p.shaderTime );
+		}
+	}
+}
+
+// a ship's engine: a glow at its stern and a jet behind it, bigger and whiter the faster it goes
+static void SP_AddEngine( const vec3_t pos, const vec3_t ang, const spShip_t *ship, float k, const vec3_t cam ) {
+	vec3_t fwd, stern, tail;
+	const qboolean boost = (qboolean)( k > 1.02f );
+	const float g = Com_Clamp( 0.0f, 1.0f, k );
+	const byte glow[4] = { 255, (byte)( boost ? 220 : 150 + 60 * g ), (byte)( boost ? 200 : 90 + 60 * g ), 255 };
+	const byte jet[4] = { (byte)( 120 + 100 * g ), (byte)( 70 + 80 * g ), (byte)( 40 + 60 * g ), 255 };
+
+	if ( !ship || ship->radius <= 0.0f )
+		return;
+	AngleVectors( ang, fwd, NULL, NULL );
+	VectorMA( pos, -ship->radius * 0.8f, fwd, stern );
+	SP_AddSprite( stern, cam, ship->radius * ( 0.18f + 0.22f * g + ( boost ? 0.12f : 0.0f ) ), sp.hEngine, glow );
+	if ( g > 0.05f ) {
+		VectorMA( stern, -ship->radius * ( 0.4f + 1.4f * g + ( boost ? 0.8f : 0.0f ) ), fwd, tail );
+		SP_AddLine( stern, tail, cam, ship->radius * ( 0.12f + 0.1f * g ), sp.hEngine, jet );
+	}
+}
+
+// specks of dust round the camera, streaking past as we fly: what shows we move, out here
+static void SP_AddDust( const vec3_t cam ) {
+	vec3_t vel, dir;
+	float speed, top;
+
+	if ( !SP_Piloting() || sp.jumpAt || !sp.ship )
+		return;
+	VectorCopy( sp.vel, vel );
+	speed = VectorNormalize2( vel, dir );
+	top = Q_max( 1.0f, sp.ship->maxSpeed );
+	if ( !sp.dustSet ) {
+		for ( int i = 0; i < SP_DUST; i++ )
+			for ( int k = 0; k < 3; k++ )
+				sp.dust[i][k] = cam[k] + SP_Rand() * SP_DUST_BOX;
+		sp.dustSet = qtrue;
+	}
+	for ( int i = 0; i < SP_DUST; i++ ) {
+		float *p = sp.dust[i];
+		vec3_t rel, tail;
+		float d, a;
+		byte rgba[4];
+
+		// kept in the box round the camera: one that falls out of a side comes back in the other
+		for ( int k = 0; k < 3; k++ ) {
+			while ( p[k] - cam[k] > SP_DUST_BOX )
+				p[k] -= 2.0f * SP_DUST_BOX;
+			while ( p[k] - cam[k] < -SP_DUST_BOX )
+				p[k] += 2.0f * SP_DUST_BOX;
+		}
+		VectorSubtract( p, cam, rel );
+		d = VectorLength( rel ) / SP_DUST_BOX;
+		if ( d > 1.0f || d < 0.04f )
+			continue;
+		a = ( 40.0f + 215.0f * Com_Clamp( 0.0f, 1.0f, speed / top ) ) * ( 1.0f - d * d );
+		rgba[0] = rgba[1] = (byte)( a * 0.85f );
+		rgba[2] = rgba[3] = (byte)a;
+		VectorMA( p, -Com_Clamp( 4.0f, 320.0f, speed * 0.16f ), dir, tail );
+		SP_AddLine( p, tail, cam, 2.6f, sp.hSpark, rgba );
+	}
+}
+
+// the engines heard, as the cgame hands the mixer its looping sounds: ours, louder with the throttle;
+// the nearest others', from where they are round us (space carries no sound: this is for the game's sake)
+void CL_Space_Sounds( const vec3_t head, const matrix3_t axis ) {
+	struct near_t { float d; vec3_t rel; sfxHandle_t sfx; };
+	std::vector<near_t> near;
+
+	if ( ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD ) || sp.jumpAt )
+		return;
+	if ( SP_Piloting() && sp.ship && sp.ship->sEngine ) {
+		const float k = sp.ship->maxSpeed > 0 ? Com_Clamp( 0.0f, 1.5f, sp.speed / sp.ship->maxSpeed ) : 0.0f;
+
+		S_AddAmbientLoopingSound( head, (unsigned char)Q_min( 255.0f, 70.0f + 130.0f * k ), sp.ship->sEngine );
+	}
+	for ( auto &it : sp.others ) {
+		auto ship = sp.ships.find( it.second.ship.empty() ? "shuttle" : it.second.ship );
+		near_t n;
+
+		if ( it.first == sp.id || ship == sp.ships.end() || !ship->second.sEngine )
+			continue;
+		VectorSubtract( it.second.st[it.second.head].pos, sp.camPos, n.rel );
+		n.d = VectorLength( n.rel );
+		n.sfx = ship->second.sEngine;
+		if ( n.d < 3000.0f )
+			near.push_back( n );
+	}
+	std::sort( near.begin(), near.end(), []( const near_t &a, const near_t &b ) { return a.d < b.d; } );
+	for ( size_t i = 0; i < near.size() && i < 4; i++ ) {
+		// round the ear as it's round the camera: ahead, to the side, above
+		const float f = DotProduct( near[i].rel, sp.camAxis[0] ), l = DotProduct( near[i].rel, sp.camAxis[1] ), u = DotProduct( near[i].rel, sp.camAxis[2] );
+		vec3_t at;
+
+		VectorMA( head, f * 0.15f, axis[0], at );
+		VectorMA( at, l * 0.15f, axis[1], at );
+		VectorMA( at, u * 0.15f, axis[2], at );
+		S_AddAmbientLoopingSound( at, (unsigned char)( 200.0f * ( 1.0f - near[i].d / 3000.0f ) ), near[i].sfx );
+	}
+}
+
 // the way the ship we're on points (ours, or a map's as C1B3R says)
 static qboolean SP_ShipForward( vec3_t fwd ) {
 	if ( SP_Piloting() ) {
@@ -1482,6 +1826,8 @@ static void SP_AddCombat( const vec3_t cam ) {
 		SP_AddLine( head, tail, cam, 10.0f, sp.hBoltGlow, boltGlow );
 		SP_AddLine( head, tail, cam, 3.0f, sp.hBoltCore, boltCore );
 	}
+	SP_AddPuffs( cam );
+	SP_AddDust( cam );
 	for ( const spFlash_t &f : sp.flashes ) {
 		const float life = f.blast ? SP_BLAST_MS : SP_FLASH_MS;
 		const float k = Com_Clamp( 0.0f, 1.0f, ( cls.realtime - f.born ) / life );
@@ -1509,6 +1855,23 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 		if ( it.first == skip || ship == sp.ships.end() || !SP_OtherAt( o, pos, ang ) )
 			continue;
 		SP_AddModel( ship->second.hModel, pos, ang, ship->second.scale, cam );
+		{
+			const spState_t &st = o.st[o.head];
+			const float speed = VectorLength( st.vel );
+
+			SP_AddEngine( pos, ang, &ship->second, ship->second.maxSpeed > 0 ? speed / ship->second.maxSpeed : 0.0f, cam );
+			SP_Smoke( &sp.smokeNext[it.first], pos, st.vel, ship->second.radius, o.hull );
+			// passing near and fast: its fly-by heard
+			if ( ship->second.sFlyby && it.first != sp.id && cls.realtime - sp.flybyAt[it.first] > 3000 ) {
+				vec3_t rel;
+
+				VectorSubtract( st.vel, sp.vel, rel );
+				if ( Distance( pos, cam ) < 700.0f + ship->second.radius && VectorLength( rel ) > 500.0f ) {
+					sp.flybyAt[it.first] = cls.realtime;
+					S_StartLocalSound( ship->second.sFlyby, CHAN_AUTO );
+				}
+			}
+		}
 	}
 	SP_AddCombat( cam );
 	SP_AddGalaxy( cam );
@@ -1531,6 +1894,10 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 	memset( view.areamask, 0, sizeof( view.areamask ) );
 	SP_Camera( cam, view.viewaxis );
 	VectorClear( view.vieworg );
+	VectorCopy( cam, sp.camPos );
+	AxisCopy( view.viewaxis, sp.camAxis );
+	sp.viewTime = fd->time;
+	sp.viewAt = cls.realtime;
 
 	// first the sky and the planet, as far as anything can be; then the station and the ships, over it
 	re->ClearScene();
@@ -1538,8 +1905,13 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 	re->RenderScene( &view );
 	re->ClearScene();
 	SP_AddObjects( cam, -1 );
-	if ( ( sp.mode == SP_ABOARD || !sp.cockpit ) && sp.ship )
+	if ( ( sp.mode == SP_ABOARD || !sp.cockpit ) && sp.ship ) {
 		SP_AddModel( sp.ship->hModel, sp.pos, sp.ang, sp.ship->scale, cam );
+		SP_AddEngine( sp.pos, sp.ang, sp.ship, sp.ship->maxSpeed > 0 ? sp.speed / sp.ship->maxSpeed : 0.0f, cam );
+	}
+	// our own ship's smoke, seen from behind or from the cockpit (it streams past)
+	if ( sp.ship && SP_Piloting() )
+		SP_Smoke( &sp.ownSmokeNext, sp.pos, sp.vel, sp.ship->radius, sp.hull );
 	re->RenderScene( &view );
 	return qtrue;
 }

@@ -15,6 +15,7 @@ void		CL_Space_Frame( void );
 void		CL_Space_SkyScene( const refdef_t *fd );		// before a world view: space as its sky
 qboolean	CL_Space_RenderScene( const refdef_t *fd );		// flying: the view is space (qtrue: drawn)
 void		CL_Space_Draw( void );							// the HUD
+void		CL_Space_Sounds( const vec3_t head, const matrix3_t axis );	// the engines, with the cgame's looping sounds
 qboolean	CL_Space_Hide2D( float x, float y, float w, float h );	// flying: the cgame's 2D hidden
 void		CL_Space_FilterCmd( usercmd_t *cmd );			// flying: the character on the ground stays still
 void		CL_Space_KeyEvent( int key, qboolean down );
