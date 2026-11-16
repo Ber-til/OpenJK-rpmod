@@ -32,13 +32,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		2			// 2: heat in SNAP, kind in ROSTER
+#define SN_VERSION		3			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER)
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
-enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11 };
+enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11, SN_HYPER = 12 };
 enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3 };
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
@@ -250,6 +250,20 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 			memcpy( sector, q + 20, n );
 			sector[n] = '\0';
 			CL_Space_Sector( q[0], SN_Get16( q + 1 ), sector, pos, SN_GetF( q + 15 ) );
+		}
+		break;
+	}
+	case SN_HYPER: {
+		// state u8 (0 none, 1 calculating, 2 counting down), ms left u32, the sector (len u8 + bytes)
+		const uint8_t *q = p + SN_HEADER;
+
+		if ( plen >= 6 && 6 + q[5] <= plen ) {
+			char sector[65];
+			const int n = Q_min( (int)q[5], 64 );
+
+			memcpy( sector, q + 6, n );
+			sector[n] = '\0';
+			CL_Space_Hyper( q[0], (int)SN_Get32( q + 1 ), sector );
 		}
 		break;
 	}
@@ -544,14 +558,14 @@ void CL_SpaceNet_Fire( const vec3_t dir ) {
 	SN_Send( SN_FIRE, payload, sizeof( payload ) );
 }
 
-// into a gate: the jump asked for
-void CL_SpaceNet_Jump( const char *gate ) {
+// from the galaxy map: the jump to a sector asked for ("": called off)
+void CL_SpaceNet_Hyper( const char *sector ) {
 	uint8_t payload[65];
-	const int n = Q_min( (int)strlen( gate ), 64 );
+	const int n = Q_min( (int)strlen( sector ), 64 );
 
 	payload[0] = (uint8_t)n;
-	memcpy( payload + 1, gate, n );
-	SN_Send( SN_JUMP, payload, 1 + n );
+	memcpy( payload + 1, sector, n );
+	SN_Send( SN_HYPER, payload, 1 + n );
 }
 
 void CL_SpaceNet_Dock( qboolean dock ) {
@@ -582,10 +596,12 @@ static void SN_Space_f( void ) {
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
 		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
-		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) ) {
+		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else if ( !Q_stricmp( arg, "npc" ) ) {
 		CL_SpaceNet_Npc();
+	} else if ( !Q_stricmp( arg, "target" ) ) {
+		CL_Space_Target( Cmd_Argv( 2 ) );
 	} else if ( !Q_stricmp( arg, "ships" ) ) {
 		if ( !SN_Post( &snShipsHttp, "/v2/space/ships" ) )
 			Com_Printf( "space: not connected to C1B3R\n" );
@@ -602,7 +618,9 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
 		Com_Printf( "       space map                       the sector map (M)\n" );
-		Com_Printf( "       space course gate|station|off   the autopilot turns you toward the nearest gate or the station\n" );
+		Com_Printf( "       space course station|off        the autopilot turns you toward the station\n" );
+		Com_Printf( "       space hyper [sector|cancel]     the galaxy map (H); with a sector, the jump there calculated\n" );
+		Com_Printf( "       space target [nearest|next|hostile|crosshair|clear]   pick a target (T, Shift+T, Mouse2, Backspace)\n" );
 		Com_Printf( "       space npc ...                   RPMod admins: NPC ships in the sector (space npc for its words)\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}

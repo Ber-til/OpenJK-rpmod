@@ -24,6 +24,7 @@ void		CL_Space_Escape( void );
 void		CL_Space_RendererRestarted( void );
 void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	// /space launch|leave
 int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
+void		CL_Space_Target( const char *how );				// /space target nearest|next|hostile|crosshair|clear
 // from cl_spacenet.cpp
 void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name );
 void		CL_Space_LaunchFailed( const char *why );
@@ -36,6 +37,7 @@ void		CL_Space_Roster( int id, const char *ship, const char *name, int kind );	/
 void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
 void		CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, float yaw );	// out of hyperspace
 void		CL_Space_Docked( qboolean docked, int why );
+void		CL_Space_Hyper( int state, int msLeft, const char *sector );	// where a jump is at: 0 none, 1 calculating, 2 counting down
 
 // cl_spacenet.cpp: the flight's UDP to C1B3R (packets signed with the flight's key)
 qboolean	CL_Space_Packet( const netadr_t *from, msg_t *msg );	// qtrue: it was ours, taken
@@ -48,7 +50,7 @@ void		CL_SpaceNet_Aboard( const char *path, const char *mapname );	// /v2/space/
 qboolean	CL_SpaceNet_Busy( void );
 void		CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle );
 void		CL_SpaceNet_Fire( const vec3_t dir );
-void		CL_SpaceNet_Jump( const char *gate );
+void		CL_SpaceNet_Hyper( const char *sector );		// the jump asked for, from the galaxy map ("": called off)
 void		CL_SpaceNet_Dock( qboolean dock );
 int			CL_SpaceNet_Silence( void );		// ms since C1B3R was last heard; 0 not flying
 qboolean	CL_SpaceNet_Flying( void );
