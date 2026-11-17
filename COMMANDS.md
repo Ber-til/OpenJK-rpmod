@@ -253,7 +253,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
 - `/inventory fit <ship> [<slot> <component|none>]` shows a ship's fitting; with a slot (reactor, engine, booster, shield, armor, capacitor, weapon, droid) and a component's number, fits it (`none` takes it out)
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
-- `/space helm` on a ship map takes its helm (Use at the helm spot does it too); `/space land` aboard brings the ship back; `/space mark` prints your spot and facing as a helm or turret line for a ship file
+- `/space helm [ship]` on a ship map takes its helm, flying that ship of yours (any type: the map is its inside; Use at the helm spot does it too, and asks you to pick one if you have ships); `/space land` aboard brings the ship back; `/space turret` at a turret spot aboard mans it, or lets it go (Use does it too); `/space mark` prints your spot and facing as a helm or turret line for a ship file
 - `/space fire` fires one shot of your ship's guns (Mouse1 holds them down), for a bind, as the guns' refire and heat allow
 - `/space dock` docks at the sector's station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the station
 - `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off

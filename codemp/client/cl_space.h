@@ -19,6 +19,7 @@ void		CL_Space_Sounds( const vec3_t head, const matrix3_t axis );	// the engines
 qboolean	CL_Space_Hide2D( float x, float y, float w, float h );	// flying: the cgame's 2D hidden
 void		CL_Space_FilterCmd( usercmd_t *cmd );			// flying: the character on the ground stays still
 void		CL_Space_KeyEvent( int key, qboolean down );
+qboolean	CL_Space_Wheel( int key );						// a gunner's view zoomed by the wheel: qtrue if taken
 void		CL_Space_MouseEvent( int dx, int dy );
 void		CL_Space_Escape( void );
 void		CL_Space_RendererRestarted( void );
@@ -37,6 +38,7 @@ void		CL_Space_Hit( int target, const vec3_t pos, qboolean down );
 void		CL_Space_Roster( int id, const char *ship, const char *name, int kind, int item, int look );	// kind: 0 a player's, 1 a passive NPC, 2 an aggressive one
 // a ship type's model and its skins (C1B3R's content): for the Inventory's Looks; 0 skins, "" model if unknown
 const char	*CL_Space_ShipModel( const char *type );
+qhandle_t	CL_Space_DefaultSkin( const char *model );	// a Ghoul2 model's textures: model_default.skin, else its first skin
 int			CL_Space_ShipSkins( const char *type, char skins[][32], int max );
 void		CL_Space_LookChanged( int item, int version );	// a ship's look saved: asked anew where it's drawn
 void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
@@ -51,7 +53,8 @@ void		CL_SpaceNet_Frame( void );
 void		CL_SpaceNet_Shutdown( void );		// a disconnect: the flight ends
 void		CL_SpaceNet_Launch( const char *ship, const char *sector );
 void		CL_SpaceNet_Leave( qboolean tell );
-void		CL_SpaceNet_Aboard( const char *path, const char *mapname );	// /v2/space/helm or board
+void		CL_SpaceNet_Aboard( const char *path, const char *mapname, int item );	// /v2/space/helm (item: the ship picked) or board
+qboolean	CL_Space_OnShipMap( void );						// this map is a ship's inside: its helm flies the ship picked
 qboolean	CL_SpaceNet_Busy( void );
 void		CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle );
 void		CL_SpaceNet_Fire( const vec3_t dir );

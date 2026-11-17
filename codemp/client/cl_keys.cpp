@@ -1776,6 +1776,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 	if ( CL_RadialMenu_KeyDown( key ) )
 		return;
 
+	// a gunner out over a ship in space: the wheel zooms the view, not the weapons
+	if ( ( key == A_MWHEELUP || key == A_MWHEELDOWN ) && !( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_CONSOLE ) ) && CL_Space_Wheel( key ) )
+		return;
+
 	// send the bound action
 	if ( !cls.cursorActive ) CL_ParseBinding( key, qtrue, time );
 

@@ -122,7 +122,9 @@ static struct {
 	char		lookSkin[32];
 	byte		lookPaint[4], lookTrim[4];
 	struct { char model[96]; float org[3], ang[3], scale; qhandle_t h; } lookPart[16];
-	int			numParts, partSel, partPick;
+	int			numParts, partSel, partPick;	// partSel INV_ENGINE: the engine
+	qboolean	lookEngine;		// its engine placed by hand: where, its jet's pitch and yaw, two glows apart, size
+	float		engineOrg[3], enginePitch, engineYaw, engineSpread, engineSize;
 
 	// a ship's fitting (C1B3R's /v2/space/fit): its slots, what's fitted, the components carried
 	qboolean	fitting;
@@ -167,10 +169,12 @@ static struct {
 	qboolean		tried;		// path looked at: ok if it's shown
 	qboolean		ok;
 	float			g2Scale;	// a Ghoul2 model drawn smaller (its axes whole): its parts' too
+	qhandle_t		skin;		// a Ghoul2 model's textures (its default skin, else its first)
 } invView;
 
 static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp, invFitHttp, invLookHttp;
 static void INV_ReadLook( const char *answer );
+#define INV_ENGINE		100			// partSel: the engine, not a part
 static char invActWhat[16];
 
 /*
@@ -502,6 +506,7 @@ static void INV_SetView( const char *path ) {
 			invView.g2 = NULL;
 			return;
 		}
+		invView.skin = CL_Space_DefaultSkin( path );
 	} else {
 		invView.model = re->RegisterModel( path );
 		if ( !invView.model )
@@ -714,6 +719,7 @@ static void INV_ReadLook( const char *answer ) {
 	const char *l = answer;
 
 	inv.lookSkin[0] = '\0';
+	inv.lookEngine = qfalse;
 	memset( inv.lookPaint, 0, 4 );
 	memset( inv.lookTrim, 0, 4 );
 	inv.numParts = 0;
@@ -735,6 +741,9 @@ static void INV_ReadLook( const char *answer ) {
 			sscanf( tab, "%i %i %i %i", &c[0], &c[1], &c[2], &c[3] );
 			for ( int k = 0; k < 4; k++ )
 				out[k] = (byte)Com_Clampi( 0, 255, c[k] );
+		} else if ( !strcmp( line, "engine" ) ) {
+			inv.lookEngine = (qboolean)( sscanf( tab, "%f %f %f %f %f %f %f", &inv.engineOrg[0], &inv.engineOrg[1], &inv.engineOrg[2],
+				&inv.enginePitch, &inv.engineYaw, &inv.engineSpread, &inv.engineSize ) == 7 );
 		} else if ( !strcmp( line, "part" ) && inv.numParts < (int)ARRAY_LEN( inv.lookPart ) ) {
 			auto &p = inv.lookPart[inv.numParts];
 			char *nums = strchr( tab, '\t' );
@@ -750,7 +759,8 @@ static void INV_ReadLook( const char *answer ) {
 		}
 	}
 	inv.lookKnown = qtrue;
-	inv.partSel = Com_Clampi( -1, inv.numParts - 1, inv.partSel );
+	if ( inv.partSel != INV_ENGINE )
+		inv.partSel = Com_Clampi( -1, inv.numParts - 1, inv.partSel );
 }
 
 static void INV_Look( int item, qboolean save ) {
@@ -769,6 +779,9 @@ static void INV_Look( int item, qboolean save ) {
 		lines += va( "paint\t%i %i %i %i\n", inv.lookPaint[0], inv.lookPaint[1], inv.lookPaint[2], inv.lookPaint[3] );
 	if ( inv.lookTrim[3] )
 		lines += va( "trim\t%i %i %i %i\n", inv.lookTrim[0], inv.lookTrim[1], inv.lookTrim[2], inv.lookTrim[3] );
+	if ( inv.lookEngine )
+		lines += va( "engine\t%g %g %g %g %g %g %g\n", inv.engineOrg[0], inv.engineOrg[1], inv.engineOrg[2], inv.enginePitch, inv.engineYaw,
+			inv.engineSpread, inv.engineSize );
 	for ( int i = 0; i < inv.numParts; i++ ) {
 		const auto &p = inv.lookPart[i];
 
@@ -799,6 +812,44 @@ static void INV_AddLookPreview( refEntity_t *ent ) {
 		for ( int i = 0; i < 3; i++ )
 			p.shaderRGBA[i] = (byte)( 255.0f + ( inv.lookPaint[i] - 255.0f ) * k );
 		re->AddRefEntityToScene( &p );
+	}
+	// its engine, placed by hand: the glow and its jet, where they'll be (blinking while it's picked)
+	if ( inv.lookEngine && !( inv.partSel == INV_ENGINE && ( cls.realtime / 250 ) & 1 ) ) {
+		static qhandle_t engine;
+		const byte glow[4] = { 255, 200, 150, 255 };
+		vec3_t at, dirAng, local, back, axis[3];
+		const float size = 40.0f * inv.engineSize;
+
+		if ( !engine )
+			engine = re->RegisterShader( "gfx/effects/engine" );
+		for ( int i = 0; i < 3; i++ ) {
+			VectorCopy( ent->axis[i], axis[i] );
+			VectorNormalize( axis[i] );
+		}
+		VectorSet( dirAng, inv.enginePitch, 180.0f + inv.engineYaw, 0.0f );
+		AngleVectors( dirAng, local, NULL, NULL );
+		for ( int c = 0; c < 3; c++ )
+			back[c] = local[0] * axis[0][c] + local[1] * axis[1][c] + local[2] * axis[2][c];
+		for ( int n = 0; n < ( inv.engineSpread > 0.0f ? 2 : 1 ); n++ ) {
+			refEntity_t g;
+
+			VectorCopy( ent->origin, at );
+			for ( int i = 0; i < 3; i++ )
+				VectorMA( at, inv.engineOrg[i] * invView.g2Scale, ent->axis[i], at );
+			if ( inv.engineSpread > 0.0f )
+				VectorMA( at, ( n ? 0.5f : -0.5f ) * inv.engineSpread * invView.g2Scale, ent->axis[1], at );
+			memset( &g, 0, sizeof( g ) );
+			g.reType = RT_SPRITE;
+			VectorCopy( at, g.origin );
+			g.radius = size * 0.5f;
+			g.customShader = engine;
+			memcpy( g.shaderRGBA, glow, 4 );
+			re->AddRefEntityToScene( &g );
+			g.reType = RT_LINE;
+			VectorMA( at, size * 2.0f, back, g.oldorigin );
+			g.radius = size * 0.2f;
+			re->AddRefEntityToScene( &g );
+		}
 	}
 	for ( int n = 0; n < inv.numParts; n++ ) {
 		const auto &lp = inv.lookPart[n];
@@ -895,9 +946,8 @@ static void INV_DrawView( float x, float y, float w, float h ) {
 
 		ent.ghoul2 = invView.g2;
 		VectorSet( ent.modelScale, invView.g2Scale, invView.g2Scale, invView.g2Scale );
-		Q_strncpyz( dir, invView.path, sizeof( dir ) );
-		*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
-		ent.customSkin = re->RegisterSkin( va( "%s/model_default.skin", dir ) );
+		(void)dir;
+		ent.customSkin = invView.skin;
 	} else {
 		ent.hModel = invView.model;
 		if ( invView.g2Scale < 1.0f ) {
@@ -948,11 +998,11 @@ static qboolean INV_Usable( const invItem_t *it ) {
 // your own datapad opens as it is; another opens on its own notes
 static void INV_Use( const invItem_t *it ) {
 	if ( !Q_stricmp( it->kind, "ship" ) ) {
-		// flown from space; a ship map's from its helm (C1B3R says so)
+		// flown from space; on a ship map, its helm taken with it (the map its inside)
 		const int id = it->id;
 
 		INV_Close();
-		Cbuf_AddText( va( "space launch %i\n", id ) );
+		Cbuf_AddText( va( CL_Space_OnShipMap() ? "space helm %i\n" : "space launch %i\n", id ) );
 		return;
 	}
 	if ( !Q_stricmp( it->kind, "datapad" ) ) {
@@ -1211,17 +1261,59 @@ static void INV_DrawLooks( const invItem_t *it, float x, float y, float w, float
 		inv.lookDirty = qtrue;
 	}
 	y += IV_CTRL_H + 3;
-	for ( int i = 0; i < inv.numParts; i++ ) {
-		const float cw = ( w - 4 ) / 4.0f, cx = x + ( i % 4 ) * ( cw + 1.33f ), cy = y + ( i / 4 ) * 15;
+	// the engine first, then the parts: click one to pick it
+	for ( int c = 0; c <= inv.numParts; c++ ) {
+		const int i = c ? c - 1 : INV_ENGINE;
+		const float cw = ( w - 4 ) / 4.0f, cx = x + ( c % 4 ) * ( cw + 1.33f ), cy = y + ( c / 4 ) * 15;
 
 		INV_Box( cx, cy, cw, 13, i == inv.partSel ? ivOrange : INV_InRect( cx, cy, cw, 13 ) ? ivItemHover : ivItem );
-		INV_Text( cx + 2, cy, cw - 4, INV_PartName( inv.lookPart[i].model ), ivWhite, inv.font, IV_SMALL * 0.9f, qfalse );
-		if ( INV_Clicked( cx, cy, cw, 13 ) )
+		INV_Text( cx + 2, cy, cw - 4, i == INV_ENGINE ? ( inv.lookEngine ? "Engine" : "Engine (auto)" ) : INV_PartName( inv.lookPart[i].model ),
+			i == INV_ENGINE ? ivYellow : ivWhite, inv.font, IV_SMALL * 0.9f, qfalse );
+		if ( INV_Clicked( cx, cy, cw, 13 ) ) {
 			inv.partSel = i == inv.partSel ? -1 : i;
+			if ( inv.partSel == INV_ENGINE && !inv.lookEngine ) {
+				// placed by hand from now: where the automatic one is, near the stern, pointing straight back
+				const float back = Q_max( fabsf( invView.mins[0] ), fabsf( invView.mins[1] ) );
+
+				inv.lookEngine = qtrue;
+				VectorSet( inv.engineOrg, -back * 0.8f, 0.0f, 0.0f );
+				inv.enginePitch = inv.engineYaw = inv.engineSpread = 0.0f;
+				inv.engineSize = 1.0f;
+				inv.lookDirty = qtrue;
+			}
+		}
 	}
-	y += ( ( inv.numParts + 3 ) / 4 ) * 15 + 2;
+	y += ( ( inv.numParts + 4 ) / 4 ) * 15 + 2;
+	// the engine picked: moved, aimed (yaw, pitch), split in two (roll), sized, back to automatic (remove)
+	if ( inv.partSel == INV_ENGINE && inv.lookEngine ) {
+		static const char *labels[] = { "Back", "Fore", "Left", "Right", "Down", "Up", "Aim L", "Aim R", "Aim up", "Aim dn", "Join", "Split",
+			"Smaller", "Bigger", "", "Auto" };
+		const float sw = ( w - 7 ) / 8.0f;
+
+		for ( int b = 0; b < 16 && y + 16 * ( b / 8 + 1 ) <= bottom - 20; b++ ) {
+			const float bx = x + ( b % 8 ) * ( sw + 1 ), by = y + ( b / 8 ) * 16;
+
+			if ( !labels[b][0] || !INV_Button( bx, by, sw, labels[b], qfalse, qtrue ) )
+				continue;
+			inv.lookDirty = qtrue;
+			if ( b < 6 )
+				inv.engineOrg[b / 2] += ( b & 1 ) ? 8.0f : -8.0f;
+			else if ( b == 6 || b == 7 )
+				inv.engineYaw += b == 6 ? 10.0f : -10.0f;
+			else if ( b == 8 || b == 9 )
+				inv.enginePitch += b == 8 ? 10.0f : -10.0f;
+			else if ( b == 10 || b == 11 )
+				inv.engineSpread = Q_max( 0.0f, inv.engineSpread + ( b == 11 ? 16.0f : -16.0f ) );
+			else if ( b == 12 || b == 13 )
+				inv.engineSize = Com_Clamp( 0.2f, 5.0f, inv.engineSize * ( b == 13 ? 1.15f : 1.0f / 1.15f ) );
+			else if ( b == 15 ) {
+				inv.lookEngine = qfalse;
+				inv.partSel = -1;
+			}
+		}
+	}
 	// the part picked: moved, turned, sized, taken off
-	if ( inv.partSel >= 0 && inv.partSel < inv.numParts ) {
+	else if ( inv.partSel >= 0 && inv.partSel < inv.numParts ) {
 		auto &p = inv.lookPart[inv.partSel];
 		static const char *labels[] = { "Back", "Fore", "Left", "Right", "Down", "Up", "Yaw-", "Yaw+", "Pitch-", "Pitch+", "Roll-", "Roll+",
 			"Smaller", "Bigger", "Copy", "Remove" };
@@ -1340,7 +1432,7 @@ static void INV_DrawDetail( void ) {
 			ty += 14;
 		}
 		ty = y + IV_VIEW - ( !Q_stricmp( it->kind, "ship" ) || INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
-		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? "Launch"
+		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? ( CL_Space_OnShipMap() ? "Take the helm" : "Launch" )
 				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", qfalse, qtrue ) ) {
 			INV_Use( it );
 			return;

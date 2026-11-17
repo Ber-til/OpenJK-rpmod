@@ -454,7 +454,7 @@ void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 }
 
 // aboard a ship map's ship: /v2/space/helm or board, the map named; answered as a launch
-void CL_SpaceNet_Aboard( const char *path, const char *mapname ) {
+void CL_SpaceNet_Aboard( const char *path, const char *mapname, int item ) {
 	const char *session = CL_Presence_Session();
 	std::string body = "{\"session\":";
 
@@ -463,6 +463,8 @@ void CL_SpaceNet_Aboard( const char *path, const char *mapname ) {
 	CL_Presence_Json( body, session );
 	body += ",\"map\":";
 	CL_Presence_Json( body, mapname );
+	if ( item > 0 )
+		body += va( ",\"item\":%i", item );
 	body += "}";
 	CL_Presence_Post( &snLaunchHttp, path, body );
 }
@@ -618,7 +620,7 @@ static void SN_Space_f( void ) {
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
 		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
-		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) ) {
+		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) || !Q_stricmp( arg, "turret" ) || !Q_stricmp( arg, "boost" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else if ( !Q_stricmp( arg, "npc" ) ) {
 		CL_SpaceNet_Npc();
@@ -634,8 +636,10 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space leave                     back to the ground\n" );
 		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
 		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
-		Com_Printf( "       space helm                      on a ship map: its helm taken (Use at the helm does it too)\n" );
+		Com_Printf( "       space helm [ship]               on a ship map: its helm, flying that ship of yours (Launch in the Inventory)\n" );
 		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
+		Com_Printf( "       space boost on|off              boosting, as Shift held does (for a bind)\n" );
+		Com_Printf( "       space turret                    at a turret spot aboard: man it, or let it go (Use does it too)\n" );
 		Com_Printf( "       space mark                      on a ship map: where you stand and face, for a helm or turret\n" );
 		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
