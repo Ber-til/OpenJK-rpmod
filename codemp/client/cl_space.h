@@ -26,7 +26,7 @@ void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	
 int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
 void		CL_Space_Target( const char *how );				// /space target nearest|next|hostile|crosshair|clear
 // from cl_spacenet.cpp
-void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats );
+void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats, int item, int look );
 void		CL_Space_Refit( const char *stats );		// fitted anew while docked: the numbers it flies by now
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
@@ -34,7 +34,11 @@ void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t v
 void		CL_Space_Status( float hull, float shield, float heat, qboolean overheated );	// our own ship's, 0 to 1 (heat -1: no weapon)
 void		CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed );
 void		CL_Space_Hit( int target, const vec3_t pos, qboolean down );
-void		CL_Space_Roster( int id, const char *ship, const char *name, int kind );	// kind: 0 a player's, 1 a passive NPC, 2 an aggressive one
+void		CL_Space_Roster( int id, const char *ship, const char *name, int kind, int item, int look );	// kind: 0 a player's, 1 a passive NPC, 2 an aggressive one
+// a ship type's model and its skins (C1B3R's content): for the Inventory's Looks; 0 skins, "" model if unknown
+const char	*CL_Space_ShipModel( const char *type );
+int			CL_Space_ShipSkins( const char *type, char skins[][32], int max );
+void		CL_Space_LookChanged( int item, int version );	// a ship's look saved: asked anew where it's drawn
 void		CL_Space_Correct( const vec3_t pos, const vec3_t ang, const vec3_t vel );
 void		CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, float yaw );	// out of hyperspace
 void		CL_Space_Docked( qboolean docked, int why );

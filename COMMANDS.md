@@ -250,6 +250,7 @@ The console commands, keys and settings this client adds. What each feature does
 
 - `/space launch [ship] [sector]` takes off (the public shuttle, from Coruscant orbit); `/space leave` lands you back on the ground
 - `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull
+- `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
 - `/inventory fit <ship> [<slot> <component|none>]` shows a ship's fitting; with a slot (reactor, engine, booster, shield, armor, capacitor, weapon, droid) and a component's number, fits it (`none` takes it out)
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
 - `/space helm` on a ship map takes its helm (Use at the helm spot does it too); `/space land` aboard brings the ship back; `/space mark` prints your spot and facing as a helm or turret line for a ship file

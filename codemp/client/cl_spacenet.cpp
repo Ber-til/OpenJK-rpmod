@@ -32,7 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		3			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER)
+#define SN_VERSION		4			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
@@ -233,7 +233,15 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 			memcpy( name, q, n );
 			name[n] = '\0';
 			q += n;
-			CL_Space_Roster( id, ship, name, kind );
+			// the ship item it is, and its look's version (0: none)
+			if ( q + 8 > end )
+				break;
+			{
+				const int item = (int)SN_Get32( q ), look = (int)SN_Get32( q + 4 );
+
+				q += 8;
+				CL_Space_Roster( id, ship, name, kind, item, look );
+			}
 		}
 		break;
 	}
@@ -480,6 +488,7 @@ static void SN_Leave( qboolean tell ) {
 // <docked> <its own name, - none>
 static void SN_Launched( const char *answer ) {
 	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "", stats[1024] = "";
+	int item = 0, look = 0;
 	unsigned int token = 0;
 	int port = 0, tick = 0, id = 0, docked = 0;
 	vec3_t pos = { 0, 0, 0 };
@@ -511,6 +520,14 @@ static void SN_Launched( const char *answer ) {
 				if ( f ) {
 					Q_strncpyz( stats, f + 1, sizeof( stats ) );
 					stats[strcspn( stats, "\t\r\n" )] = '\0';
+					// then the ship item it is, and its look's version
+					f = strchr( f + 1, '\t' );
+					if ( f ) {
+						item = atoi( f + 1 );
+						f = strchr( f + 1, '\t' );
+						if ( f )
+							look = atoi( f + 1 );
+					}
 				}
 			}
 		}
@@ -536,7 +553,7 @@ static void SN_Launched( const char *answer ) {
 	memset( sn.seenEvents, 0, sizeof( sn.seenEvents ) );
 	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
 	if ( sector[0] && ship[0] )
-		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name, stats );
+		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name, stats, item, look );
 }
 
 void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle ) {

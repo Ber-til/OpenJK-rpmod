@@ -102,7 +102,25 @@ typedef struct {
 	sfxHandle_t	sEngine, sFlyby;
 	std::string	hyperSound;			// its hyperdrive (Imperial ships': hyperstartimp)
 	sfxHandle_t	sHyper;
+	std::vector<std::string>	skins;	// its model's skins (model_<skin>.skin), for Looks
+	CGhoul2Info_v	*g2;			// a Ghoul2 model's (JEDI_Vehicles'): drawn with it, hModel 0
 } spShip_t;
+
+// a ship's look (C1B3R's /v2/space/look): its skin, paint over the hull, trim over its parts, parts bolted on
+typedef struct {
+	std::string	model;
+	vec3_t		org, ang;			// on the hull's model, in its own units and axes
+	float		scale;
+	qhandle_t	hModel;
+} spPart_t;
+
+typedef struct {
+	int			version;
+	std::string	skin;
+	qhandle_t	hSkin;
+	byte		paint[4], trim[4];	// colour, and how strong (0: none)
+	std::vector<spPart_t>	parts;
+} spLook_t;
 
 typedef struct {
 	std::string	id, name, sky, planet, station;
@@ -126,6 +144,7 @@ typedef struct {
 	std::string	ship, name;
 	float		hull, shield;			// 0 to 1
 	int			kind;					// 0 a player's, 1 a passive NPC, 2 an aggressive one
+	int			item, look;				// the ship item it is, and its look's version (0: none)
 } spOther_t;
 
 typedef struct {
@@ -180,6 +199,7 @@ static struct {
 	float		hull, shield;			// our own ship's, 0 to 1, as C1B3R says
 	int			lastShot;
 	spShip_t	own;					// the ship we fly: its file's, by the numbers its fitted components make (C1B3R's)
+	int			ownItem, ownLook;		// the ship item we fly, and its look's version
 	float		boostLeft;				// the boost bar, 0 to 1; at 0 no boost till it's back to a quarter
 	qboolean	boostSpent;
 	float		heat;					// the weapons' bar, 0 to 1 (C1B3R's, run on between snapshots); -1 no weapon
@@ -202,6 +222,13 @@ static struct {
 	vec3_t		camPos, camAxis[3];		// the last view's, for the sounds
 	int			viewTime, viewAt;		// the last view's time, and when (for fireballs' animations)
 	qhandle_t	hExplosion[3], hSmoke, hEngine, hFire, hSpark, hShield;
+
+	// ships' looks, by item: asked of C1B3R once a version, one at a time
+	std::map<int, spLook_t>	looks;
+	std::vector<int>		lookWanted;
+	int			lookAsking;				// the item asked about now, 0 none
+	qhandle_t	hPaint;					// rpmod/paint: the model again, multiplied by a colour
+	qboolean	standInSaid;			// a ship drawn as a stand-in: said once
 
 	// the galaxy
 	int			jumpAt;					// the jump's cinematic began and C1B3R's SECTOR isn't in yet (no poses meanwhile)
@@ -244,10 +271,12 @@ static struct {
 } sp;
 
 static void SP_GalaxyOpen( qboolean open );
+static void SP_RegisterLook( spLook_t &look );
+static void SP_LookFrame( void );
 static void SP_HyperAsk( const char *sector );
 static qboolean SP_GalaxyKey( int key );
 
-static httpRequest_t spContentHttp, spMapHttp, spLandHttp;
+static httpRequest_t spContentHttp, spMapHttp, spLandHttp, spLookHttp;
 
 static qboolean SP_Piloting( void ) {
 	return (qboolean)( sp.mode == SP_FLYING || ( sp.mode == SP_ABOARD && sp.atHelm ) );
@@ -277,8 +306,26 @@ Content: C1B3R's ships and sectors
 */
 
 static void SP_Register( void ) {
-	for ( auto &it : sp.ships )
-		it.second.hModel = it.second.model.empty() ? 0 : re->RegisterModel( it.second.model.c_str() );
+	for ( auto &it : sp.ships ) {
+		spShip_t &s = it.second;
+
+		// a Ghoul2 model (JEDI_Vehicles'): an instance of it; 0 and none without the pack (a stand-in then)
+		if ( s.g2 )
+			re->G2API_CleanGhoul2Models( &s.g2 );
+		s.g2 = NULL;
+		s.hModel = 0;
+		if ( s.model.empty() )
+			continue;
+		if ( !Q_stricmp( COM_GetExtension( s.model.c_str() ), "glm" ) ) {
+			if ( FS_ReadFile( s.model.c_str(), NULL ) <= 0 || re->G2API_InitGhoul2Model( &s.g2, s.model.c_str(), 0, 0, 0, 0, 0 ) < 0 )
+				s.g2 = NULL;
+		} else {
+			s.hModel = re->RegisterModel( s.model.c_str() );
+		}
+	}
+	sp.hPaint = re->RegisterShader( "rpmod/paint" );
+	for ( auto &it : sp.looks )
+		SP_RegisterLook( it.second );
 	for ( auto &it : sp.sectors ) {
 		spSector_t &s = it.second;
 
@@ -313,6 +360,7 @@ static void SP_Register( void ) {
 
 		if ( it != sp.ships.end() ) {
 			sp.own.hModel = it->second.hModel;
+			sp.own.g2 = it->second.g2;
 			sp.own.sEngine = it->second.sEngine;
 			sp.own.sFlyby = it->second.sFlyby;
 			sp.own.sHyper = it->second.sHyper;
@@ -365,6 +413,8 @@ static void SP_ReadContent( const char *answer ) {
 				s.flybySound.clear();
 				s.hyperSound.clear();
 				s.sEngine = s.sFlyby = s.sHyper = 0;
+				s.skins.clear();
+				s.g2 = NULL;
 				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;
 				s.boostTime = 5.0f; s.boostRecharge = 8.0f;
 				s.turrets.clear();
@@ -391,6 +441,11 @@ static void SP_ReadContent( const char *answer ) {
 				s.weaponDamage = (float)atof( f[3].c_str() );
 				s.weaponSpeed = (float)atof( f[4].c_str() );
 				s.weaponRefire = (float)atof( f[5].c_str() );
+			} else if ( k == "skins" ) {
+				s.skins.clear();
+				for ( size_t i = 3; i < f.size(); i++ )
+					if ( !f[i].empty() )
+						s.skins.push_back( f[i] );
 			} else if ( k == "hyperSound" && f.size() > 3 ) {
 				s.hyperSound = f[3];
 			} else if ( k == "engineSound" && f.size() > 3 ) {
@@ -579,7 +634,7 @@ void CL_Space_Refit( const char *stats ) {
 	}
 }
 
-void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats ) {
+void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats, int item, int look ) {
 	auto sh = sp.ships.find( ship );
 	auto se = sp.sectors.find( sector );
 
@@ -593,6 +648,8 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.own = sh->second;
 	SP_ApplyStats( &sp.own, stats );
 	sp.ship = &sp.own;
+	sp.ownItem = item;
+	sp.ownLook = look;
 	sp.boostLeft = 1.0f;
 	sp.boostSpent = qfalse;
 	sp.sector = &se->second;
@@ -1012,13 +1069,15 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 	}
 }
 
-void CL_Space_Roster( int id, const char *ship, const char *name, int kind ) {
+void CL_Space_Roster( int id, const char *ship, const char *name, int kind, int item, int look ) {
 	auto it = sp.others.find( id );
 
 	if ( it != sp.others.end() ) {
 		it->second.ship = ship;
 		it->second.name = name;
 		it->second.kind = kind;
+		it->second.item = item;
+		it->second.look = look;
 	}
 }
 
@@ -1406,6 +1465,7 @@ void CL_Space_Frame( void ) {
 	static int lastCool;
 	float dt;
 
+	SP_LookFrame();
 	if ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) {
 		SP_Cool( Q_min( 200, cls.realtime - lastCool ) );
 		SP_HyperFrame();
@@ -1733,6 +1793,229 @@ static void SP_AddModel( qhandle_t model, const vec3_t worldPos, const vec3_t an
 	ent.renderfx = RF_NOSHADOW;
 	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
 	re->AddRefEntityToScene( &ent );
+}
+
+/*
+===============================================================================
+
+Looks: a ship item's skin, paint, trim and parts (C1B3R's), and ships drawn with them
+
+===============================================================================
+*/
+
+static void SP_RegisterLook( spLook_t &look ) {
+	look.hSkin = 0;
+	for ( spPart_t &p : look.parts )
+		p.hModel = re->RegisterModel( p.model.c_str() );
+}
+
+// "ok <version>", then skin <name>; paint <r g b a>; trim <r g b a>; part <model> <x y z p y r scale>
+static void SP_ReadLook( spLook_t &look, const char *answer ) {
+	const char *l = answer;
+
+	look = spLook_t();
+	look.version = atoi( answer + 3 );
+	while ( ( l = strchr( l, '\n' ) ) != NULL ) {
+		char line[512], *tab;
+
+		l++;
+		Q_strncpyz( line, l, sizeof( line ) );
+		line[strcspn( line, "\n" )] = '\0';
+		if ( !( tab = strchr( line, '\t' ) ) )
+			continue;
+		*tab++ = '\0';
+		if ( !strcmp( line, "skin" ) ) {
+			look.skin = tab;
+		} else if ( !strcmp( line, "paint" ) || !strcmp( line, "trim" ) ) {
+			int c[4] = { 0, 0, 0, 0 };
+			byte *out = !strcmp( line, "paint" ) ? look.paint : look.trim;
+
+			sscanf( tab, "%i %i %i %i", &c[0], &c[1], &c[2], &c[3] );
+			for ( int k = 0; k < 4; k++ )
+				out[k] = (byte)Com_Clampi( 0, 255, c[k] );
+		} else if ( !strcmp( line, "part" ) ) {
+			spPart_t p;
+			char *nums = strchr( tab, '\t' );
+
+			if ( !nums )
+				continue;
+			*nums++ = '\0';
+			p.model = tab;
+			if ( sscanf( nums, "%f %f %f %f %f %f %f", &p.org[0], &p.org[1], &p.org[2], &p.ang[0], &p.ang[1], &p.ang[2], &p.scale ) != 7 )
+				continue;
+			p.hModel = 0;
+			look.parts.push_back( p );
+		}
+	}
+	SP_RegisterLook( look );
+}
+
+// a ship's look, if it's known at this version; else asked for (and NULL meanwhile)
+static const spLook_t *SP_LookFor( int item, int version ) {
+	if ( item <= 0 || version <= 0 )
+		return NULL;
+	auto it = sp.looks.find( item );
+	if ( it != sp.looks.end() && it->second.version == version )
+		return &it->second;
+	if ( sp.lookAsking != item && std::find( sp.lookWanted.begin(), sp.lookWanted.end(), item ) == sp.lookWanted.end()
+		&& sp.lookWanted.size() < 64 )
+		sp.lookWanted.push_back( item );
+	return it != sp.looks.end() ? &it->second : NULL;		// the old one till the new is in
+}
+
+static void SP_LookFrame( void ) {
+	const char *session = CL_Presence_Session();
+
+	if ( HTTP_Poll( &spLookHttp ) ) {
+		if ( spLookHttp.status == 200 && !strncmp( spLookHttp.answer, "ok\t", 3 ) && sp.lookAsking )
+			SP_ReadLook( sp.looks[sp.lookAsking], spLookHttp.answer );
+		sp.lookAsking = 0;
+	}
+	if ( sp.lookWanted.empty() || spLookHttp.state == HTTP_BUSY || !session )
+		return;
+	sp.lookAsking = sp.lookWanted.front();
+	sp.lookWanted.erase( sp.lookWanted.begin() );
+	{
+		std::string body = "{\"session\":";
+
+		CL_Presence_Json( body, session );
+		body += va( ",\"item\":%i}", sp.lookAsking );
+		if ( !CL_Presence_Post( &spLookHttp, "/v2/space/look", body ) )
+			sp.lookAsking = 0;
+	}
+}
+
+void CL_Space_LookChanged( int item, int version ) {
+	sp.looks.erase( item );
+	if ( item == sp.ownItem )
+		sp.ownLook = version;	// the one we fly: its new look at once (the others' rosters bring it to them)
+}
+
+const char *CL_Space_ShipModel( const char *type ) {
+	auto it = sp.ships.find( type ? type : "" );
+
+	return it != sp.ships.end() ? it->second.model.c_str() : "";
+}
+
+int CL_Space_ShipSkins( const char *type, char skins[][32], int max ) {
+	auto it = sp.ships.find( type ? type : "" );
+	int n = 0;
+
+	if ( it == sp.ships.end() )
+		return 0;
+	for ( size_t i = 0; i < it->second.skins.size() && n < max; i++ )
+		Q_strncpyz( skins[n++], it->second.skins[i].c_str(), 32 );
+	return n;
+}
+
+// a skin's file: model_<skin>.skin beside the model
+static qhandle_t SP_SkinOf( const spShip_t *s, spLook_t *look ) {
+	char dir[MAX_QPATH];
+
+	if ( !look || look->skin.empty() || s->model.empty() )
+		return 0;
+	if ( !look->hSkin ) {
+		Q_strncpyz( dir, s->model.c_str(), sizeof( dir ) );
+		*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
+		look->hSkin = re->RegisterSkin( va( "%s/model_%s.skin", dir, look->skin.c_str() ) );
+	}
+	return look->hSkin;
+}
+
+// the colour a paint's strength makes: white (none) to the colour (full)
+static void SP_PaintColour( const byte *paint, byte *out ) {
+	const float k = paint[3] / 255.0f;
+
+	for ( int i = 0; i < 3; i++ )
+		out[i] = (byte)( 255.0f + ( paint[i] - 255.0f ) * k );
+	out[3] = 255;
+}
+
+// a ship drawn: its hull (a model, or a Ghoul2 one in its look's skin), painted, with its parts and their trim.
+// A Ghoul2 hull without its pack: the shuttle in its place
+static void SP_AddShip( const spShip_t *s, const spLook_t *constLook, const vec3_t worldPos, const vec3_t angles, const vec3_t cam ) {
+	spLook_t *look = (spLook_t *)constLook;
+	refEntity_t ent;
+	vec3_t rel, axis[3];
+	float k;
+
+	if ( !s )
+		return;
+	if ( !s->g2 && !s->hModel ) {
+		auto standIn = sp.ships.find( "shuttle" );
+
+		if ( !s->model.empty() && !sp.standInSaid ) {
+			sp.standInSaid = qtrue;
+			Com_Printf( S_COLOR_YELLOW "space: %s's model (%s) isn't in your game: a shuttle stands in (JEDI_Vehicles has it)\n",
+				s->name.c_str(), s->model.c_str() );
+		}
+		if ( standIn != sp.ships.end() && &standIn->second != s )
+			SP_AddModel( standIn->second.hModel, worldPos, angles, standIn->second.scale, cam );
+		return;
+	}
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_MODEL;
+	VectorSubtract( worldPos, cam, rel );
+	k = SP_Squeeze( rel, ent.origin ) * s->scale;
+	VectorCopy( ent.origin, ent.oldorigin );
+	AnglesToAxis( angles, axis );
+	AxisCopy( axis, ent.axis );
+	ent.renderfx = RF_NOSHADOW;
+	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
+	ent.radius = s->radius * 2.0f * Q_max( 1.0f, k );
+	if ( s->g2 ) {
+		// Ghoul2 scales by modelScale, its axes left whole
+		ent.ghoul2 = s->g2;
+		VectorSet( ent.modelScale, k, k, k );
+	} else {
+		ent.hModel = s->hModel;
+		if ( k != 1.0f ) {
+			for ( int i = 0; i < 3; i++ )
+				VectorScale( ent.axis[i], k, ent.axis[i] );
+			ent.nonNormalizedAxes = qtrue;
+		}
+	}
+	ent.customSkin = SP_SkinOf( s, look );
+	re->AddRefEntityToScene( &ent );
+	if ( look && look->paint[3] && sp.hPaint ) {
+		refEntity_t paint = ent;
+
+		paint.customShader = sp.hPaint;
+		paint.customSkin = 0;
+		SP_PaintColour( look->paint, paint.shaderRGBA );
+		re->AddRefEntityToScene( &paint );
+	}
+	// the parts: placed on the hull in its own units, turned with it
+	if ( look ) {
+		for ( const spPart_t &p : look->parts ) {
+			refEntity_t part;
+			vec3_t pa[3];
+
+			if ( !p.hModel )
+				continue;
+			memset( &part, 0, sizeof( part ) );
+			part.reType = RT_MODEL;
+			part.hModel = p.hModel;
+			part.renderfx = RF_NOSHADOW;
+			VectorCopy( ent.origin, part.origin );
+			for ( int i = 0; i < 3; i++ )
+				VectorMA( part.origin, p.org[i] * k, axis[i], part.origin );
+			VectorCopy( part.origin, part.oldorigin );
+			AnglesToAxis( p.ang, pa );
+			for ( int i = 0; i < 3; i++ ) {
+				for ( int c = 0; c < 3; c++ )
+					part.axis[i][c] = ( pa[i][0] * axis[0][c] + pa[i][1] * axis[1][c] + pa[i][2] * axis[2][c] ) * k * p.scale;
+			}
+			part.nonNormalizedAxes = qtrue;
+			part.shaderRGBA[0] = part.shaderRGBA[1] = part.shaderRGBA[2] = part.shaderRGBA[3] = 255;
+			re->AddRefEntityToScene( &part );
+			if ( look->trim[3] && sp.hPaint ) {
+				part.customShader = sp.hPaint;
+				SP_PaintColour( look->trim, part.shaderRGBA );
+				re->AddRefEntityToScene( &part );
+			}
+		}
+	}
 }
 
 // a point of the sky box's face axis at s, t (-1..1), as the renderer's own sky box has it
@@ -2251,7 +2534,7 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 
 		if ( it.first == skip || ship == sp.ships.end() || !SP_OtherAt( o, pos, ang ) )
 			continue;
-		SP_AddModel( ship->second.hModel, pos, ang, ship->second.scale, cam );
+		SP_AddShip( &ship->second, SP_LookFor( o.item, o.look ), pos, ang, cam );
 		{
 			const spState_t &st = o.st[o.head];
 			const float speed = VectorLength( st.vel );
@@ -2316,7 +2599,7 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 		vec3_t shown;
 
 		SP_ShipShown( shown );
-		SP_AddModel( sp.ship->hModel, shown, sp.ang, sp.ship->scale, cam );
+		SP_AddShip( sp.ship, SP_LookFor( sp.ownItem, sp.ownLook ), shown, sp.ang, cam );
 		SP_AddEngine( shown, sp.ang, sp.ship, SP_InCinematic() ? 1.5f : sp.ship->maxSpeed > 0 ? sp.speed / sp.ship->maxSpeed : 0.0f, cam );
 	}
 	// our own ship's smoke, seen from behind or from the cockpit (it streams past)
