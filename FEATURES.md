@@ -90,6 +90,12 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
   - In the Inventory, **Launch** flies it (or `/space launch <its number>`; `/space ships` lists yours and where they are). A ship map's ship is flown from its helm: taking the helm on that map flies your own ship
   - A ship of yours stays where you left it: its sector, its place, its hull and shield, and whether it was docked
   - **Crew...** in the Inventory lists who may fly it besides you, and adds a player who's on the server. The C1B3R web pages (Ship and crew, beside the item) do the same by account. Only its crew may take an owned ship map's helm
+- **Ship building:** a ship has eight slots, as in SWG: **reactor, engine, booster, shield, armor, capacitor, weapon** and **droid interface**. Components are items staff grant (kind `component`, its type such as `engine_mk2` given as its model; 16 so far, two of each)
+  - **Fit...** in the Inventory (beside Crew...) shows the slots, what's fitted and the ship's mass and energy; click a slot, then a component the character carries to fit it, or **Take it out**. The ship's page on the C1B3R web pages does the same (Fitting). `/inventory fit <ship> [<slot> <component|none>]` for binds
+  - Together they may weigh no more than the ship's **mass limit** and draw no more **energy** than it gives (a reactor gives more). A component is in one ship at a time
+  - What they change adds up: an engine makes it faster and quicker to turn, armor tougher but heavier, a shield stronger, a booster boosts harder and longer, a capacitor lets the guns fire longer, a weapon hits harder, a droid interface calculates jumps sooner. Fit... lists what the ship flies by, unfitted and fitted
+  - Changed while the ship isn't in space, or while it's docked (then at once). C1B3R holds every ship to its fitted numbers
+- **Boost:** Shift boosts for as long as the **Boost** bar beside the speed lasts (5 seconds unless a booster adds to it); it refills while you don't boost, and run dry it waits till it's back to a quarter
 
 ## Model Manager
 

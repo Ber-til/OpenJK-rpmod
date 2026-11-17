@@ -96,6 +96,7 @@ typedef struct {
 	float		helmYaw, helmRadius;
 	float		weaponDamage, weaponSpeed, weaponRefire;	// no damage: unarmed
 	float		heatShots, heatSeconds, heatDelay;	// the weapons' bar: shots from full, seconds back to full, ms before it starts
+	float		boostTime, boostRecharge;	// seconds of boost from full, and back to full
 	std::vector<spTurret_t>	turrets;	// a ship map's turret spots
 	std::string	engineSound, flybySound;	// its engine's hum (louder with the throttle), and as it passes near
 	sfxHandle_t	sEngine, sFlyby;
@@ -178,6 +179,9 @@ static struct {
 	// combat
 	float		hull, shield;			// our own ship's, 0 to 1, as C1B3R says
 	int			lastShot;
+	spShip_t	own;					// the ship we fly: its file's, by the numbers its fitted components make (C1B3R's)
+	float		boostLeft;				// the boost bar, 0 to 1; at 0 no boost till it's back to a quarter
+	qboolean	boostSpent;
 	float		heat;					// the weapons' bar, 0 to 1 (C1B3R's, run on between snapshots); -1 no weapon
 	qboolean	overheated;				// at 0: nothing fires till it's back to SP_HEAT_COOLED
 	std::vector<spBolt_t>	bolts;
@@ -303,6 +307,17 @@ static void SP_Register( void ) {
 		it.second.sFlyby = it.second.flybySound.empty() ? 0 : S_RegisterSound( it.second.flybySound.c_str() );
 		it.second.sHyper = S_RegisterSound( it.second.hyperSound.empty() ? "sound/vehicles/common/hyperstartreb.wav" : it.second.hyperSound.c_str() );
 	}
+	// our own copy of the ship we fly: its models and sounds anew too
+	if ( sp.ship == &sp.own ) {
+		auto it = sp.ships.find( sp.own.id );
+
+		if ( it != sp.ships.end() ) {
+			sp.own.hModel = it->second.hModel;
+			sp.own.sEngine = it->second.sEngine;
+			sp.own.sFlyby = it->second.sFlyby;
+			sp.own.sHyper = it->second.sHyper;
+		}
+	}
 	// w_ship's hyperspace, shipped in openjk-rpmod.pk3 (else w_ship.pk3's own; neither: glowing strands)
 	sp.hTunnel = re->RegisterShader( "rpmod/hyperspace" );
 	if ( !sp.hTunnel )
@@ -351,6 +366,7 @@ static void SP_ReadContent( const char *answer ) {
 				s.hyperSound.clear();
 				s.sEngine = s.sFlyby = s.sHyper = 0;
 				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;
+				s.boostTime = 5.0f; s.boostRecharge = 8.0f;
 				s.turrets.clear();
 				continue;
 			}
@@ -368,6 +384,8 @@ static void SP_ReadContent( const char *answer ) {
 			else if ( k == "rollRate" ) s.rollRate = v;
 			else if ( k == "hull" ) s.hull = v;
 			else if ( k == "shield" ) s.shield = v;
+			else if ( k == "boostTime" ) s.boostTime = v;
+			else if ( k == "boostRecharge" ) s.boostRecharge = v;
 			else if ( k == "map" && f.size() > 3 ) s.map = Q_strlwr( (char *)va( "%s", f[3].c_str() ) );
 			else if ( k == "weapon" && f.size() > 5 ) {
 				s.weaponDamage = (float)atof( f[3].c_str() );
@@ -515,7 +533,53 @@ static void SP_Leave( void ) {
 	SP_Message( "back on the ground" );
 }
 
-void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name ) {
+// the numbers C1B3R says the ship flies by, its components fitted: key=value, comma-separated
+static void SP_ApplyStats( spShip_t *s, const char *stats ) {
+	char buf[1024], *p, *next;
+
+	if ( !stats || !*stats )
+		return;
+	Q_strncpyz( buf, stats, sizeof( buf ) );
+	for ( p = buf; p && *p; p = next ) {
+		char *eq;
+		float a = 0.0f, b = 0.0f, c = 0.0f;
+
+		next = strchr( p, ',' );
+		if ( next )
+			*next++ = '\0';
+		if ( !( eq = strchr( p, '=' ) ) )
+			continue;
+		*eq++ = '\0';
+		if ( !Q_stricmp( p, "weapon" ) && sscanf( eq, "%f/%f/%f", &a, &b, &c ) == 3 ) {
+			s->weaponDamage = a; s->weaponSpeed = b; s->weaponRefire = c;
+		} else if ( !Q_stricmp( p, "heat" ) && sscanf( eq, "%f/%f/%f", &a, &b, &c ) == 3 ) {
+			s->heatShots = a; s->heatSeconds = b; s->heatDelay = c;
+		} else {
+			const float v = (float)atof( eq );
+
+			if ( !Q_stricmp( p, "maxSpeed" ) ) s->maxSpeed = v;
+			else if ( !Q_stricmp( p, "boost" ) ) s->boost = v;
+			else if ( !Q_stricmp( p, "accel" ) ) s->accel = v;
+			else if ( !Q_stricmp( p, "turnRate" ) ) s->turnRate = v;
+			else if ( !Q_stricmp( p, "rollRate" ) ) s->rollRate = v;
+			else if ( !Q_stricmp( p, "hull" ) ) s->hull = v;
+			else if ( !Q_stricmp( p, "shield" ) ) s->shield = v;
+			else if ( !Q_stricmp( p, "boostTime" ) ) s->boostTime = v;
+			else if ( !Q_stricmp( p, "boostRecharge" ) ) s->boostRecharge = v;
+		}
+	}
+}
+
+// fitted anew while docked: the ship we fly takes the new numbers
+void CL_Space_Refit( const char *stats ) {
+	if ( ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) && sp.ship == &sp.own ) {
+		SP_ApplyStats( &sp.own, stats );
+		if ( sp.heat < 0.0f && sp.own.weaponDamage > 0.0f )
+			sp.heat = 1.0f;
+	}
+}
+
+void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats ) {
 	auto sh = sp.ships.find( ship );
 	auto se = sp.sectors.find( sector );
 
@@ -525,7 +589,12 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 		SP_Message( "C1B3R's ship or sector isn't one this game knows" );
 		return;
 	}
-	sp.ship = &sh->second;
+	// our own copy, by C1B3R's numbers (its fitted components); the file's when it sends none
+	sp.own = sh->second;
+	SP_ApplyStats( &sp.own, stats );
+	sp.ship = &sp.own;
+	sp.boostLeft = 1.0f;
+	sp.boostSpent = qfalse;
 	sp.sector = &se->second;
 	sp.id = id;
 	VectorCopy( pos, sp.pos );
@@ -1132,7 +1201,8 @@ static void SP_Course( void ) {
 
 static void SP_Fly( float dt ) {
 	const spShip_t *s = sp.ship;
-	const qboolean boost = (qboolean)( sp.held[A_SHIFT] || sp.held[A_SHIFT2] );
+	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] ) && sp.throttle > 0.0f );
+	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
 	float turn = s->turnRate * dt, take, target;
 
 	// the mouse's turn, at most the ship's rate (the rest waits); yaw about the ship's up, pitch its left
@@ -1159,7 +1229,19 @@ static void SP_Fly( float dt ) {
 		sp.throttle = Com_Clamp( 0.0f, 1.0f, sp.throttle - 0.6f * dt );
 	if ( SP_Held( A_CAP_X, A_LOW_X ) )
 		sp.throttle = 0.0f;
-	target = sp.throttle * s->maxSpeed * ( boost && sp.throttle > 0.0f ? s->boost : 1.0f );
+	// the boost bar: drains while boosting, refills while not; run dry, none till it's back to a quarter
+	if ( boost ) {
+		sp.boostLeft -= dt / Q_max( 0.5f, s->boostTime );
+		if ( sp.boostLeft <= 0.0f ) {
+			sp.boostLeft = 0.0f;
+			sp.boostSpent = qtrue;
+		}
+	} else {
+		sp.boostLeft = Q_min( 1.0f, sp.boostLeft + dt / Q_max( 0.5f, s->boostRecharge ) );
+		if ( sp.boostSpent && sp.boostLeft >= 0.25f )
+			sp.boostSpent = qfalse;
+	}
+	target = sp.throttle * s->maxSpeed * ( boost ? s->boost : 1.0f );
 	if ( sp.speed < target )
 		sp.speed = Q_min( target, sp.speed + s->accel * dt );
 	else
@@ -2724,6 +2806,15 @@ void CL_Space_Draw( void ) {
 			SP_Bar( cx - 80, y + 30, 200, 6, sp.shield, blue );
 		}
 		SP_HeatBar( cx - 80, y + ( sp.ship->shield > 0 ? 40 : 30 ), 200, 6, qtrue );
+		// the boost bar, beside the speed: orange while it's run dry
+		{
+			static const vec4_t boostOn = { 0.9f, 0.75f, 0.3f, 0.9f }, boostOut = { 1.0f, 0.4f, 0.2f, 0.9f };
+
+			if ( SP_Piloting() ) {
+				WG_TypedText( cx + 124, y - 2, 60, "Boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+				SP_Bar( cx + 124, y + 8, 50, 6, sp.boostLeft, sp.boostSpent ? boostOut : boostOn );
+			}
+		}
 	}
 	SP_DrawTarget();
 

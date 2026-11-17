@@ -35,6 +35,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_presence.h"
 #include "cl_widgets.h"
+#include "cl_space.h"
 
 #define INV_CMD				"inventory"
 #define INV_MAX				100
@@ -75,7 +76,7 @@ typedef enum {
 	INV_STAFF
 } invPage_t;
 
-static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "ship" };	// a ship: its type as its model
+static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "ship", "component" };	// a ship, a component: its type as its model
 #define INV_NUM_KINDS	( (int)ARRAY_LEN( invKinds ) )
 
 typedef struct {
@@ -114,6 +115,18 @@ static struct {
 	int			giveTo;			// a client number, -1 none
 	int			giveScroll;
 
+	// a ship's fitting (C1B3R's /v2/space/fit): its slots, what's fitted, the components carried
+	qboolean	fitting;
+	int			fitOf;			// the ship (item id) the fitting below is
+	int			fitSlot;		// the slot picked, -1 none
+	char		fitSlotName[8][16], fitComp[8][64];
+	int			fitCompId[8], numSlots;
+	struct { int id, where; char name[64], slot[16], says[96]; float mass, energy; } fitHave[32];
+	int			numHave, fitScroll;
+	struct { char key[16]; float base, fitted; } fitStat[16];
+	int			numStats;
+	float		fitBudget[4];	// mass, its limit, energy drawn, energy there
+
 	qboolean	crewing;		// a ship's page shows its crew
 	int			crewOf;			// the ship (item id) the crew below is
 	char		crew[INV_MAX_CREW][64];	// accounts
@@ -146,7 +159,7 @@ static struct {
 	qboolean		ok;
 } invView;
 
-static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp;
+static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp, invFitHttp;
 static char invActWhat[16];
 
 /*
@@ -339,6 +352,54 @@ void CL_Inventory_Frame( void ) {
 			}
 		} else {
 			INV_Message( invCrewHttp.answer[0] ? invCrewHttp.answer : "C1B3R didn't answer", qtrue );
+		}
+	}
+	if ( HTTP_Poll( &invFitHttp ) ) {
+		if ( invFitHttp.status == 200 && !strncmp( invFitHttp.answer, "ok", 2 ) ) {
+			inv.numSlots = inv.numHave = inv.numStats = 0;
+			for ( const char *l = strchr( invFitHttp.answer, '\n' ); l; l = strchr( l, '\n' ) ) {
+				char line[512], *f[10];
+				int n = 0;
+
+				l++;
+				Q_strncpyz( line, l, sizeof( line ) );
+				line[strcspn( line, "\n" )] = '\0';
+				for ( char *p = line; p && n < 10; n++ ) {
+					f[n] = p;
+					p = strchr( p, '\t' );
+					if ( p )
+						*p++ = '\0';
+				}
+				if ( !strcmp( f[0], "budget" ) && n >= 5 ) {
+					for ( int k = 0; k < 4; k++ )
+						inv.fitBudget[k] = (float)atof( f[k + 1] );
+				} else if ( !strcmp( f[0], "slot" ) && n >= 5 && inv.numSlots < 8 ) {
+					Q_strncpyz( inv.fitSlotName[inv.numSlots], f[1], sizeof( inv.fitSlotName[0] ) );
+					inv.fitCompId[inv.numSlots] = strcmp( f[2], "-" ) ? atoi( f[2] ) : 0;
+					Q_strncpyz( inv.fitComp[inv.numSlots], strcmp( f[3], "-" ) ? f[3] : "", sizeof( inv.fitComp[0] ) );
+					inv.numSlots++;
+				} else if ( !strcmp( f[0], "have" ) && n >= 9 && inv.numHave < (int)ARRAY_LEN( inv.fitHave ) ) {
+					auto &h = inv.fitHave[inv.numHave++];
+
+					h.id = atoi( f[1] );
+					Q_strncpyz( h.name, f[2], sizeof( h.name ) );
+					Q_strncpyz( h.slot, f[3], sizeof( h.slot ) );
+					h.where = strcmp( f[5], "-" ) ? atoi( f[5] ) : 0;
+					h.mass = (float)atof( f[6] );
+					h.energy = (float)atof( f[7] );
+					Q_strncpyz( h.says, strcmp( f[8], "-" ) ? f[8] : "", sizeof( h.says ) );
+				} else if ( !strcmp( f[0], "stat" ) && n >= 4 && inv.numStats < (int)ARRAY_LEN( inv.fitStat ) ) {
+					auto &st = inv.fitStat[inv.numStats++];
+
+					Q_strncpyz( st.key, f[1], sizeof( st.key ) );
+					st.base = (float)atof( f[2] );
+					st.fitted = (float)atof( f[3] );
+				} else if ( !strcmp( f[0], "live" ) && n >= 2 ) {
+					CL_Space_Refit( f[1] );		// docked in it: it flies by the new numbers from now
+				}
+			}
+		} else {
+			INV_Message( invFitHttp.answer[0] ? invFitHttp.answer : "C1B3R didn't answer", qtrue );
 		}
 	}
 	if ( HTTP_Poll( &invTheirsHttp ) ) {
@@ -555,6 +616,10 @@ static void INV_Icon( const char *kind, float x, float y, float size ) {
 		INV_Fill( x + size * 0.44f, y + size * 0.38f, size * 0.12f, size * 0.5f, ivOrange );
 		INV_Fill( x + size * 0.4f, y + size * 0.32f, size * 0.2f, size * 0.08f, ivWhite );
 		INV_Fill( x + size * 0.47f, y + size * 0.1f, size * 0.06f, size * 0.22f, ivGreen );
+	} else if ( !Q_stricmp( kind, "component" ) ) {
+		INV_Fill( x + size * 0.28f, y + size * 0.3f, size * 0.44f, size * 0.4f, ivOrange );
+		INV_Fill( x + size * 0.36f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
+		INV_Fill( x + size * 0.56f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
 	} else if ( !Q_stricmp( kind, "ship" ) ) {
 		INV_Fill( x + size * 0.18f, y + size * 0.46f, size * 0.64f, size * 0.12f, ivOrange );
 		INV_Fill( x + size * 0.42f, y + size * 0.25f, size * 0.16f, size * 0.5f, ivWhite );
@@ -761,6 +826,108 @@ static void INV_DrawCrew( const invItem_t *it, float x, float y, float w, float 
 	}
 }
 
+// the ship's fitting asked, or a component fitted into a slot (0: taken out)
+static void INV_Fit( int item, const char *action, const char *slot, int component ) {
+	if ( invFitHttp.state == HTTP_BUSY )
+		return;
+	inv.fitOf = item;
+	INV_Post( &invFitHttp, "/v2/space/fit", va( ",\"item\":%i,\"action\":\"%s\"", item, action )
+		+ ( slot ? INV_Str( "slot", slot ) : std::string() ) + ( component ? va( ",\"component\":%i", component ) : "" ) );
+}
+
+static const char *INV_StatName( const char *key ) {
+	static const char *names[][2] = { { "hull", "Hull" }, { "shield", "Shield" }, { "shieldRegen", "Shield regen" }, { "maxSpeed", "Speed" },
+		{ "accel", "Acceleration" }, { "turnRate", "Turning" }, { "boost", "Boost" }, { "boostTime", "Boost time" }, { "damage", "Damage" },
+		{ "refire", "Refire (ms)" }, { "heatShots", "Shots till hot" }, { "hyperTime", "Jump time %" } };
+
+	for ( size_t i = 0; i < ARRAY_LEN( names ); i++ )
+		if ( !Q_stricmp( key, names[i][0] ) )
+			return names[i][1];
+	return key;
+}
+
+// its slots (click one), what fits it, and what it all makes of the ship; mass and energy over it
+static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float bottom ) {
+	const float colW = ( w - 4 ) * 0.5f;
+
+	if ( inv.fitOf != it->id ) {
+		inv.numSlots = inv.numHave = inv.numStats = 0;
+		inv.fitSlot = -1;
+		INV_Fit( it->id, "list", NULL, 0 );
+	}
+	if ( !inv.numSlots ) {
+		INV_Text( x, y + 2, w, invFitHttp.state == HTTP_BUSY ? "Asking C1B3R..." : "No fitting known", ivDim, inv.font, IV_TEXT, qfalse );
+		return;
+	}
+	{
+		const qboolean heavy = (qboolean)( inv.fitBudget[0] > inv.fitBudget[1] ), hungry = (qboolean)( inv.fitBudget[2] > inv.fitBudget[3] );
+
+		INV_Text( x, y, colW, va( "Mass %g / %g", inv.fitBudget[0], inv.fitBudget[1] ), heavy ? ivOrange : ivYellow, inv.font, IV_SMALL, qfalse );
+		INV_Text( x + colW + 4, y, colW, va( "Energy %g / %g", inv.fitBudget[2], inv.fitBudget[3] ), hungry ? ivOrange : ivYellow, inv.font, IV_SMALL, qfalse );
+	}
+	y += 14;
+	// the slots, two columns
+	for ( int i = 0; i < inv.numSlots; i++ ) {
+		const float sx = x + ( i & 1 ) * ( colW + 4 ), sy = y + ( i / 2 ) * 18;
+		const qboolean picked = (qboolean)( i == inv.fitSlot );
+
+		INV_Box( sx, sy, colW, 16, picked ? ivItemHover : INV_InRect( sx, sy, colW, 16 ) ? ivItemHover : ivItem );
+		INV_Text( sx + 4, sy + 2, 52, va( "%c%s", toupper( inv.fitSlotName[i][0] ), inv.fitSlotName[i] + 1 ), ivDim, inv.font, IV_SMALL, qfalse );
+		INV_Text( sx + 58, sy + 1, colW - 60, inv.fitComp[i][0] ? inv.fitComp[i] : "empty", inv.fitComp[i][0] ? ivWhite : ivDim, inv.font, IV_SMALL, qfalse );
+		if ( INV_Clicked( sx, sy, colW, 16 ) ) {
+			inv.fitSlot = picked ? -1 : i;
+			inv.fitScroll = 0;
+			return;
+		}
+	}
+	y += ( ( inv.numSlots + 1 ) / 2 ) * 18 + 4;
+	if ( inv.fitSlot >= 0 ) {
+		// what this character carries for that slot: click one to fit it
+		const char *slot = inv.fitSlotName[inv.fitSlot];
+		int shown = 0;
+
+		INV_Text( x, y, w - 84, va( "Fit into the %s:", slot ), ivYellow, inv.font, IV_SMALL, qfalse );
+		if ( inv.fitCompId[inv.fitSlot] && INV_Button( x + w - 80, y - 2, 80, "Take it out", qfalse, qtrue ) ) {
+			INV_Fit( it->id, "unfit", slot, 0 );
+			return;
+		}
+		y += 16;
+		for ( int i = 0; i < inv.numHave && y + 26 <= bottom; i++ ) {
+			const auto &h = inv.fitHave[i];
+			const qboolean here = (qboolean)( h.id == inv.fitCompId[inv.fitSlot] );
+
+			if ( Q_stricmp( h.slot, slot ) )
+				continue;
+			shown++;
+			INV_Box( x, y, w, 26, here ? ivItemHover : INV_InRect( x, y, w, 26 ) ? ivItemHover : ivItem );
+			INV_Text( x + 4, y + 1, w - 8, va( "%s%s", h.name, here ? "  (fitted)" : h.where ? va( "  (in ship #%i)", h.where ) : "" ),
+				ivWhite, inv.font, IV_SMALL, qfalse );
+			INV_Text( x + 4, y + 13, w - 8, va( "mass %g, energy %g: %s", h.mass, h.energy, h.says ), ivDim, inv.font, IV_SMALL * 0.9f, qfalse );
+			if ( !here && INV_Clicked( x, y, w, 26 ) ) {
+				INV_Fit( it->id, "fit", slot, h.id );
+				return;
+			}
+			y += 28;
+		}
+		if ( !shown )
+			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
+		return;
+	}
+	// what it all makes of it: two columns, the unfitted number and the fitted one
+	INV_Text( x, y, w, "Click a slot to fit it. What it flies by, unfitted -> fitted:", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	for ( int i = 0; i < inv.numStats; i++ ) {
+		const auto &st = inv.fitStat[i];
+		const float sx = x + ( i & 1 ) * ( colW + 4 ), sy = y + ( i / 2 ) * 12;
+		const qboolean better = (qboolean)( !Q_stricmp( st.key, "refire" ) || !Q_stricmp( st.key, "hyperTime" ) ? st.fitted < st.base : st.fitted > st.base );
+
+		if ( sy + 12 > bottom )
+			break;
+		INV_Text( sx, sy, colW, va( "%s %g -> %g", INV_StatName( st.key ), st.base, st.fitted ),
+			st.fitted == st.base ? ivDim : better ? ivGreen : ivOrange, inv.font, IV_SMALL, qfalse );
+	}
+}
+
 // whom to give it to: the players here, then the button
 static void INV_DrawGive( const invItem_t *it, float x, float y, float w, float bottom ) {
 	const int aimed = CL_AimedPlayer( INV_GIVE_RANGE );
@@ -835,7 +1002,7 @@ static void INV_DrawDetail( void ) {
 				ivDim, inv.font, IV_TEXT, qfalse );
 			ty += 14;
 		}
-		ty = y + IV_VIEW - ( INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
+		ty = y + IV_VIEW - ( !Q_stricmp( it->kind, "ship" ) ? 5 : INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
 		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? "Launch"
 				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", qfalse, qtrue ) ) {
 			INV_Use( it );
@@ -845,9 +1012,15 @@ static void INV_DrawDetail( void ) {
 		if ( !Q_stricmp( it->kind, "ship" ) ) {
 			if ( INV_Button( tx, ty, tw, "Crew...", inv.crewing, qtrue ) ) {
 				inv.crewing = (qboolean)!inv.crewing;
-				inv.giving = qfalse;
+				inv.giving = inv.fitting = qfalse;
 				inv.crewOf = 0;
 				inv.crewScroll = 0;
+			}
+			ty += IV_CTRL_H + 4;
+			if ( INV_Button( tx, ty, tw, "Fit...", inv.fitting, qtrue ) ) {
+				inv.fitting = (qboolean)!inv.fitting;
+				inv.giving = inv.crewing = qfalse;
+				inv.fitOf = 0;
 			}
 			ty += IV_CTRL_H + 4;
 		} else if ( INV_Placeable( it ) ) {
@@ -867,7 +1040,7 @@ static void INV_DrawDetail( void ) {
 		ty += IV_CTRL_H + 4;
 		if ( INV_Button( tx, ty, tw, "Give...", inv.giving, qtrue ) ) {
 			inv.giving = (qboolean)!inv.giving;
-			inv.crewing = qfalse;
+			inv.crewing = inv.fitting = qfalse;
 			inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
 			inv.giveScroll = 0;
 		}
@@ -879,6 +1052,8 @@ static void INV_DrawDetail( void ) {
 		INV_DrawGive( it, x, y, w, bottom );
 	else if ( inv.crewing && !Q_stricmp( it->kind, "ship" ) )
 		INV_DrawCrew( it, x, y, w, bottom );
+	else if ( inv.fitting && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawFit( it, x, y, w, bottom );
 	else if ( it->desc[0] )
 		INV_Para( x, y, w, bottom - y, it->desc, ivWhite );
 	else
@@ -909,7 +1084,7 @@ static void INV_DrawMine( void ) {
 		if ( clicked >= 0 && inv.items[clicked].id != inv.sel ) {
 			inv.sel = inv.items[clicked].id;
 			inv.giving = qfalse;
-			inv.crewing = qfalse;
+			inv.crewing = inv.fitting = qfalse;
 		}
 	}
 	INV_DrawDetail();
@@ -988,10 +1163,11 @@ static void INV_DrawStaff( void ) {
 	INV_Field( fx, y, fw, 70, inv.desc, 3, "what it is (optional)", qtrue );
 	y += 74;
 	{
-		const qboolean ship = (qboolean)!Q_stricmp( invKinds[inv.kind], "ship" );
+		const qboolean ship = (qboolean)!Q_stricmp( invKinds[inv.kind], "ship" ), comp = (qboolean)!Q_stricmp( invKinds[inv.kind], "component" );
 
-		INV_Text( x, y + 2, label, ship ? "Ship type" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
-		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..." : "models/... (optional)", qfalse );
+		INV_Text( x, y + 2, label, ship ? "Ship type" : comp ? "Component" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..."
+			: comp ? "engine_mk2, shield_mk1, reactor_mk1, droid_mk1..." : "models/... (optional)", qfalse );
 	}
 	y += IV_CTRL_H + 14;
 
@@ -999,8 +1175,10 @@ static void INV_DrawStaff( void ) {
 		inv.focus = 0;
 		if ( !inv.account[0] && inv.target < 0 )
 			INV_Message( "Pick a player, or type an account", qtrue );
-		else if ( !inv.name[0] )
+		else if ( !inv.name[0] && Q_stricmp( invKinds[inv.kind], "component" ) )
 			INV_Message( "Give it a name", qtrue );
+		else if ( !Q_stricmp( invKinds[inv.kind], "component" ) && !inv.model[0] )
+			INV_Message( "Which component? Its type: engine_mk2, shield_mk1, reactor_mk1...", qtrue );
 		else if ( !Q_stricmp( invKinds[inv.kind], "ship" ) && !inv.model[0] )
 			INV_Message( "Which ship? Its type: xwing, z95, tiefighter, jedi_shuttle...", qtrue );
 		else
@@ -1049,7 +1227,7 @@ static void INV_Close( void ) {
 	inv.open = qfalse;
 	inv.focus = 0;
 	inv.giving = qfalse;
-	inv.crewing = qfalse;
+	inv.crewing = inv.fitting = qfalse;
 	INV_FreeView();
 	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INVENTORY );
 }
@@ -1318,12 +1496,28 @@ static void INV_Inventory_f( void ) {
 		}
 		inv.giveTo = client;
 		INV_Act( "give", "/v2/inv/give", va( ",\"item\":%i,\"client\":%i", atoi( Cmd_Argv( 2 ) ), client ) );
+	} else if ( !Q_stricmp( arg, "fit" ) && Cmd_Argc() >= 3 ) {
+		// a ship's fitting shown; with a slot, a component fitted into it (none: taken out)
+		const int ship = atoi( Cmd_Argv( 2 ) );
+
+		if ( !inv.open )
+			INV_Open();
+		inv.page = INV_MINE;
+		inv.sel = ship;
+		inv.fitting = qtrue;
+		inv.crewing = inv.giving = qfalse;
+		inv.fitSlot = -1;
+		if ( Cmd_Argc() >= 5 )
+			INV_Fit( ship, Q_stricmp( Cmd_Argv( 4 ), "none" ) ? "fit" : "unfit", Cmd_Argv( 3 ), atoi( Cmd_Argv( 4 ) ) );
+		else
+			inv.fitOf = 0;
 	} else if ( !Q_stricmp( arg, "show" ) || !Q_stricmp( arg, "hide" ) ) {
 		INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", atoi( Cmd_Argv( 2 ) ), !Q_stricmp( arg, "show" ) ) );
 	} else {
 		Com_Printf( "usage: " INV_CMD "                       opens your inventory, or closes it\n" );
 		Com_Printf( "       " INV_CMD " staff                 opens it on the staff page (RPMod admins)\n" );
 		Com_Printf( "       " INV_CMD " list                  your items, as last asked\n" );
+		Com_Printf( "       " INV_CMD " fit <ship> [<slot> <component|none>]   a ship's fitting; a component fitted into a slot\n" );
 		Com_Printf( "       " INV_CMD " give <item> [client]  to the player you aim at, or that client\n" );
 		Com_Printf( "       " INV_CMD " show|hide <item>      on Inspect, or not\n" );
 	}

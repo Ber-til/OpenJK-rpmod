@@ -26,7 +26,8 @@ void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	
 int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
 void		CL_Space_Target( const char *how );				// /space target nearest|next|hostile|crosshair|clear
 // from cl_spacenet.cpp
-void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name );
+void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats );
+void		CL_Space_Refit( const char *stats );		// fitted anew while docked: the numbers it flies by now
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
 void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t vel, float hull, float shield );

@@ -479,7 +479,7 @@ static void SN_Leave( qboolean tell ) {
 // /v2/space/launch's answer: ok <token> <key hex> <port> <tick> <sector> <ship> <id> <x> <y> <z> <yaw>
 // <docked> <its own name, - none>
 static void SN_Launched( const char *answer ) {
-	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "";
+	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "", stats[1024] = "";
 	unsigned int token = 0;
 	int port = 0, tick = 0, id = 0, docked = 0;
 	vec3_t pos = { 0, 0, 0 };
@@ -491,7 +491,7 @@ static void SN_Launched( const char *answer ) {
 		return;
 	}
 	{
-		// the two fields after the yaw, when C1B3R sends them
+		// the fields after the yaw, when C1B3R sends them: docked, the ship's name, the numbers it flies by
 		const char *f = answer;
 
 		for ( int n = 0; n < 12 && f; n++ ) {
@@ -507,6 +507,11 @@ static void SN_Launched( const char *answer ) {
 				name[strcspn( name, "\t\r\n" )] = '\0';
 				if ( !strcmp( name, "-" ) )
 					name[0] = '\0';
+				f = strchr( f + 1, '\t' );
+				if ( f ) {
+					Q_strncpyz( stats, f + 1, sizeof( stats ) );
+					stats[strcspn( stats, "\t\r\n" )] = '\0';
+				}
 			}
 		}
 	}
@@ -531,7 +536,7 @@ static void SN_Launched( const char *answer ) {
 	memset( sn.seenEvents, 0, sizeof( sn.seenEvents ) );
 	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
 	if ( sector[0] && ship[0] )
-		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name );
+		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name, stats );
 }
 
 void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle ) {
