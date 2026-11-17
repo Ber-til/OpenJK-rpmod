@@ -166,6 +166,7 @@ static struct {
 	vec3_t			mins, maxs;
 	qboolean		tried;		// path looked at: ok if it's shown
 	qboolean		ok;
+	float			g2Scale;	// a Ghoul2 model drawn smaller (its axes whole): its parts' too
 } invView;
 
 static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp, invFitHttp, invLookHttp;
@@ -812,11 +813,11 @@ static void INV_AddLookPreview( refEntity_t *ent ) {
 		part.renderfx = RF_NOSHADOW;
 		VectorCopy( ent->origin, part.origin );
 		for ( int i = 0; i < 3; i++ )
-			VectorMA( part.origin, lp.org[i], ent->axis[i], part.origin );
+			VectorMA( part.origin, lp.org[i] * invView.g2Scale, ent->axis[i], part.origin );
 		AnglesToAxis( lp.ang, pa );
 		for ( int i = 0; i < 3; i++ )
 			for ( int c = 0; c < 3; c++ )
-				part.axis[i][c] = ( pa[i][0] * ent->axis[0][c] + pa[i][1] * ent->axis[1][c] + pa[i][2] * ent->axis[2][c] ) * lp.scale;
+				part.axis[i][c] = ( pa[i][0] * ent->axis[0][c] + pa[i][1] * ent->axis[1][c] + pa[i][2] * ent->axis[2][c] ) * lp.scale * invView.g2Scale;
 		part.nonNormalizedAxes = qtrue;
 		// the part picked blinks, to find it
 		part.shaderRGBA[0] = part.shaderRGBA[1] = part.shaderRGBA[2] = part.shaderRGBA[3] = 255;
@@ -850,6 +851,14 @@ static void INV_DrawView( float x, float y, float w, float h ) {
 	VectorScale( center, 0.5f, center );
 	VectorSubtract( invView.maxs, invView.mins, size );
 	radius = Q_max( 2.0f, VectorLength( size ) * 0.5f );
+	// a big one (a freighter) drawn smaller: the camera would be past what's drawn with no map (2048)
+	{
+		const float k = Q_min( 1.0f, 400.0f / radius );
+
+		VectorScale( center, k, center );
+		radius *= k;
+		invView.g2Scale = k;
+	}
 
 	memset( &refdef, 0, sizeof( refdef ) );
 	refdef.x = (int)( x * xScale ) + 1;
@@ -880,10 +889,24 @@ static void INV_DrawView( float x, float y, float w, float h ) {
 	for ( int k = 0; k < 3; k++ )
 		ent.origin[k] = -( ent.axis[0][k] * center[0] + ent.axis[1][k] * center[1] + ent.axis[2][k] * center[2] );
 	ent.radius = radius;
-	if ( invView.g2 )
+	if ( invView.g2 ) {
+		// a Ghoul2 model's textures come from its default skin (its own names aren't textures)
+		char dir[MAX_QPATH];
+
 		ent.ghoul2 = invView.g2;
-	else
+		VectorSet( ent.modelScale, invView.g2Scale, invView.g2Scale, invView.g2Scale );
+		Q_strncpyz( dir, invView.path, sizeof( dir ) );
+		*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
+		ent.customSkin = re->RegisterSkin( va( "%s/model_default.skin", dir ) );
+	} else {
 		ent.hModel = invView.model;
+		if ( invView.g2Scale < 1.0f ) {
+			for ( int i = 0; i < 3; i++ )
+				VectorScale( ent.axis[i], invView.g2Scale, ent.axis[i] );
+			ent.nonNormalizedAxes = qtrue;
+		}
+		invView.g2Scale = 1.0f;		// its axes carry it: its parts' with them
+	}
 
 	re->ClearScene();
 	if ( inv.looking && inv.lookKnown && inv.lookOf == inv.sel )

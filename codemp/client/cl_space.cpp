@@ -104,6 +104,8 @@ typedef struct {
 	sfxHandle_t	sHyper;
 	std::vector<std::string>	skins;	// its model's skins (model_<skin>.skin), for Looks
 	CGhoul2Info_v	*g2;			// a Ghoul2 model's (JEDI_Vehicles'): drawn with it, hModel 0
+	qhandle_t	hSkin;				// a Ghoul2 model's model_default.skin: its textures (the model's own names aren't)
+	float		zMid;				// a Ghoul2 model's middle, up from its origin (vehicles stand on theirs): drawn round its middle
 } spShip_t;
 
 // a ship's look (C1B3R's /v2/space/look): its skin, paint over the hull, trim over its parts, parts bolted on
@@ -319,6 +321,18 @@ static void SP_Register( void ) {
 		if ( !Q_stricmp( COM_GetExtension( s.model.c_str() ), "glm" ) ) {
 			if ( FS_ReadFile( s.model.c_str(), NULL ) <= 0 || re->G2API_InitGhoul2Model( &s.g2, s.model.c_str(), 0, 0, 0, 0, 0 ) < 0 )
 				s.g2 = NULL;
+			else {
+				char dir[MAX_QPATH];
+
+				Q_strncpyz( dir, s.model.c_str(), sizeof( dir ) );
+				*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
+				s.hSkin = re->RegisterSkin( va( "%s/model_default.skin", dir ) );
+				{
+					vec3_t mins, maxs;
+
+					s.zMid = CL_GlmBounds( s.model.c_str(), mins, maxs ) ? 0.0f : ( mins[2] + maxs[2] ) * 0.5f;
+				}
+			}
 		} else {
 			s.hModel = re->RegisterModel( s.model.c_str() );
 		}
@@ -361,6 +375,8 @@ static void SP_Register( void ) {
 		if ( it != sp.ships.end() ) {
 			sp.own.hModel = it->second.hModel;
 			sp.own.g2 = it->second.g2;
+			sp.own.hSkin = it->second.hSkin;
+			sp.own.zMid = it->second.zMid;
 			sp.own.sEngine = it->second.sEngine;
 			sp.own.sFlyby = it->second.sFlyby;
 			sp.own.sHyper = it->second.sHyper;
@@ -415,6 +431,8 @@ static void SP_ReadContent( const char *answer ) {
 				s.sEngine = s.sFlyby = s.sHyper = 0;
 				s.skins.clear();
 				s.g2 = NULL;
+				s.hSkin = 0;
+				s.zMid = 0.0f;
 				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;
 				s.boostTime = 5.0f; s.boostRecharge = 8.0f;
 				s.turrets.clear();
@@ -1913,7 +1931,7 @@ static qhandle_t SP_SkinOf( const spShip_t *s, spLook_t *look ) {
 	char dir[MAX_QPATH];
 
 	if ( !look || look->skin.empty() || s->model.empty() )
-		return 0;
+		return s->hSkin;		// its default skin (a Ghoul2 model's), or none
 	if ( !look->hSkin ) {
 		Q_strncpyz( dir, s->model.c_str(), sizeof( dir ) );
 		*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
@@ -1964,9 +1982,11 @@ static void SP_AddShip( const spShip_t *s, const spLook_t *constLook, const vec3
 	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
 	ent.radius = s->radius * 2.0f * Q_max( 1.0f, k );
 	if ( s->g2 ) {
-		// Ghoul2 scales by modelScale, its axes left whole
+		// Ghoul2 scales by modelScale, its axes left whole; drawn round its middle, not the floor it stands on
 		ent.ghoul2 = s->g2;
 		VectorSet( ent.modelScale, k, k, k );
+		VectorMA( ent.origin, -s->zMid * k, axis[2], ent.origin );
+		VectorCopy( ent.origin, ent.oldorigin );
 	} else {
 		ent.hModel = s->hModel;
 		if ( k != 1.0f ) {
