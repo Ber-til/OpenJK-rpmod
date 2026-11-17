@@ -207,7 +207,7 @@ static struct {
 	qboolean	docked;
 	qboolean	mapOpen;
 	int			course;					// the autopilot's heading: 2 the station, 0 off
-	qhandle_t	hHyper;
+	qhandle_t	hHyper, hTunnel;
 	sfxHandle_t	sHyperEnd, sBeep;
 
 	// a jump from the galaxy map, as C1B3R says: being calculated (1) or counted down (2)
@@ -303,6 +303,10 @@ static void SP_Register( void ) {
 		it.second.sFlyby = it.second.flybySound.empty() ? 0 : S_RegisterSound( it.second.flybySound.c_str() );
 		it.second.sHyper = S_RegisterSound( it.second.hyperSound.empty() ? "sound/vehicles/common/hyperstartreb.wav" : it.second.hyperSound.c_str() );
 	}
+	// w_ship's hyperspace, shipped in openjk-rpmod.pk3 (else w_ship.pk3's own; neither: glowing strands)
+	sp.hTunnel = re->RegisterShader( "rpmod/hyperspace" );
+	if ( !sp.hTunnel )
+		sp.hTunnel = re->RegisterShader( "textures/mantell/hyper01" );
 	sp.sHyperEnd = S_RegisterSound( "sound/vehicles/common/hyperend.mp3" );
 	sp.sBeep = S_RegisterSound( "sound/vehicles/common/lockalarm1.mp3" );
 }
@@ -1988,7 +1992,7 @@ static qboolean SP_ShipForward( vec3_t fwd ) {
 
 // hyperspace's vortex: glowing strands spiralling round the way ahead and streaming past, blue and
 // white, brighter as the tunnel opens (the saber glow the streaks use: it takes their colours)
-static void SP_AddTunnel( const vec3_t cam, const vec3_t fwd, const vec3_t right, const vec3_t up ) {
+static void SP_AddStrands( const vec3_t cam, const vec3_t fwd, const vec3_t right, const vec3_t up ) {
 	const float t = ( cls.realtime - sp.hyperStart - SP_DEPART_MS ) * 0.001f;
 	const float open = Com_Clamp( 0.0f, 1.0f, t / 0.4f );
 	const int strands = 72, steps = 14;
@@ -2022,6 +2026,63 @@ static void SP_AddTunnel( const vec3_t cam, const vec3_t fwd, const vec3_t right
 			}
 			VectorCopy( p, prev );
 		}
+	}
+}
+
+// hyperspace's tunnel: w_ship's swirling hyperspace (textures/mantell/hyper01) on the walls of a tube
+// round the way ahead, its two layers scrolling past; without w_ship.pk3, glowing strands instead
+static void SP_AddTunnel( const vec3_t cam, const vec3_t fwd, const vec3_t right, const vec3_t up ) {
+	const float t = ( cls.realtime - sp.hyperStart - SP_DEPART_MS ) * 0.001f;
+	// few, big quads: OpenGL takes 600 polygons a frame, shared with everything else drawn
+	const int rings = 12, segs = 12;
+	polyVert_t v[4];
+
+	if ( t < 0.0f )
+		return;
+	if ( !sp.hTunnel ) {
+		SP_AddStrands( cam, fwd, right, up );
+		return;
+	}
+	for ( int j = 0; j < rings - 1; j++ ) {
+		// deeper the farther, narrowing to a point far ahead: a vortex, not a pipe
+		// (the far end inside the renderer's far clip, 2048 with no world drawn)
+		const float z0 = -250.0f + j * 165.0f, z1 = z0 + 165.0f;
+		const float n0 = 1.0f - 0.8f * j / ( rings - 1.0f ), n1 = 1.0f - 0.8f * ( j + 1 ) / ( rings - 1.0f );
+		const float r0 = ( 380.0f + 40.0f * sinf( t * 2.3f + j * 0.7f ) ) * n0, r1 = ( 380.0f + 40.0f * sinf( t * 2.3f + ( j + 1 ) * 0.7f ) ) * n1;
+
+		for ( int m = 0; m < segs; m++ ) {
+			// the tube turns as we go down it
+			const float a0 = m * ( 2.0f * M_PI / segs ) + t * 0.8f, a1 = ( m + 1 ) * ( 2.0f * M_PI / segs ) + t * 0.8f;
+			const float zs[4] = { z0, z0, z1, z1 }, rs[4] = { r0, r0, r1, r1 }, as[4] = { a0, a1, a1, a0 };
+
+			for ( int k = 0; k < 4; k++ ) {
+				// round the camera's own place (the scene is drawn from the origin)
+				for ( int c = 0; c < 3; c++ )
+					v[k].xyz[c] = fwd[c] * zs[k] + ( right[c] * cosf( as[k] ) + up[c] * sinf( as[k] ) ) * rs[k];
+				// the texture's long way along the tube, running toward us
+				v[k].st[0] = zs[k] / 700.0f - t * 1.6f;
+				v[k].st[1] = ( as[k] - t * 0.8f ) / ( 2.0f * M_PI ) * 2.0f;
+				v[k].modulate[0] = v[k].modulate[1] = v[k].modulate[2] = v[k].modulate[3] = 255;
+			}
+			re->AddPolyToScene( sp.hTunnel, 4, v, 1 );
+		}
+	}
+	// its far end closed: the same swirl on a disc turning where the tube narrows, rather than black
+	{
+		const float z = -250.0f + ( rings - 1 ) * 165.0f;
+		static const byte full[4] = { 255, 255, 255, 255 };
+		refEntity_t ent;
+
+		memset( &ent, 0, sizeof( ent ) );
+		ent.reType = RT_SPRITE;
+		VectorScale( fwd, z, ent.origin );
+		ent.radius = 260.0f;
+		ent.rotation = t * 60.0f;
+		ent.customShader = sp.hTunnel;
+		ent.renderfx = RF_NOSHADOW;
+		for ( int k = 0; k < 4; k++ )
+			ent.shaderRGBA[k] = full[k];
+		re->AddRefEntityToScene( &ent );
 	}
 }
 
@@ -2090,6 +2151,12 @@ static void SP_AddCombat( const vec3_t cam ) {
 
 // the station and the ships round the camera; skip: a ship not drawn (the one we're aboard)
 static void SP_AddObjects( const vec3_t cam, int skip ) {
+	// in hyperspace's tunnel nothing of either sector shows: only the tunnel and our ship
+	if ( SP_InCinematic() && cls.realtime - sp.hyperStart >= SP_DEPART_MS ) {
+		SP_AddGalaxy( cam );
+		SP_AddPuffs( cam );
+		return;
+	}
 	if ( sp.sector && sp.sector->hStation ) {
 		const vec3_t ang = { 0.0f, sp.sector->stationYaw, 0.0f };
 
