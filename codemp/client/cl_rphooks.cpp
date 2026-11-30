@@ -67,6 +67,18 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //     sent by C1B3R itself when a player's character changed (inventory, profile, holster):
 //     theirs is asked again. See cl_inventory.cpp.
 //
+//   cmd:holo/ring|start|end|state|spot|say/...
+//     sent by C1B3R itself (a game's own are refused): a HoloCall ringing, started or over, and the
+//     callers' looks, holograms' spots and words; see cl_holocall.cpp.
+//
+//   cmd:music/<client number>/<seq>: <a-h><note>.<velocity>.<ms>;...  and cmd:music/<client number>/stop
+//     notes a player plays on an instrument, a batch at a time, heard where they stand; see
+//     cl_instruments.cpp.
+//
+//   cmd:dice/roll/<client number>/<roll>: ... and cmd:dice/ask/<client number>/<ask>: ...
+//     sent by C1B3R itself (a game's own are refused): a Dice Master roll it made, and a master
+//     asking that player for one. See cl_dice.cpp.
+//
 //   cmd:fxscale/<x y z>/<size>[/once]: <effect>
 //     the effect playing there drawn that much bigger or smaller, 1 as made; see
 //     cl_effectmanager.cpp.
@@ -194,83 +206,6 @@ static rhResult_t RH_Npc( char **argv, int argc, const char *message ) {
 	Com_sprintf( cmd, sizeof( cmd ), "chat \"%s%s" S_COLOR_WHITE "\x19: " S_COLOR_GREEN "%s\" 0", color, name, message );
 	Cmd_TokenizeString( cmd );
 	return RH_REPLACED;
-}
-
-static qboolean rhExperimental;
-static cvar_t *cl_rpExperimental;		// on as the game starts: rpexperimental
-
-#define RH_TEMPLE_RANKS		"Department Head, Council and God"
-
-// why experimental features can't be on here, or NULL: on Temple they're only for some ranks,
-// and off until the server has said the rank is one of them
-const char *CL_RpHooks_ExperimentalBlocked( void ) {
-	if ( !CL_RpAdmin_OnTemple() )
-		return NULL;
-	switch ( CL_RpAdmin_TempleRank() ) {
-	case RA_TEMPLE_YES:
-		return NULL;
-	case RA_TEMPLE_NO:
-		return "On Temple, experimental features are only for " RH_TEMPLE_RANKS;
-	default:
-		return "On Temple, experimental features are only for " RH_TEMPLE_RANKS ": checking your rank, try again in a moment";
-	}
-}
-
-qboolean CL_RpHooks_Experimental( void ) {
-	return (qboolean)( rhExperimental && !CL_RpHooks_ExperimentalBlocked() );
-}
-
-// on Temple with a rank that may not have them: turned off, for good if they were kept on
-void CL_RpHooks_ExperimentalFrame( void ) {
-	if ( !rhExperimental && !cl_rpExperimental->integer )
-		return;
-	if ( !CL_RpAdmin_OnTemple() || CL_RpAdmin_TempleRank() != RA_TEMPLE_NO )
-		return;
-	rhExperimental = qfalse;
-	if ( cl_rpExperimental->integer )
-		Cvar_Set( "cl_rpExperimental", "0" );
-	Com_Printf( S_COLOR_YELLOW "Experimental features turned off: on Temple they're only for " RH_TEMPLE_RANKS "\n" );
-}
-
-// rpexperimental [on|off]: experimental features on or off now, and so every time the game starts.
-// A tool's TOGGLE EXPERIMENTAL is for the session only
-static void CL_RpExperimental_f( void ) {
-	const char *arg = Cmd_Argv( 1 );
-	const char *blocked;
-	qboolean on;
-
-	if ( !arg[0] )
-		on = (qboolean)!CL_RpHooks_Experimental();
-	else if ( !Q_stricmp( arg, "on" ) || !Q_stricmp( arg, "1" ) )
-		on = qtrue;
-	else if ( !Q_stricmp( arg, "off" ) || !Q_stricmp( arg, "0" ) )
-		on = qfalse;
-	else {
-		Com_Printf( "usage: rpexperimental [on|off]   experimental features, kept for every time the game starts\n" );
-		return;
-	}
-	if ( on && ( blocked = CL_RpHooks_ExperimentalBlocked() ) != NULL ) {
-		Com_Printf( S_COLOR_YELLOW "%s\n", blocked );
-		return;
-	}
-	rhExperimental = on;
-	Cvar_Set( "cl_rpExperimental", on ? "1" : "0" );
-	Com_Printf( "Experimental features %s, now and every time the game starts\n", on ? S_COLOR_YELLOW "on" S_COLOR_WHITE : "off" );
-	if ( on )
-		Com_Printf( S_COLOR_YELLOW "%s\n", RP_EXPERIMENTAL_WARNING );
-}
-
-// a tool's TOGGLE EXPERIMENTAL, for this session: qfalse if they can't be on here (said why)
-qboolean CL_RpHooks_SetExperimental( qboolean on ) {
-	const char *blocked;
-
-	if ( on && ( blocked = CL_RpHooks_ExperimentalBlocked() ) != NULL ) {
-		Com_Printf( S_COLOR_YELLOW "%s\n", blocked );
-		return qfalse;
-	}
-	rhExperimental = on;
-	Com_Printf( "Experimental features %s\n", on ? S_COLOR_YELLOW "on" S_COLOR_WHITE " for this session" : "off" );
-	return qtrue;
 }
 
 // a part of the hook: what would end it early, a / or the : before the message, goes as ~s and
@@ -495,6 +430,14 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_Chat_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
+	if ( !Q_stricmp( argv[0], "head" ) ) {
+		CL_HeadLook_Hook( argv + 1, argc - 1 );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "camshake" ) ) {
+		CL_CamShake_Hook( argv + 1, argc - 1 );
+		return RH_DROP;
+	}
 	if ( !Q_stricmp( argv[0], "skyc" ) ) {
 		CL_SkyComposer_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
@@ -546,12 +489,25 @@ static rhResult_t RH_Run( const char *text ) {
 	if ( !Q_stricmp( argv[0], "char" ) ) {
 		CL_Inventory_CharHook( argv + 1, argc - 1 );
 		CL_Inspect_CharHook( argv + 1, argc - 1 );
+		CL_Aura_CharHook( argv + 1, argc - 1 );
 		CL_Holster_CharHook( argv + 1, argc - 1 );
 		CL_Characters_CharHook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "world" ) ) {
 		CL_WorldItems_Hook( argv + 1, argc - 1 );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "holo" ) ) {
+		CL_HoloCall_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "music" ) ) {
+		CL_Instruments_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "dice" ) ) {
+		CL_Dice_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "charoffer" ) ) {
@@ -1065,13 +1021,10 @@ static void CL_Combat_f( void ) {
 
 void CL_RpHooks_Init( void ) {
 	memset( &rhObj, 0, sizeof( rhObj ) );
-	cl_rpExperimental = Cvar_Get( "cl_rpExperimental", "0", CVAR_ARCHIVE, "Experimental features on as the game starts (rpexperimental)" );
-	rhExperimental = (qboolean)( cl_rpExperimental->integer != 0 );
 	Cmd_AddCommand( "objective", CL_Objective_f, "Lists the mission objectives, or sends one to everyone with this client" );
 	Cmd_AddCommand( "objectives", CL_Objectives_f, "Shows the mission objectives while playing, or hides them (on, off, or turned over); +objectives while held" );
 	Cmd_AddCommand( "+objectives", CL_ObjectivesDown_f, "Shows the mission objectives while held" );
 	Cmd_AddCommand( "-objectives", CL_ObjectivesUp_f, "Shows the mission objectives while held" );
-	Cmd_AddCommand( "rpexperimental", CL_RpExperimental_f, "Turns experimental features on or off, and keeps them so every time the game starts" );
 	Cmd_AddCommand( "combat", CL_Combat_f, "Lethal or non-lethal fights for everyone with this client: lightsaber cuts shown or not" );
 }
 
@@ -1080,7 +1033,6 @@ void CL_RpHooks_Shutdown( void ) {
 	Cmd_RemoveCommand( "objectives" );
 	Cmd_RemoveCommand( "+objectives" );
 	Cmd_RemoveCommand( "-objectives" );
-	Cmd_RemoveCommand( "rpexperimental" );
 	Cmd_RemoveCommand( "combat" );
 	RH_SetCombat( RH_COMBAT_OFF, qfalse );		// the player's own setting kept in their config
 }

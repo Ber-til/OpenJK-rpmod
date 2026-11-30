@@ -41,10 +41,16 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_GIF
+#define STBI_ONLY_TGA		// the Holo Table's charts, sent to C1B3R as JPEGs
 #define STBI_NO_STDIO
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR
 #include "../rd-rend2/stb_image.h"
+// stb_image_write (public domain, v1.16), for Chat's pictures: a shot made a JPEG
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "stb_image_write.h"
 
 #define HTML_CACHE_DIR		"datapad/cache"
 #define HTML_CACHE_MAX		( 64 * 1024 * 1024 )
@@ -840,21 +846,12 @@ static void HTML_FreeRgba( unsigned char *rgba, bool fromVideo ) {
 		stbi_image_free( rgba );
 }
 
-// a picture as a TGA the renderers all take: scaled to sizes in powers of two (smoothly), 32
+// RGBA pixels as a TGA the renderers all take: scaled to sizes in powers of two (smoothly), 32
 // bits, the top row first; its own size kept in the TGA's id field (8 bytes) for its shape
-static bool HTML_ToTga( const unsigned char *data, int len, const std::string &path, int *width, int *height ) {
-	int w, h;
-	bool fromVideo;
-	unsigned char *rgba = HTML_Rgba( data, len, &w, &h, &fromVideo );
+static void HTML_WriteTga( const unsigned char *rgba, int w, int h, const std::string &path ) {
 	std::vector<unsigned char> tga;
 	int tw, th;
 
-	if ( !rgba )
-		return false;
-	if ( w <= 0 || h <= 0 || w > 8192 || h > 8192 ) {
-		HTML_FreeRgba( rgba, fromVideo );
-		return false;
-	}
 	tw = HTML_Pow2( w );
 	th = HTML_Pow2( h );
 	tga.assign( 18 + 8, 0 );
@@ -895,8 +892,23 @@ static bool HTML_ToTga( const unsigned char *data, int len, const std::string &p
 			tga.push_back( px[3] );
 		}
 	}
-	HTML_FreeRgba( rgba, fromVideo );
 	FS_WriteFile( va( "%s.tga", path.c_str() ), tga.data(), (int)tga.size() );
+}
+
+// a picture's bytes as such a TGA
+static bool HTML_ToTga( const unsigned char *data, int len, const std::string &path, int *width, int *height ) {
+	int w, h;
+	bool fromVideo;
+	unsigned char *rgba = HTML_Rgba( data, len, &w, &h, &fromVideo );
+
+	if ( !rgba )
+		return false;
+	if ( w <= 0 || h <= 0 || w > 8192 || h > 8192 ) {
+		HTML_FreeRgba( rgba, fromVideo );
+		return false;
+	}
+	HTML_WriteTga( rgba, w, h, path );
+	HTML_FreeRgba( rgba, fromVideo );
 	*width = w;
 	*height = h;
 	return true;
@@ -967,3 +979,158 @@ void HTML_PictureFrame( void ) {
 		}
 	}
 }
+
+/*
+===============================================================================
+
+Chat's pictures
+
+===============================================================================
+*/
+
+static void HTML_JpegOut( void *context, void *data, int size ) {
+	std::vector<unsigned char> *out = (std::vector<unsigned char> *)context;
+
+	out->insert( out->end(), (const unsigned char *)data, (const unsigned char *)data + size );
+}
+
+// a picture (a screenshot's PNG) made a JPEG at most maxSide on a side, smoothly scaled down
+bool HTML_ToJpeg( const unsigned char *data, int len, int maxSide, int quality, std::vector<unsigned char> &jpeg ) {
+	int w, h, comp, ow, oh;
+	unsigned char *rgb = stbi_load_from_memory( data, len, &w, &h, &comp, 3 );
+	std::vector<unsigned char> out;
+
+	jpeg.clear();
+	if ( !rgb )
+		return false;
+	if ( w <= 0 || h <= 0 ) {
+		stbi_image_free( rgb );
+		return false;
+	}
+	ow = w;
+	oh = h;
+	if ( ow > maxSide || oh > maxSide ) {
+		const float k = (float)maxSide / Q_max( w, h );
+
+		ow = Q_max( 1, (int)( w * k + 0.5f ) );
+		oh = Q_max( 1, (int)( h * k + 0.5f ) );
+	}
+	out.resize( (size_t)ow * oh * 3 );
+	// each pixel the average of those it covers (a box filter: no shimmer from big steps)
+	for ( int y = 0; y < oh; y++ ) {
+		const int sy0 = y * h / oh, sy1 = Q_max( sy0 + 1, ( y + 1 ) * h / oh );
+
+		for ( int x = 0; x < ow; x++ ) {
+			const int sx0 = x * w / ow, sx1 = Q_max( sx0 + 1, ( x + 1 ) * w / ow );
+			int sum[3] = { 0, 0, 0 }, n = 0;
+
+			for ( int sy = sy0; sy < sy1; sy++ ) {
+				for ( int sx = sx0; sx < sx1; sx++ ) {
+					const unsigned char *px = rgb + ( (size_t)sy * w + sx ) * 3;
+
+					sum[0] += px[0];
+					sum[1] += px[1];
+					sum[2] += px[2];
+					n++;
+				}
+			}
+			for ( int c = 0; c < 3; c++ )
+				out[( (size_t)y * ow + x ) * 3 + c] = (unsigned char)( sum[c] / n );
+		}
+	}
+	stbi_image_free( rgb );
+	return stbi_write_jpg_to_func( HTML_JpegOut, &jpeg, ow, oh, 3, out.data(), quality ) != 0 && !jpeg.empty();
+}
+
+// a picture with see-through parts as one JPEG (which has none): twice as tall, its colours on top and
+// how see-through each pixel is below, as grey (the Holo Table's charts, through C1B3R)
+bool HTML_ToStackedJpeg( const unsigned char *data, int len, int quality, std::vector<unsigned char> &jpeg ) {
+	int w, h, comp;
+	unsigned char *rgba = stbi_load_from_memory( data, len, &w, &h, &comp, 4 );
+	std::vector<unsigned char> out;
+
+	jpeg.clear();
+	if ( !rgba )
+		return false;
+	if ( w <= 0 || h <= 0 || w > 2048 || h > 1024 ) {
+		stbi_image_free( rgba );
+		return false;
+	}
+	out.resize( (size_t)w * h * 2 * 3 );
+	for ( size_t i = 0; i < (size_t)w * h; i++ ) {
+		const unsigned char *px = rgba + i * 4;
+		unsigned char *top = &out[i * 3], *bottom = &out[( (size_t)w * h + i ) * 3];
+
+		top[0] = px[0];
+		top[1] = px[1];
+		top[2] = px[2];
+		bottom[0] = bottom[1] = bottom[2] = px[3];
+	}
+	stbi_image_free( rgba );
+	return stbi_write_jpg_to_func( HTML_JpegOut, &jpeg, w, h * 2, 3, out.data(), quality ) != 0 && !jpeg.empty();
+}
+
+// such a JPEG's pixels again (RGBA, half its height); NULL if it isn't one. Freed with free()
+unsigned char *HTML_FromStackedJpeg( const unsigned char *data, int len, int *w, int *h ) {
+	int jw, jh, comp;
+	unsigned char *rgb = stbi_load_from_memory( data, len, &jw, &jh, &comp, 3 ), *rgba;
+
+	if ( !rgb )
+		return NULL;
+	if ( jw <= 0 || jh < 2 || ( jh & 1 ) ) {
+		stbi_image_free( rgb );
+		return NULL;
+	}
+	*w = jw;
+	*h = jh / 2;
+	rgba = (unsigned char *)malloc( (size_t)*w * *h * 4 );
+	if ( rgba ) {
+		for ( size_t i = 0; i < (size_t)*w * *h; i++ ) {
+			const unsigned char *top = rgb + i * 3, *bottom = rgb + ( (size_t)*w * *h + i ) * 3;
+			// JPEG's blur leaves a little grey where it was clear: that's clear still
+			const int a = bottom[0] < 8 ? 0 : bottom[0];
+
+			rgba[i * 4 + 0] = top[0];
+			rgba[i * 4 + 1] = top[1];
+			rgba[i * 4 + 2] = top[2];
+			rgba[i * 4 + 3] = (unsigned char)a;
+		}
+	}
+	stbi_image_free( rgb );
+	return rgba;
+}
+
+// pixels made here (RGBA, the top row first) for the renderer, written as <path>.tga (no extension in
+// path): from there when it's been made before, the pixels not looked at. 0 if it can't be
+qhandle_t HTML_PictureFromRgba( const char *path, const unsigned char *rgba, int w, int h ) {
+	htmlPicture_t p;
+
+	p.path = path;
+	p.shader = 0;
+	p.width = p.height = 0;
+	if ( HTML_FromCache( p ) )
+		return p.shader;
+	if ( !rgba || w <= 0 || h <= 0 || w > 8192 || h > 8192 )
+		return 0;
+	HTML_WriteTga( rgba, w, h, p.path );
+	return re->RegisterShaderNoMip( p.path.c_str() );
+}
+
+// a picture's bytes for the renderer, kept in the datapad's cache as <name>: from there when it's
+// been made before. 0 if it can't be read
+qhandle_t HTML_PictureFromBytes( const char *name, const unsigned char *data, int len, int *width, int *height ) {
+	htmlPicture_t p;
+
+	p.path = va( HTML_CACHE_DIR "/%s", name );
+	p.shader = 0;
+	p.width = p.height = 0;
+	if ( HTML_FromCache( p ) ) {
+		*width = p.width;
+		*height = p.height;
+		return p.shader;
+	}
+	if ( !data || len <= 0 || !HTML_ToTga( data, len, p.path, width, height ) )
+		return 0;
+	return re->RegisterShaderNoMip( p.path.c_str() );
+}
+

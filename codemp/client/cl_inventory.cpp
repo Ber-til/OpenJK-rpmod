@@ -24,7 +24,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 // Every account gets a datapad, a commlink and the hilt of the saber it carries; staff give more,
 // in Discord (/item) or here, on the Staff page, when the server says you're an RPMod admin. An item
-// can be used (the datapad opens; another datapad on its own notes), shown on Inspect, and given to
+// can be used (the datapad opens; another datapad on its own notes; a visor, gear, is put on: its
+// vision, night or thermal, cl_vision.cpp), shown on Inspect, and given to
 // another player on the server whose game is linked. An admin can put a datapad in the world, its
 // notes in it, for anyone to pick up (cl_worlditems.cpp).
 //
@@ -76,7 +77,17 @@ typedef enum {
 	INV_STAFF
 } invPage_t;
 
-static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "ship", "component" };	// a ship, a component: its type as its model
+static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear", "ship", "component" };	// a ship, a component: its type as its model
+#define INV_KIND_INSTRUMENT	4
+#define INV_KIND_GEAR		5
+// gear: what it is, and its technical setting (a visor's: the vision it gives), as C1B3R keeps them (lower case)
+static const char *invGears[] = { "Visor" };
+static const char *invTechs[] = { "Night", "Thermal" };
+#define INV_NUM_GEARS	( (int)ARRAY_LEN( invGears ) )
+#define INV_NUM_TECHS	( (int)ARRAY_LEN( invTechs ) )
+// an instrument item's instrument, as C1B3R keeps it (lower case); the first: none, its name says
+static const char *invInstruments[] = { "(by its name)", "Harp", "Lute", "Keys", "Flute", "Chimes", "Marimba", "Horn", "Drums" };
+#define INV_NUM_INSTRUMENTS	( (int)ARRAY_LEN( invInstruments ) )
 #define INV_NUM_KINDS	( (int)ARRAY_LEN( invKinds ) )
 
 typedef struct {
@@ -88,6 +99,9 @@ typedef struct {
 	char		model[MAX_QPATH];
 	char		saber[MAX_QPATH];	// a hilt's saber
 	char		shipType[32];	// a ship's: its ship file
+	char		instrument[16];	// an instrument's: which it plays ("" its name says)
+	char		gear[16];		// gear's: what it is (visor)
+	char		tech[16];		// gear's technical setting (a visor's vision: night, thermal)
 	qboolean	starter;		// one every character's given
 } invItem_t;
 
@@ -148,6 +162,8 @@ static struct {
 	int			target;			// a client number, -1 the account typed
 	char		account[64];
 	int			kind;
+	int			instrument;		// an instrument's: 0 by its name, else invInstruments' one
+	int			gear, tech;		// gear's: invGears', invTechs' one
 	char		name[64], desc[300], model[MAX_QPATH];
 	int			focus;			// 0 none, 1 account, 2 name, 3 description, 4 model
 	invItem_t	theirs[INV_MAX];
@@ -305,6 +321,9 @@ static int INV_ReadItems( const char *answer, invItem_t *items, int max ) {
 
 			INV_JsonString( data.c_str(), "saber", it->saber, sizeof( it->saber ) );
 			INV_JsonString( data.c_str(), "type", it->shipType, sizeof( it->shipType ) );
+			INV_JsonString( data.c_str(), "instrument", it->instrument, sizeof( it->instrument ) );
+			INV_JsonString( data.c_str(), "gear", it->gear, sizeof( it->gear ) );
+			INV_JsonString( data.c_str(), "tech", it->tech, sizeof( it->tech ) );
 			it->starter = (qboolean)( strstr( data.c_str(), "\"starter\": 1" ) || strstr( data.c_str(), "\"starter\":1" )
 				|| strstr( data.c_str(), "\"starter\": true" ) || strstr( data.c_str(), "\"starter\":true" ) );
 		}
@@ -325,6 +344,9 @@ void CL_Inventory_Frame( void ) {
 		if ( invListHttp.status == 200 && !strncmp( invListHttp.answer, "ok", 2 ) ) {
 			inv.num = INV_ReadItems( invListHttp.answer, inv.items, INV_MAX );
 			inv.refused = qfalse;
+			// the visor worn given away, or taken: off
+			if ( CL_Vision_GearItem() >= 0 && !INV_Item( CL_Vision_GearItem() ) )
+				CL_Vision_SetGear( -1, NULL );
 			// the one picked given away, or taken: the first instead
 			if ( !INV_Item( inv.sel ) ) {
 				inv.sel = inv.num ? inv.items[0].id : 0;
@@ -442,8 +464,34 @@ void CL_Inventory_Frame( void ) {
 			INV_Message( invTheirsHttp.answer[0] ? invTheirsHttp.answer : "C1B3R didn't answer", qtrue );
 		}
 	}
-	if ( inv.open && !inv.known && CL_Presence_Session() )
+	// asked while it's open; and while a visor's worn, so one given away (or another character played) comes off
+	if ( ( inv.open || CL_Vision_GearItem() >= 0 ) && !inv.known && CL_Presence_Session() )
 		INV_AskList();
+}
+
+// whether you carry an item of that kind whose name has the word in it (any case, NULL: any name):
+// 1 yes, 0 no (or C1B3R won't say), -1 not known yet (asked now)
+int CL_Inventory_Carries( const char *kind, const char *word ) {
+	if ( !CL_Presence_Session() )
+		return 0;
+	if ( !inv.known ) {
+		INV_AskList();
+		return inv.known ? -1 : 0;
+	}
+	if ( invListHttp.state == HTTP_BUSY )
+		return -1;
+	if ( inv.refused )
+		return 0;
+	for ( int i = 0; i < inv.num; i++ ) {
+		const invItem_t *it = &inv.items[i];
+
+		if ( Q_stricmp( it->kind, kind ) )
+			continue;
+		// an instrument's own, or (none said) its name
+		if ( !word || ( it->instrument[0] ? !Q_stricmp( it->instrument, word ) : Q_stristr( it->name, word ) != NULL ) )
+			return 1;
+	}
+	return 0;
 }
 
 // cmd:char/<client>/<version>: a character changed on this server; ours asked again
@@ -651,6 +699,11 @@ static void INV_Icon( const char *kind, float x, float y, float size ) {
 		INV_Fill( x + size * 0.28f, y + size * 0.3f, size * 0.44f, size * 0.4f, ivOrange );
 		INV_Fill( x + size * 0.36f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
 		INV_Fill( x + size * 0.56f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
+	} else if ( !Q_stricmp( kind, "gear" ) ) {
+		// a visor: its band, two lenses
+		INV_Fill( x + size * 0.14f, y + size * 0.4f, size * 0.72f, size * 0.1f, ivOrange );
+		INV_Fill( x + size * 0.2f, y + size * 0.36f, size * 0.24f, size * 0.24f, ivGreen );
+		INV_Fill( x + size * 0.56f, y + size * 0.36f, size * 0.24f, size * 0.24f, ivGreen );
 	} else if ( !Q_stricmp( kind, "ship" ) ) {
 		INV_Fill( x + size * 0.18f, y + size * 0.46f, size * 0.64f, size * 0.12f, ivOrange );
 		INV_Fill( x + size * 0.42f, y + size * 0.25f, size * 0.16f, size * 0.5f, ivWhite );
@@ -990,9 +1043,24 @@ static int INV_Players( int *out, int max ) {
 
 static void INV_Close( void );
 
+// a visor that gives a vision: its technical setting says which
+static qboolean INV_IsVisor( const invItem_t *it ) {
+	return (qboolean)( !Q_stricmp( it->kind, "gear" ) && !Q_stricmp( it->gear, "visor" )
+		&& ( !Q_stricmp( it->tech, "night" ) || !Q_stricmp( it->tech, "thermal" ) ) );
+}
+
+// a new gear item's, for C1B3R: ,"gear":"visor","tech":"night"
+static std::string INV_GearFields( void ) {
+	char gear[16], tech[16];
+
+	Q_strncpyz( gear, invGears[Com_Clampi( 0, INV_NUM_GEARS - 1, inv.gear )], sizeof( gear ) );
+	Q_strncpyz( tech, invTechs[Com_Clampi( 0, INV_NUM_TECHS - 1, inv.tech )], sizeof( tech ) );
+	return INV_Str( "gear", Q_strlwr( gear ) ) + INV_Str( "tech", Q_strlwr( tech ) );
+}
+
 // what using it does: the datapad opens; qfalse when it's not for using
 static qboolean INV_Usable( const invItem_t *it ) {
-	return (qboolean)( !Q_stricmp( it->kind, "datapad" ) || !Q_stricmp( it->kind, "ship" ) );
+	return (qboolean)( !Q_stricmp( it->kind, "datapad" ) || !Q_stricmp( it->kind, "ship" ) || !Q_stricmp( it->kind, "instrument" ) || INV_IsVisor( it ) );
 }
 
 // your own datapad opens as it is; another opens on its own notes
@@ -1011,6 +1079,25 @@ static void INV_Use( const invItem_t *it ) {
 			Cbuf_AddText( "datapad open\n" );
 		else
 			CL_Datapad_OpenItem( it->id, it->name, 0 );
+	} else if ( !Q_stricmp( it->kind, "instrument" ) ) {
+		// played: /instrument on the one it is (its own, or the one its name says)
+		const char *which = it->instrument[0] ? it->instrument : "";
+
+		for ( int i = 1; !which[0] && i < INV_NUM_INSTRUMENTS; i++ ) {
+			if ( Q_stristr( it->name, invInstruments[i] ) )
+				which = invInstruments[i];
+		}
+		INV_Close();
+		Cbuf_AddText( va( "instrument %s\n", which ) );
+	} else if ( INV_IsVisor( it ) ) {
+		// put on (another worn comes off), or taken off
+		if ( CL_Vision_GearItem() == it->id ) {
+			CL_Vision_SetGear( it->id, NULL );
+			INV_Message( va( "%s taken off", it->name ), qfalse );
+		} else {
+			CL_Vision_SetGear( it->id, it->tech );
+			INV_Message( va( "%s on: %s vision", it->name, it->tech ), qfalse );
+		}
 	}
 }
 
@@ -1431,9 +1518,15 @@ static void INV_DrawDetail( void ) {
 				ivDim, inv.font, IV_TEXT, qfalse );
 			ty += 14;
 		}
+		if ( !Q_stricmp( it->kind, "gear" ) && it->gear[0] ) {
+			INV_Text( tx, ty, tw, va( "Gear: %s%s%s", it->gear, it->tech[0] ? ", " : "", it->tech ), ivDim, inv.font, IV_TEXT, qfalse );
+			ty += 14;
+		}
 		ty = y + IV_VIEW - ( !Q_stricmp( it->kind, "ship" ) || INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
 		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? ( CL_Space_OnShipMap() ? "Take the helm" : "Launch" )
-				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", qfalse, qtrue ) ) {
+				: !Q_stricmp( it->kind, "instrument" ) ? "Play"
+				: INV_IsVisor( it ) ? ( CL_Vision_GearItem() == it->id ? "Take off" : "Put on" )
+				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", (qboolean)( INV_IsVisor( it ) && CL_Vision_GearItem() == it->id ), qtrue ) ) {
 			INV_Use( it );
 			return;
 		}
@@ -1594,6 +1687,32 @@ static void INV_DrawStaff( void ) {
 		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.kind, invKinds, INV_NUM_KINDS );
 	}
 	y += IV_CTRL_H + 4;
+	// an instrument: which it plays
+	if ( inv.kind == INV_KIND_INSTRUMENT ) {
+		wgStyle_t style;
+		wgMouse_t m;
+
+		INV_Text( x, y + 2, label, "Instrument", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_PopStyle( &style );
+		INV_PopMouse( &m );
+		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.instrument, invInstruments, INV_NUM_INSTRUMENTS );
+		y += IV_CTRL_H + 4;
+	}
+	// gear: what it is, and its technical setting
+	if ( inv.kind == INV_KIND_GEAR ) {
+		wgStyle_t style;
+		wgMouse_t m;
+
+		INV_Text( x, y + 2, label, "Gear", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_PopStyle( &style );
+		INV_PopMouse( &m );
+		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.gear, invGears, INV_NUM_GEARS );
+		y += IV_CTRL_H + 4;
+		INV_Text( x, y + 2, label, "Technical", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_PopMouse( &m );
+		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.tech, invTechs, INV_NUM_TECHS );
+		y += IV_CTRL_H + 4;
+	}
 	INV_Text( x, y + 2, label, "Name", ivOrange, inv.font, IV_TEXT, qfalse );
 	INV_Field( fx, y, fw, IV_CTRL_H, inv.name, 2, "what it's called", qfalse );
 	y += IV_CTRL_H + 4;
@@ -1621,7 +1740,10 @@ static void INV_DrawStaff( void ) {
 			INV_Message( "Which ship? Its type: xwing, z95, tiefighter, jedi_shuttle...", qtrue );
 		else
 			INV_Act( "grant", "/v2/inv/staff", ",\"action\":\"grant\"" + INV_Whom() + INV_Str( "kind", invKinds[inv.kind] )
-				+ INV_Str( "name", inv.name ) + INV_Str( "desc", inv.desc ) + INV_Str( "model", inv.model ) );
+				+ INV_Str( "name", inv.name ) + INV_Str( "desc", inv.desc ) + INV_Str( "model", inv.model )
+				+ ( inv.kind == INV_KIND_INSTRUMENT && inv.instrument > 0 ? INV_Str( "instrument", Q_strlwr( va( "%s", invInstruments[inv.instrument] ) ) )
+					: std::string() )
+				+ ( inv.kind == INV_KIND_GEAR ? INV_GearFields() : std::string() ) );
 	}
 	y += IV_CTRL_H + 14;
 	INV_Para( x, y, w, 60, "Whom it's for: a player on this server, or any account by its name. "

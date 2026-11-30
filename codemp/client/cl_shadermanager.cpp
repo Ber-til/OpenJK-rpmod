@@ -372,6 +372,8 @@ static struct {
 	qboolean	skySet;							// the renderer has a sky look to put back
 	int			portalTime;						// a 3D skybox's view last rendered
 	float		*drag;							// the slider the mouse holds
+	int			ovDrag;							// the overlay's preview held: 1 moved, 2 sized by its corner
+	float		ovDragX, ovDragY, ovStart[4];	// where the mouse took it, and its x y w h then
 	char		portalMap[MAX_QPATH];			// the map the portals were read for
 	std::vector<smPortal_t> portals;
 	smList_t	portalList;						// row 0 is none
@@ -399,8 +401,6 @@ static struct {
 	int			shareAt;						// due then, 0 not
 	int			shareNextTime;
 	int			sharePlayers;					// players on the server, to see someone join
-	qboolean	shareWarned;
-	qboolean	experimentalBox;				// Shared clicked with experimental features off: the warning is up
 
 	// what was sent, for undo: the shader and what it was remapped to before
 	std::vector<std::string> undoShader, undoPrevious;
@@ -782,18 +782,14 @@ static void SM_MineFrame( void ) {
 	// someone joining later gets them from C1B3R, which keeps the server's state (serverstate.py)
 	sm.sharePlayers = players;
 
-	if ( sm.shareAt && cls.realtime >= sm.shareAt ) {
+	// a character's (Characters puts them on as it's played): a game playing none (not logged in, not
+	// linked) shares none, and waits until it plays one
+	if ( sm.shareAt && cls.realtime >= sm.shareAt && CL_Characters_ActiveId() ) {
 		sm.shareAt = 0;
 		if ( !SM_ShareOn() )
 			Com_DPrintf( "Shader manager: player shaders not shared: Shared is off in the Mine tab\n" );
-		if ( SM_ShareOn() ) {
-			if ( CL_RpHooks_Experimental() )
-				SM_ShareMine();
-			else if ( !sm.shareWarned ) {
-				sm.shareWarned = qtrue;
-				Com_Printf( S_COLOR_YELLOW "Shader manager: your player shaders aren't shared: TOGGLE EXPERIMENTAL in the npcmanager first\n" );
-			}
-		}
+		if ( SM_ShareOn() )
+			SM_ShareMine();
 	}
 	if ( !sm.shareQueue.empty() && cls.realtime >= sm.shareNextTime ) {
 		Com_Printf( S_COLOR_GREEN "Shader manager: " S_COLOR_WHITE "sharing your player shaders: %s\n", sm.shareQueue.front().c_str() );
@@ -1665,7 +1661,10 @@ static void SM_SendRemap( const char *from, const char *to, qboolean record ) {
 			sm.undoPrevious.erase( sm.undoPrevious.begin() );
 		}
 	}
-	if ( offset[0] && Q_stricmp( from, to ) )
+	// back to itself: RPMod 0.5.2 takes the remap away
+	if ( !Q_stricmp( from, to ) )
+		Com_sprintf( cmd, sizeof( cmd ), "rpshader unmap %s", from );
+	else if ( offset[0] )
 		Com_sprintf( cmd, sizeof( cmd ), "rpshader remap %s %s %s", from, to, offset );
 	else
 		Com_sprintf( cmd, sizeof( cmd ), "rpshader remap %s %s", from, to );
@@ -3469,8 +3468,24 @@ static void SM_DrawRemapsTab( float x, float y, float w ) {
 		SM_SelectShader( from );
 		sm.tab = SM_TAB_OBJECT;
 	}
-	if ( SM_Button( x + 178, y, w - 178, "Undo last", qfalse, (qboolean)!sm.undoShader.empty() ) )
+	if ( SM_Button( x + 178, y, 80, "Undo last", qfalse, (qboolean)!sm.undoShader.empty() ) )
 		SM_Undo();
+	// every rpshader remap in the map, a second click to be sure (the map's own stay)
+	{
+		static int armedAt;
+		const qboolean armed = (qboolean)( armedAt && cls.realtime - armedAt < 3000 );
+
+		if ( SM_Button( x + 262, y, w - 262, armed ? "Click again" : "Reset all", armed, (qboolean)( count > 0 ) ) ) {
+			if ( armed ) {
+				armedAt = 0;
+				SM_Send( "rpshader unmap all" );
+				sm.undoShader.clear();
+				sm.undoPrevious.clear();
+			} else {
+				armedAt = cls.realtime;
+			}
+		}
+	}
 }
 
 /*
@@ -3530,24 +3545,73 @@ static void SM_RemoveOverlay( int i ) {
 	sm.overlays.erase( sm.overlays.begin() + i );
 }
 
-// where the picked shader would show, on this screen only
+// an overlay's number set: whole, a size at least 1
+static void SM_OverlaySet( int field, float v ) {
+	if ( field >= 3 )
+		v = Q_max( 1.0f, v );
+	if ( field >= 1 )
+		v = floorf( v + 0.5f );
+	Q_strncpyz( sm.fields[SM_F_OV_FADE + field], va( "%g", v ), sizeof( sm.fields[0] ) );
+}
+
+// a number stepped by its - or + (or the wheel over it): 8 at a time, Shift 1 (the fade 1, Shift 0.1)
+static void SM_OverlayNudge( int field, int dir ) {
+	const float step = field == 0 ? ( SM_ShiftDown() ? 0.1f : 1.0f ) : ( SM_ShiftDown() ? 1.0f : 8.0f );
+
+	SM_OverlaySet( field, Q_max( 0.0f, (float)atof( SM_OverlayValue( field ) ) + dir * step ) );
+}
+
+// where the picked shader would show, on this screen only; held inside, it's moved, by its
+// bottom right corner, sized
 static void SM_DrawOverlayPreview( void ) {
 	const char *shader = SM_OverlayShader();
 	float x, y, w, h;
 	qhandle_t hShader;
 
-	if ( sm.tab != SM_TAB_OVERLAYS || !sm.overlayPreview || !shader || !( hShader = SM_PreviewHandle( shader ) ) )
+	if ( sm.tab != SM_TAB_OVERLAYS || !sm.overlayPreview || !shader || !( hShader = SM_PreviewHandle( shader ) ) ) {
+		sm.ovDrag = 0;
 		return;
+	}
 	x = (float)atof( SM_OverlayValue( 1 ) );
 	y = (float)atof( SM_OverlayValue( 2 ) );
 	w = (float)atof( SM_OverlayValue( 3 ) );
 	h = (float)atof( SM_OverlayValue( 4 ) );
+	// taken (in the view, not under the panel): not a pick of what's under it
+	if ( sm.click && sm.clickX < SM_PANEL_X && sm.clickX >= x && sm.clickX <= x + w && sm.clickY >= y && sm.clickY <= y + h ) {
+		sm.click = qfalse;
+		sm.ovDrag = ( sm.clickX >= x + w - 12 && sm.clickY >= y + h - 12 ) ? 2 : 1;
+		sm.ovDragX = sm.clickX;
+		sm.ovDragY = sm.clickY;
+		sm.ovStart[0] = x;
+		sm.ovStart[1] = y;
+		sm.ovStart[2] = w;
+		sm.ovStart[3] = h;
+	}
+	if ( sm.ovDrag && !sm.held[A_MOUSE1] )
+		sm.ovDrag = 0;
+	if ( sm.ovDrag ) {
+		const float dx = sm.cursorX - sm.ovDragX, dy = sm.cursorY - sm.ovDragY;
+
+		if ( sm.ovDrag == 1 ) {
+			SM_OverlaySet( 1, sm.ovStart[0] + dx );
+			SM_OverlaySet( 2, sm.ovStart[1] + dy );
+		} else {
+			SM_OverlaySet( 3, sm.ovStart[2] + dx );
+			SM_OverlaySet( 4, sm.ovStart[3] + dy );
+		}
+		x = (float)atof( SM_OverlayValue( 1 ) );
+		y = (float)atof( SM_OverlayValue( 2 ) );
+		w = (float)atof( SM_OverlayValue( 3 ) );
+		h = (float)atof( SM_OverlayValue( 4 ) );
+	}
 	re->SetColor( NULL );
 	re->DrawStretchPic( x, y, w, h, 0, 0, 1, 1, hShader );
 	SM_Fill( x, y, w, 1, smBorder );
 	SM_Fill( x, y + h - 1, w, 1, smBorder );
 	SM_Fill( x, y, 1, h, smBorder );
 	SM_Fill( x + w - 1, y, 1, h, smBorder );
+	// the corner that sizes it
+	SM_Fill( x + w - 8, y + h - 8, 8, 8, sm.ovDrag == 2 ? smWhite : smBorder );
 }
 
 static void SM_DrawOverlaysTab( float x, float y, float w ) {
@@ -3571,10 +3635,21 @@ static void SM_DrawOverlaysTab( float x, float y, float w ) {
 	for ( int i = 0; i < 5; i++ ) {
 		static const char *placeholders[] = { "0", "0", "0", "640", "480" };
 
-		SM_Text( x + i * ( cw + 4 ), y, labels[i], smDim );
-		SM_Field( (smField_t)( SM_F_OV_FADE + i ), x + i * ( cw + 4 ), y + 12, cw, placeholders[i] );
+		const float fx = x + i * ( cw + 4 ), half = ( cw - 2 ) * 0.5f;
+
+		SM_Text( fx, y, labels[i], smDim );
+		SM_Field( (smField_t)( SM_F_OV_FADE + i ), fx, y + 12, cw, placeholders[i] );
+		// stepped: - and +, or the wheel over it
+		if ( SM_Button( fx, y + 30, half, "-", qfalse, qtrue ) )
+			SM_OverlayNudge( i, -1 );
+		if ( SM_Button( fx + half + 2, y + 30, half, "+", qfalse, qtrue ) )
+			SM_OverlayNudge( i, 1 );
+		if ( sm.wheel && SM_InRect( fx, y + 12, cw, SM_CTRL_H ) ) {
+			SM_OverlayNudge( i, sm.wheel < 0 ? 1 : -1 );
+			sm.wheel = 0;
+		}
 	}
-	y += 31;
+	y += 49;
 	if ( SM_Button( x, y, 70, "Full screen", qfalse, qtrue ) ) {
 		for ( int i = 1; i < 5; i++ )
 			sm.fields[SM_F_OV_FADE + i][0] = '\0';
@@ -3605,8 +3680,8 @@ static void SM_DrawOverlaysTab( float x, float y, float w ) {
 		sm.overlays.clear();
 	}
 	y += 22;
-	SM_TextClipped( x, y, w, S_COLOR_GREY "Place on a 640x480 screen. Overlays others added show", smWhite );
-	SM_TextClipped( x, y + 12, w, S_COLOR_GREY "here once listed from the server.", smWhite );
+	SM_TextClipped( x, y, w, S_COLOR_GREY "Place on a 640x480 screen: drag the preview, its corner", smWhite );
+	SM_TextClipped( x, y + 12, w, S_COLOR_GREY "sizes it; - + step 8 (Shift 1). Others' show once listed.", smWhite );
 }
 
 /*
@@ -3789,9 +3864,7 @@ static void SM_DrawSkyTab( float x, float y, float w ) {
 	if ( SM_Button( x, y, 60, "Reset", qfalse, SM_SkyAltered( &sm.sky ) ) )
 		SM_SkyDefault( &sm.sky );
 	if ( SM_Button( x + 64, y, 96, "Share with all", qfalse, qtrue ) ) {
-		if ( !CL_RpHooks_Experimental() )
-			SM_SetStatus( S_COLOR_YELLOW "Sharing the sky is experimental: TOGGLE EXPERIMENTAL in the npcmanager first" );
-		else if ( !SM_SkyAltered( &sm.sky ) )
+		if ( !SM_SkyAltered( &sm.sky ) )
 			SM_Send( "c1b3rhook all cmd:sky/off" );
 		else
 			SM_Send( va( "c1b3rhook all cmd:sky/%g %g %g/%g/%g %g %g/%g %g %g%s%s", sm.sky.tint[0], sm.sky.tint[1], sm.sky.tint[2], sm.sky.spin,
@@ -3800,12 +3873,8 @@ static void SM_DrawSkyTab( float x, float y, float w ) {
 				sm.sky.zoom != 1.0f ? va( "/%g", sm.sky.zoom ) : "" ) );
 	}
 	if ( SM_Button( x + 164, y, w - 164, "Reset for all", qfalse, qtrue ) ) {
-		if ( !CL_RpHooks_Experimental() ) {
-			SM_SetStatus( S_COLOR_YELLOW "Sharing the sky is experimental: TOGGLE EXPERIMENTAL in the npcmanager first" );
-		} else {
-			SM_SkyDefault( &sm.sky );
-			SM_Send( "c1b3rhook all cmd:sky/off" );
-		}
+		SM_SkyDefault( &sm.sky );
+		SM_Send( "c1b3rhook all cmd:sky/off" );
 	}
 	y += 22;
 	SM_TextClipped( x, y, w, S_COLOR_GREY "Shared, it shows for everyone with this client until", smWhite );
@@ -4229,58 +4298,7 @@ static void SM_DrawMineRow( int row, float x, float y, float w ) {
 static void SM_StartSharing( void ) {
 	Cvar_Set( "cl_shaderShareMine", "1" );
 	sm.shareAt = cls.realtime;
-	sm.shareWarned = qfalse;
 	SM_SetStatus( "Shared: everyone with this client sees yours on you" );
-}
-
-// the warning, over the view: OK turns experimental features on for the session and shares
-static void SM_DrawExperimentalBox( void ) {
-	const float w = 320, h = 132, x = ( SM_PANEL_X - w ) * 0.5f, y = 150;
-	char text[MAX_STRING_CHARS], *line = text;
-	float ly = y + 24;
-
-	SM_Box( x, y, w, h, smPanelDark );
-	SM_Box( x, y, w, h, smPanelDark );
-	SM_Text( x + 8, y + 6, S_COLOR_YELLOW "Experimental features", smWhite );
-	// wrapped by words
-	Q_strncpyz( text, RP_EXPERIMENTAL_WARNING, sizeof( text ) );
-	while ( *line && ly < y + h - 46 ) {
-		char *end = line, *lastSpace = NULL, keep;
-
-		while ( *end ) {
-			if ( *end == ' ' ) {
-				*end = '\0';
-				const qboolean fits = (qboolean)( SM_TextWidth( line ) <= w - 16 );
-				*end = ' ';
-				if ( !fits )
-					break;
-				lastSpace = end;
-			}
-			end++;
-		}
-		if ( *end && lastSpace )
-			end = lastSpace;
-		keep = *end;
-		*end = '\0';
-		SM_Text( x + 8, ly, line, smWhite );
-		*end = keep;
-		line = *end ? end + 1 : end;
-		ly += SM_ROW_H;
-	}
-	SM_TextClipped( x + 8, y + h - 40, w - 16, S_COLOR_GREY "Sharing your player shaders needs them. rpexperimental keeps them on.", smWhite );
-	if ( SM_Button( x + 8, y + h - 22, 80, "OK", qfalse, qtrue ) ) {
-		sm.experimentalBox = qfalse;
-		if ( CL_RpHooks_SetExperimental( qtrue ) )
-			SM_StartSharing();
-		else
-			SM_SetStatus( va( S_COLOR_YELLOW "%s", CL_RpHooks_ExperimentalBlocked() ) );
-	} else if ( SM_Button( x + w - 88, y + h - 22, 80, "Cancel", qfalse, qtrue ) ) {
-		sm.experimentalBox = qfalse;
-		SM_SetStatus( "Not shared" );
-	}
-	// a click elsewhere on it isn't a pick in the view
-	if ( SM_Clicked( x, y, w, h ) )
-		return;
 }
 
 static void SM_DrawMineTab( float x, float y, float w ) {
@@ -4349,11 +4367,6 @@ static void SM_DrawMineTab( float x, float y, float w ) {
 			Cvar_Set( "cl_shaderShareMine", "0" );
 			SM_QueueShare( va( "cmd:mine/%i/clear", clc.clientNum ) );
 			SM_SetStatus( "Not shared: the others see your standard ones again" );
-		} else if ( CL_RpHooks_ExperimentalBlocked() ) {
-			SM_SetStatus( va( S_COLOR_YELLOW "%s", CL_RpHooks_ExperimentalBlocked() ) );
-		} else if ( !CL_RpHooks_Experimental() ) {
-			// the warning first; its OK turns them on and shares
-			sm.experimentalBox = qtrue;
 		} else {
 			SM_StartSharing();
 		}
@@ -4420,13 +4433,6 @@ static void SM_DrawPanel( void ) {
 	else if ( sm.status[0] )
 		SM_TextClipped( x, SCREEN_HEIGHT - 24, w, va( "%s%s", cls.realtime - sm.sentTime < 1500 ? S_COLOR_GREEN : S_COLOR_GREY, sm.status ), smWhite );
 
-	if ( sm.experimentalBox ) {
-		if ( sm.tab == SM_TAB_MINE )
-			SM_DrawExperimentalBox();
-		else
-			sm.experimentalBox = qfalse;
-	}
-
 	// a click in the view picks what is under it
 	click = sm.click;
 	if ( click && sm.clickX < SM_PANEL_X ) {
@@ -4480,8 +4486,7 @@ void CL_ShaderManager_Draw( void ) {
 	if ( SM_Button( 16, SCREEN_HEIGHT - 48, 110, sm.hideEffects ? "Effect boxes: off" : "Effect boxes: on", (qboolean)!sm.hideEffects, qtrue ) )
 		sm.hideEffects = (qboolean)!sm.hideEffects;
 	SM_DrawPanel();
-	// not over the experimental features warning
-	if ( sm.hitValid && !sm.experimentalBox )
+	if ( sm.hitValid )
 		SM_DrawReadout( sm.cursorX, sm.cursorY + 20.0f );
 	SM_Text( 16, SCREEN_HEIGHT - 28, S_COLOR_GREY "Hold right mouse: look and fly (WASD)", smWhite );
 	SM_Text( 16, SCREEN_HEIGHT - 16, S_COLOR_GREY "Click in the view: pick   Tab: tabs   Esc: back", smWhite );
@@ -4538,7 +4543,6 @@ void CL_ShaderManager_f( void ) {
 				Com_Printf( "Nobody shared their player shaders\n" );
 		} else if ( !Q_stricmp( Cmd_Argv( 2 ), "share" ) ) {
 			sm.shareAt = cls.realtime;
-			sm.shareWarned = qfalse;
 		} else {
 			if ( sm.mineFrom.empty() )
 				Com_Printf( "No player shaders changed on this screen\n" );
@@ -4552,6 +4556,11 @@ void CL_ShaderManager_f( void ) {
 		SM_RebuildMineView();
 	} else if ( !Q_stricmp( arg, "close" ) ) {
 		CL_ShaderManager_Close();
+	} else if ( !Q_stricmp( arg, "overlays" ) ) {
+		if ( sm.state == SM_OFF )
+			SM_Open();
+		if ( sm.state != SM_OFF )
+			SM_EnterEdit( SM_TAB_OVERLAYS );
 	} else {
 		Com_Printf( "usage: " SM_TOGGLE_CMD "              toggle the shader manager (bind a key to it)\n" );
 		Com_Printf( "       " SM_TOGGLE_CMD " crosshair    show/hide the shader under the crosshair\n" );
@@ -4559,6 +4568,7 @@ void CL_ShaderManager_f( void ) {
 		Com_Printf( "       " SM_TOGGLE_CMD " mine [reset] list your player shaders, or put them back\n" );
 		Com_Printf( "       " SM_TOGGLE_CMD " mine others  the player shaders others shared\n" );
 		Com_Printf( "       " SM_TOGGLE_CMD " mine share   send yours again (with Shared on in the Mine tab)\n" );
+		Com_Printf( "       " SM_TOGGLE_CMD " overlays     open on the Overlays tab\n" );
 		Com_Printf( "       " SM_TOGGLE_CMD " reindex      rescan the filesystem for shaders\n" );
 		Com_Printf( "       " SM_TOGGLE_CMD " close        close the shader manager\n" );
 	}

@@ -2313,14 +2313,27 @@ qboolean RC_Filter( int type, int strength ) {
 		return qfalse;
 	RC_BuildFilter( type, &f );
 	f.strength = Com_Clampi( 0, 100, strength ) / 100.0f;
-	re->ext.SetScreenFilter( &f );
+	CL_ScreenFilter_Set( SF_CINEMATIC, &f );		// over a vision; let go of, the vision's back
 	return qtrue;
 }
 
 // photo mode's look: a filter (none for none) with a grade over it: saturation, contrast and
 // brightness (1 as it is) and warmth (-1 cold to 1 warm)
-void RC_PhotoFilter( screenFilter_t *f, int type, float saturation, float contrast, float brightness, float warmth ) {
+void RC_PhotoFilter( screenFilter_t *f, int type, float strength, float saturation, float contrast, float brightness, float warmth ) {
 	RC_BuildFilter( Com_Clampi( 0, RC_NUM_FILTERS - 1, type ), f );
+	// the filter alone at its strength, toward the picture as it is: the colour and the lens after it
+	// stay as set (the renderer's strength would weaken them all together)
+	strength = Com_Clamp( 0.0f, 1.0f, strength );
+	for ( int i = 0; i < 3; i++ ) {
+		for ( int j = 0; j < 4; j++ )
+			f->matrix[i][j] = ( i == j ? 1.0f : 0.0f ) + ( f->matrix[i][j] - ( i == j ? 1.0f : 0.0f ) ) * strength;
+	}
+	f->ramp *= strength;
+	f->grain *= strength;
+	f->vignette *= strength;
+	f->scanlines *= strength;
+	f->aberration *= strength;
+	f->strength = 1.0f;
 	if ( saturation != 1.0f )
 		RC_FilterSaturation( f, saturation );
 	if ( contrast != 1.0f )
@@ -2330,8 +2343,7 @@ void RC_PhotoFilter( screenFilter_t *f, int type, float saturation, float contra
 }
 
 void RC_NoFilter( void ) {
-	if ( re->ext.SetScreenFilter )
-		re->ext.SetScreenFilter( NULL );
+	CL_ScreenFilter_Set( SF_CINEMATIC, NULL );
 }
 
 // a strip of a wipe, from a0 to a1 of the way across from the side it comes from
@@ -2685,10 +2697,6 @@ static void CL_CinCam_f( void ) {
 		RC_RunLocal( hook );
 		if ( !Q_stricmp( verb, "play" ) )
 			CL_RpCinematic_ShotWalks( Cmd_Argv( 3 ), qtrue );
-		return;
-	}
-	if ( !CL_RpHooks_Experimental() ) {
-		Com_Printf( S_COLOR_YELLOW "Not sent: " RP_EXPERIMENTAL_OFF " in the storyteller or NPC manager\n" );
 		return;
 	}
 	// the server takes a // for a comment

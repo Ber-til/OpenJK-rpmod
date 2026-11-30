@@ -26,9 +26,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // player or NPC. Bolted ones are shown on the real player or NPC before they are sent.
 // Effects can wait to be sent together, and looping ones can be given a name.
 // Active tab: the effects playing in the map, read from the server's "rpeffect list"
-// reply, to remove one, several, all, or the ones with a name. RPMod doesn't keep the
-// names, so a state does: saved before rpdump, reloaded after, it finds the effects
-// again by what and where they are. Presets tab: alarm, fadeout and camerashake.
+// reply, to remove one, several, all, or the ones with a name. RPMod keeps the
+// names as targetnames (RPMod 0.5.2), so rpdump keeps them. Presets tab: alarm,
+// fadeout and camerashake.
 //
 // Previews are played by this client's own effects system, so nobody else sees
 // them. This lives in the engine rather than cgame so it works whatever cgame the
@@ -42,13 +42,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "FxScheduler.h"
 #include "cl_gizmo.h"
 #include "cl_widgets.h"
+#include "cl_presence.h"
 
 #define EM_ROOT				"effects"
 #define EM_EXT				".efx"
 #define EM_TOGGLE_CMD		"effectmanager"
 #define EM_LIST_HEADER		"List of all effects currently playing"
 #define EM_SAVE_DIR			"effectmanager"			// in the game folder
-#define EM_STATE_DIR		EM_SAVE_DIR "/states"
 #define EM_CONSTRUCT_DIR	EM_SAVE_DIR "/constructs"
 #define EM_MAX_CPIECES		128		// effects in one construct
 #define EM_SAVE_EXT			".cfg"
@@ -58,11 +58,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define EM_MAX_WAITING		128		// effects put down, not sent yet
 #define EM_MAX_EXPECT		128		// looping effects sent, not in a list yet
 #define EM_MAX_NAMES		256
-#define EM_MAX_STATE		EM_MAX_ACTIVE
 #define EM_NAME_LEN			48
 #define EM_EXPECT_MS		30000	// a sent effect not in a list by then isn't coming
 #define EM_MATCH_DIST		8.0f	// an effect this close to where it was sent is that one
-#define EM_STATE_MATCH_DIST	4.0f	// and this close to where a state had it, after rpdump load
 #define EM_MESSAGE_MS		5000
 #define EM_FILTER_W			44.0f	// the All / Base / Custom buttons, right of the search box
 
@@ -156,8 +154,7 @@ typedef enum {
 	EM_PICKER_BOLT,
 	EM_PICKER_REMOVE_PLAYER,	// "remove bolted" on a player
 	EM_PICKER_REMOVE_NPC,
-	EM_PICKER_REMOVE_NAME,		// the effects with a name
-	EM_PICKER_STATE				// a saved state to reload
+	EM_PICKER_REMOVE_NAME		// the effects with a name
 } emPicker_t;
 
 typedef enum {
@@ -172,7 +169,6 @@ static const char *emFilterNames[EM_FILTER_COUNT] = { "All", "Base", "Custom" };
 typedef enum {
 	EM_NAMING_NONE,
 	EM_NAMING_TAG,		// naming what is sent, Shift+Enter in the free camera
-	EM_NAMING_STATE,	// saving the state
 	EM_NAMING_CONSTRUCT	// saving the selection, or what waits, as a construct
 } emNaming_t;
 
@@ -186,9 +182,12 @@ typedef enum {
 	EM_F_ACTIVE_SEARCH,
 	EM_F_INTENSITY,
 	EM_F_DURATION,
+	EM_F_SWAY_STRENGTH,	// our camera sway (camshake): strength, speed, seconds, and who ("" everyone)
+	EM_F_SWAY_SPEED,
+	EM_F_SWAY_SECONDS,
+	EM_F_SWAY_WHO,
 	EM_F_PICKER_SEARCH,
 	EM_F_NAME,			// what the effects sent are named, "" = nothing
-	EM_F_STATE_NAME,
 	EM_F_CONSTRUCT_NAME,
 	EM_NUM_FIELDS
 } emField_t;
@@ -231,8 +230,8 @@ typedef struct emActive_s {
 	vec3_t		origin;
 	char		path[MAX_QPATH];
 	qboolean	checked;
-	char		tag[EM_NAME_LEN];	// the name it was sent with, "" = none
-	qboolean	placed;				// sent by this manager, so it goes in the state
+	char		tag[EM_NAME_LEN];	// its targetname, "" = none (a bolted one's: this client's own)
+	char		srvTag[EM_NAME_LEN];	// the targetname the server has for it
 	qboolean	bolted;				// sent bolted, so where it is says little
 	qboolean	fresh;				// not in the list before this one
 
@@ -296,14 +295,6 @@ typedef struct emCPiece_s {
 	char		bolt[EM_FIELD_LEN];
 	int			nextPlay;			// its preview, in hand
 } emCPiece_t;
-
-// an effect of a saved state, where the server had it
-typedef struct emStateEffect_s {
-	char		tag[EM_NAME_LEN];
-	char		path[MAX_QPATH];
-	vec3_t		origin;
-	qboolean	bolted;
-} emStateEffect_t;
 
 typedef struct emList_s {
 	int			sel, scroll;
@@ -407,20 +398,13 @@ static struct {
 	qboolean	carryLocked;			// in hand, but not following the crosshair
 	int			hover;					// under the crosshair: a handle, -1 = none
 
-	// names and states
+	// names
 	emExpect_t	expect[EM_MAX_EXPECT];
 	int			numExpect;
 	emNaming_t	naming;					// the name box is open, and what for
 	char		names[EM_MAX_NAMES][EM_NAME_LEN];	// for the remove-by-name picker
 	int			numNames;
-	char		stateFiles[EM_MAX_NAMES][MAX_QPATH];	// for the reload picker
-	int			numStateFiles;
 	char		activeMap[MAX_STRING_CHARS];	// the server and map the active list is for
-	qboolean	reloading;				// a state waits for the list it asked for
-	int			reloadTime;
-	char		reloadName[MAX_QPATH];
-	emStateEffect_t stateEffects[EM_MAX_STATE];
-	int			numStateEffects;
 	char		message[MAX_STRING_CHARS];
 	int			messageTime;
 
@@ -500,9 +484,8 @@ static struct {
 	char		reply[MAX_STRING_CHARS];
 	int			replyTime;
 
-	// how big the form's effect goes down, 1 as made (experimental: for everyone with this client)
+	// how big the form's effect goes down, 1 as made (for everyone with this client)
 	float		scale;
-	qboolean	shareWarned;
 
 	// the move arrows in the free camera: the mouse a cursor, an arrow dragged moves along it
 	qboolean	gizmo;
@@ -1094,7 +1077,6 @@ static int EM_PickerCount( void ) {
 	case EM_PICKER_REMOVE_NPC:		return CL_NpcManager_NumNpcs();
 	case EM_PICKER_BOLT:			return em.numBolts;
 	case EM_PICKER_REMOVE_NAME:		return em.numNames;
-	case EM_PICKER_STATE:			return em.numStateFiles;
 	default:						return 0;
 	}
 }
@@ -1117,8 +1099,6 @@ static const char *EM_PickerItem( int index ) {
 		return em.bolts[index].name;
 	case EM_PICKER_REMOVE_NAME:
 		return em.names[index];
-	case EM_PICKER_STATE:
-		return em.stateFiles[index];
 	default:
 		return "";
 	}
@@ -1742,7 +1722,7 @@ static void EM_Message( const char *text ) {
 /*
 ===============================================================================
 
-SIZES (experimental)
+SIZES
 
 An effect can be drawn bigger or smaller than it was made, on this screen: the effects system
 asks CL_EffectManager_FxScale how big one is as it plays, and finds it here by where it is.
@@ -1877,13 +1857,6 @@ static void EM_ShareScale( const char *path, const vec3_t org, float scale, qboo
 	char split[MAX_QPATH * 2];
 	int run = 0, n = 0;
 
-	if ( !CL_RpHooks_Experimental() ) {
-		if ( !em.shareWarned ) {
-			em.shareWarned = qtrue;
-			EM_Message( S_COLOR_YELLOW "Sizes show on your screen only: TOGGLE EXPERIMENTAL in the npcmanager to share them" );
-		}
-		return;
-	}
 	// the name with a space now and then, taken out again where it's read
 	for ( const char *c = path; *c && n < (int)sizeof( split ) - 2; c++ ) {
 		split[n++] = *c;
@@ -1972,6 +1945,9 @@ static const char *EM_ItemCommand( const emItem_t *it ) {
 	static char cmd[MAX_STRING_CHARS];
 
 	Com_sprintf( cmd, sizeof( cmd ), "rpeffect %s %s", it->loop ? "add" : "once", it->path );
+	// a looping one's name goes as its targetname (RPMod 0.5.2); a bolted one can't have one
+	if ( it->loop && !it->bolted && it->tag[0] && !CL_RpTargetnameProblem( it->tag, qtrue ) )
+		Q_strcat( cmd, sizeof( cmd ), va( " %s", it->tag ) );
 	if ( it->bolted ) {
 		Q_strcat( cmd, sizeof( cmd ), va( " bolted %s", it->bolt ) );
 		if ( it->target == EM_TARGET_PLAYER )
@@ -2087,8 +2063,9 @@ static qboolean EM_ParseActiveLine( const char *line, const emActive_t *old, int
 	emActive_t *a;
 	float x, y, z;
 	int num, used = 0;
-	const char *rest;
+	char rest[MAX_STRING_CHARS], tag[EM_NAME_LEN], *path;
 
+	// num is RPMod's number for the effect (0.5.2), what rpeffect remove takes; not an entity's
 	if ( sscanf( line, "%d: (%f %f %f)%n", &num, &x, &y, &z, &used ) != 4 || !used )
 		return qfalse;
 	if ( em.numActive >= EM_MAX_ACTIVE )
@@ -2097,13 +2074,17 @@ static qboolean EM_ParseActiveLine( const char *line, const emActive_t *old, int
 	a = &em.active[em.numActive];
 	a->num = num;
 	VectorSet( a->origin, x, y, z );
-	rest = line + used;
-	while ( *rest == ' ' )
-		rest++;
-	Q_strncpyz( a->path, rest, sizeof( a->path ) );
+	// the path, then its targetname and its state ("[off]"), which go
+	Q_strncpyz( rest, line + used, sizeof( rest ) );
+	CL_RpListSuffix( rest, tag, sizeof( tag ) );
+	for ( path = rest; *path == ' '; path++ )
+		;
+	Q_strncpyz( a->path, path, sizeof( a->path ) );
 	a->checked = qfalse;
-	a->tag[0] = '\0';
-	a->placed = a->bolted = qfalse;
+	// its name is the server's targetname
+	Q_strncpyz( a->tag, tag, sizeof( a->tag ) );
+	Q_strncpyz( a->srvTag, tag, sizeof( a->srvTag ) );
+	a->bolted = qfalse;
 	a->fresh = qtrue;
 	VectorCopy( a->origin, a->pos );
 	VectorClear( a->angles );
@@ -2117,8 +2098,11 @@ static qboolean EM_ParseActiveLine( const char *line, const emActive_t *old, int
 		if ( o->num != num || Q_stricmp( o->path, a->path ) )
 			continue;
 		a->checked = o->checked;
-		Q_strncpyz( a->tag, o->tag, sizeof( a->tag ) );
-		a->placed = o->placed;
+		// a bolted one can't have a targetname: the name it was given stays this client's
+		if ( !a->tag[0] && o->bolted ) {
+			Q_strncpyz( a->tag, o->tag, sizeof( a->tag ) );
+			Q_strncpyz( a->srvTag, o->tag, sizeof( a->srvTag ) );
+		}
 		a->bolted = o->bolted;
 		a->fresh = qfalse;
 		a->haveAngles = a->srvHaveAngles = o->srvHaveAngles;
@@ -2126,6 +2110,9 @@ static qboolean EM_ParseActiveLine( const char *line, const emActive_t *old, int
 		VectorCopy( o->srvAngles, a->angles );
 		// what was done to it and not sent yet; something sent is as the list has it
 		if ( !o->sent ) {
+			// renamed, not sent yet
+			if ( Q_stricmp( o->tag, o->srvTag ) )
+				Q_strncpyz( a->tag, o->tag, sizeof( a->tag ) );
 			VectorCopy( o->pos, a->pos );
 			VectorCopy( o->angles, a->angles );
 			a->haveAngles = o->haveAngles;
@@ -2179,7 +2166,6 @@ static void EM_CheckMap( void ) {
 	Q_strncpyz( em.activeMap, key, sizeof( em.activeMap ) );
 	em.numActive = em.numActiveView = 0;
 	em.numWaiting = em.numExpect = 0;
-	em.reloading = qfalse;
 }
 
 // the effects new in the list that this manager sent take what they were sent with
@@ -2222,8 +2208,11 @@ static void EM_MatchExpected( void ) {
 		best = bestPos >= 0 ? bestPos : bestAny;
 		if ( best < 0 )
 			continue;
-		Q_strncpyz( a->tag, em.expect[best].tag, sizeof( a->tag ) );
-		a->placed = qtrue;
+		// the server has the name as its targetname, except a bolted one's
+		if ( !a->tag[0] && em.expect[best].bolted ) {
+			Q_strncpyz( a->tag, em.expect[best].tag, sizeof( a->tag ) );
+			Q_strncpyz( a->srvTag, em.expect[best].tag, sizeof( a->srvTag ) );
+		}
 		a->bolted = em.expect[best].bolted;
 		// it was sent turned this way
 		a->haveAngles = a->srvHaveAngles = em.expect[best].haveAngles;
@@ -2306,13 +2295,12 @@ static void EM_RemoveChecked( void ) {
 /*
 ===============================================================================
 
-NAMES AND STATES
+NAMES
 
-A name goes with the looping effects sent while it is in the form, and sticks to
-them once the next list shows them. RPMod doesn't keep it, so a state remembers it:
-the effects sent with the manager and the named ones, where the server has them.
-Once rpdump load has brought them back, reloading the state finds each one by its
-effect and position in a fresh list, and gives it its name again.
+A name goes with the looping effects sent while it is in the form, as their
+targetname on the server (RPMod 0.5.2): "rpeffect list" shows it, rpdump keeps it,
+and "rpeffect remove <name>" takes them all away. A bolted effect can't have one,
+so its name stays with this client, as long as the list shows the effect.
 
 ===============================================================================
 */
@@ -2393,67 +2381,10 @@ static void EM_PrintNames( void ) {
 	for ( int i = 0; i < em.numNames; i++ )
 		Com_Printf( "%s: %i effects\n", em.names[i], EM_CountTagged( em.names[i] ) );
 	if ( !em.numNames )
-		Com_Printf( "Effect manager: no named effects; a name in the effects form goes with the looping effects sent, and reloading a state brings names back\n" );
+		Com_Printf( "Effect manager: no named effects; a name in the effects form goes with the looping effects sent\n" );
 }
 
-// what a state remembers: the effects sent with the manager, and the named ones
-static qboolean EM_InState( const emActive_t *a ) {
-	return (qboolean)( a->placed || a->tag[0] );
-}
-
-static int EM_StateCount( void ) {
-	int count = 0;
-
-	for ( int i = 0; i < em.numActive; i++ ) {
-		if ( EM_InState( &em.active[i] ) )
-			count++;
-	}
-	return count;
-}
-
-static void EM_WriteLine( fileHandle_t f, const char *text ) {
-	FS_Write( text, strlen( text ), f );
-}
-
-static qboolean EM_SaveState( const char *name ) {
-	char path[MAX_QPATH], effect[MAX_QPATH];
-	fileHandle_t f;
-	int count = EM_StateCount(), named = 0;
-
-	if ( !EM_CheckName( name, "state" ) )
-		return qfalse;
-	if ( !count ) {
-		EM_Message( S_COLOR_YELLOW "Nothing to save: no looping effects were sent or named yet" );
-		return qfalse;
-	}
-	Com_sprintf( path, sizeof( path ), "%s/%s%s", EM_STATE_DIR, name, EM_SAVE_EXT );
-	f = FS_FOpenFileWrite( path );
-	if ( !f ) {
-		EM_Message( va( S_COLOR_RED "Couldn't write %s", path ) );
-		return qfalse;
-	}
-	EM_WriteLine( f, va( "// Effect manager state: %i effects on %s\n", count, EM_MapName() ) );
-	EM_WriteLine( f, "// Once the effects are back on the map, after rpdump load, reload it from the effect manager's\n" );
-	EM_WriteLine( f, "// Active tab, or exec this file, and they get their names back\n" );
-	EM_WriteLine( f, "// stated <name, - for none> <effect> <x y z> <bolted>\n" );
-	EM_WriteLine( f, va( "effectmanager reloadstate %s\n", name ) );
-	for ( int i = 0; i < em.numActive; i++ ) {
-		const emActive_t *a = &em.active[i];
-
-		if ( !EM_InState( a ) )
-			continue;
-		if ( a->tag[0] )
-			named++;
-		EM_NormPath( a->path, effect, sizeof( effect ) );
-		EM_WriteLine( f, va( "effectmanager stated %s %s %i %i %i %i\n", a->tag[0] ? a->tag : "-", effect,
-			(int)floorf( a->origin[0] + 0.5f ), (int)floorf( a->origin[1] + 0.5f ), (int)floorf( a->origin[2] + 0.5f ), a->bolted ? 1 : 0 ) );
-	}
-	FS_FCloseFile( f );
-	EM_Report( va( S_COLOR_GREEN "Saved the state of %i effects, %i of them named, as %s", count, named, path ) );
-	return qtrue;
-}
-
-// splits a line into words; the line is cut up in place
+// a line's words, split where it has spaces (written in place)
 static int EM_SplitLine( char *line, char **argv, int max ) {
 	int argc = 0;
 
@@ -2471,123 +2402,8 @@ static int EM_SplitLine( char *line, char **argv, int max ) {
 	return argc;
 }
 
-// the effects of a saved state; -1 if there is no such state
-static int EM_ReadState( const char *name, emStateEffect_t *out, int max ) {
-	char *buf, *line, *next, *argv[16];
-	int count = 0, argc;
-
-	if ( FS_ReadFile( va( "%s/%s%s", EM_STATE_DIR, name, EM_SAVE_EXT ), (void **)&buf ) < 0 || !buf )
-		return -1;
-	for ( line = buf; line && count < max; line = next ) {
-		next = strchr( line, '\n' );
-		if ( next )
-			*next++ = '\0';
-		for ( char *c = line; *c; c++ ) {
-			if ( *c == '\r' )
-				*c = '\0';
-		}
-		// effectmanager stated <name> <effect> <x y z> <bolted>
-		argc = EM_SplitLine( line, argv, ARRAY_LEN( argv ) );
-		if ( argc < 8 || Q_stricmp( argv[0], EM_TOGGLE_CMD ) || Q_stricmp( argv[1], "stated" ) )
-			continue;
-		Q_strncpyz( out[count].tag, strcmp( argv[2], "-" ) ? argv[2] : "", sizeof( out[0].tag ) );
-		Q_strncpyz( out[count].path, argv[3], sizeof( out[0].path ) );
-		VectorSet( out[count].origin, atof( argv[4] ), atof( argv[5] ), atof( argv[6] ) );
-		out[count].bolted = (qboolean)( atoi( argv[7] ) != 0 );
-		count++;
-	}
-	FS_FreeFile( buf );
-	return count;
-}
-
-static int QDECL EM_CompareStateFiles( const void *a, const void *b ) {
-	return Q_stricmp( (const char *)a, (const char *)b );
-}
-
-static void EM_ListStates( void ) {
-	char **list;
-	int count;
-
-	em.numStateFiles = 0;
-	list = FS_ListFiles( EM_STATE_DIR, EM_SAVE_EXT, &count );
-	for ( int i = 0; i < count && em.numStateFiles < EM_MAX_NAMES; i++ ) {
-		char *name = em.stateFiles[em.numStateFiles++];
-
-		Q_strncpyz( name, list[i], MAX_QPATH );
-		if ( strlen( name ) > strlen( EM_SAVE_EXT ) )
-			name[strlen( name ) - strlen( EM_SAVE_EXT )] = '\0';
-	}
-	FS_FreeFileList( list );
-	qsort( em.stateFiles, em.numStateFiles, sizeof( em.stateFiles[0] ), EM_CompareStateFiles );
-}
-
-// the list asked for is in: each effect of the state, the closest of its kind where it was
-static void EM_MatchState( void ) {
-	static qboolean taken[EM_MAX_ACTIVE];
-	int matched = 0, named = 0;
-
-	em.reloading = qfalse;
-	memset( taken, 0, sizeof( taken ) );
-	for ( int i = 0; i < em.numStateEffects; i++ ) {
-		const emStateEffect_t *s = &em.stateEffects[i];
-		int best = -1;
-		float bestDist = EM_STATE_MATCH_DIST, d;
-
-		for ( int j = 0; j < em.numActive; j++ ) {
-			const emActive_t *a = &em.active[j];
-
-			if ( taken[j] || !EM_SamePath( a->path, s->path ) )
-				continue;
-			// a bolted one moves with what it's on; the first of its kind will do
-			if ( s->bolted ) {
-				best = j;
-				break;
-			}
-			d = Distance( a->origin, s->origin );
-			if ( d <= bestDist ) {
-				best = j;
-				bestDist = d;
-			}
-		}
-		if ( best < 0 )
-			continue;
-		taken[best] = qtrue;
-		em.active[best].placed = qtrue;
-		em.active[best].bolted = s->bolted;
-		if ( s->tag[0] ) {
-			Q_strncpyz( em.active[best].tag, s->tag, sizeof( em.active[best].tag ) );
-			named++;
-		}
-		matched++;
-	}
-
-	if ( em.state != EM_OFF )
-		EM_RebuildActiveView();
-	if ( matched == em.numStateEffects )
-		EM_Report( va( S_COLOR_GREEN "Reloaded state %s: found all %i effects, %i of them named", em.reloadName, matched, named ) );
-	else
-		EM_Report( va( S_COLOR_YELLOW "Reloaded state %s: found %i of %i effects, %i of them named; the rest aren't on the map, or not where the state had them",
-			em.reloadName, matched, em.numStateEffects, named ) );
-}
-
-static void EM_ReloadState( const char *name ) {
-	int count;
-
-	if ( cls.state != CA_ACTIVE ) {
-		Com_Printf( "Effect manager: join a server first\n" );
-		return;
-	}
-	count = EM_ReadState( name, em.stateEffects, EM_MAX_STATE );
-	if ( count <= 0 ) {
-		EM_Report( va( S_COLOR_YELLOW "%s %s/%s%s", count < 0 ? "No state" : "No effects in", EM_STATE_DIR, name, EM_SAVE_EXT ) );
-		return;
-	}
-	em.numStateEffects = count;
-	Q_strncpyz( em.reloadName, name, sizeof( em.reloadName ) );
-	em.reloading = qtrue;
-	em.reloadTime = cls.realtime;
-	EM_RequestList();
-	EM_Report( va( "Reloading state %s: reading the map's effects from the server", name ) );
+static void EM_WriteLine( fileHandle_t f, const char *text ) {
+	FS_Write( text, strlen( text ), f );
 }
 
 /*
@@ -2673,6 +2489,9 @@ static qboolean EM_GetHandle( int h, emHandle_t *out ) {
 // one of the map's that isn't where, or turned the way, the server has it
 static qboolean EM_ActiveEdited( const emActive_t *a ) {
 	if ( Distance( a->pos, a->origin ) > 0.5f || a->haveAngles != a->srvHaveAngles )
+		return qtrue;
+	// renamed: RPMod can't rename, so it goes again under the new name (a bolted one's is ours)
+	if ( !a->bolted && Q_stricmp( a->tag, a->srvTag ) )
 		return qtrue;
 	for ( int i = 0; i < 3 && a->haveAngles; i++ ) {
 		if ( EM_NormalizeAngle( a->angles[i] ) != EM_NormalizeAngle( a->srvAngles[i] ) )
@@ -3305,8 +3124,6 @@ static void EM_PutDownHand( qboolean send ) {
 // a list was read whole
 static void EM_ListDone( void ) {
 	EM_MatchExpected();
-	if ( em.reloading && em.listTime >= em.reloadTime )
-		EM_MatchState();
 	if ( em.state != EM_OFF )
 		EM_RebuildActiveView();
 }
@@ -3344,8 +3161,6 @@ static void EM_OpenPicker( emPicker_t picker ) {
 		CL_NpcManager_RequestList();
 	if ( picker == EM_PICKER_REMOVE_NAME )
 		EM_CollectNames();
-	if ( picker == EM_PICKER_STATE )
-		EM_ListStates();
 	EM_RebuildPickerView();
 	// start on the bolt already chosen
 	if ( picker == EM_PICKER_BOLT ) {
@@ -3387,9 +3202,6 @@ static void EM_ChoosePicker( int index ) {
 		break;
 	case EM_PICKER_REMOVE_NAME:
 		EM_RemoveNamed( em.names[index] );
-		break;
-	case EM_PICKER_STATE:
-		EM_ReloadState( em.stateFiles[index] );
 		break;
 	default:
 		break;
@@ -3577,6 +3389,132 @@ void CL_EffectManager_Close( void ) {
 		EM_Close();
 }
 
+/*
+===============================================================================
+
+Camera sway (camshake): ours, with a speed
+
+RPMod's rpeffect camerashake shakes at its own pace, in its game code; this one sways the view of
+those with the client at the pace asked, slow as the drunk or fast as a quake. An admin's, through
+C1B3R as cmd:camshake/<strength>/<speed>/<seconds> (strength 0: stopped), to everyone or one player
+
+===============================================================================
+*/
+
+#define CS_FADE_IN_MS		400
+
+static struct {
+	int		start, len;		// cls.realtime; 0 none
+	float	strength, speed;
+} cs;
+
+// a smooth wobble between -1 and 1: waves that never line up (as the cinematic camera's handheld)
+static float CS_Wobble( float t, float f, float phase ) {
+	return ( sinf( t * f + phase ) + 0.6f * sinf( t * f * 2.31f + phase * 1.7f ) + 0.3f * sinf( t * f * 4.73f + phase * 2.9f ) ) / 1.9f;
+}
+
+// the view swayed while it lasts, into out: qfalse with none
+qboolean CL_CamShake_View( const refdef_t *fd, refdef_t *out ) {
+	const int in = cls.realtime - cs.start;
+	float t, env, amp, f;
+	vec3_t delta, d[3], axis[3];
+
+	if ( !cs.len || ( fd->rdflags & RDF_NOWORLDMODEL ) )
+		return qfalse;
+	if ( in >= cs.len || in < 0 ) {
+		cs.len = 0;
+		return qfalse;
+	}
+	t = in / 1000.0f;
+	// in gently, out over its last quarter
+	env = Q_min( 1.0f, in / (float)CS_FADE_IN_MS ) * Q_min( 1.0f, ( cs.len - in ) / ( cs.len * 0.25f ) );
+	amp = cs.strength * 0.9f * env;		// degrees: 1 a tremble, 10 reeling
+	f = 1.2f * cs.speed;
+	VectorSet( delta, amp * CS_Wobble( t, f, 0.0f ), amp * CS_Wobble( t, f * 0.85f, 1.3f ), amp * 1.2f * CS_Wobble( t, f * 0.7f, 2.1f ) );
+	*out = *fd;
+	// turned in the view's own frame
+	AnglesToAxis( delta, d );
+	VectorCopy( fd->viewaxis[0], axis[0] );
+	VectorCopy( fd->viewaxis[1], axis[1] );
+	VectorCopy( fd->viewaxis[2], axis[2] );
+	for ( int i = 0; i < 3; i++ ) {
+		for ( int k = 0; k < 3; k++ )
+			out->viewaxis[i][k] = d[i][0] * axis[0][k] + d[i][1] * axis[1][k] + d[i][2] * axis[2][k];
+	}
+	out->vieworg[2] += amp * 0.4f * CS_Wobble( t, f * 1.1f, 0.4f );
+	return qtrue;
+}
+
+static void CS_Start( float strength, float speed, float seconds ) {
+	if ( strength <= 0.0f || seconds <= 0.0f ) {
+		cs.len = 0;
+		return;
+	}
+	cs.strength = Com_Clamp( 0.1f, 10.0f, strength );
+	cs.speed = Com_Clamp( 0.1f, 10.0f, speed );
+	cs.len = (int)( Com_Clamp( 0.1f, 600.0f, seconds ) * 1000.0f );
+	cs.start = cls.realtime;
+}
+
+// cmd:camshake/<strength>/<speed>/<seconds>
+void CL_CamShake_Hook( char **argv, int argc ) {
+	CS_Start( argc >= 1 ? (float)atof( argv[0] ) : 0.0f, argc >= 2 ? (float)atof( argv[1] ) : 1.0f, argc >= 3 ? (float)atof( argv[2] ) : 0.0f );
+}
+
+void CL_CamShake_Disconnect( void ) {
+	cs.len = 0;
+}
+
+// a player by number or by name (colours left out, case not minded, part of it will do); -1 none, -2 several
+static int CS_Player( const char *who ) {
+	char want[MAX_QPATH], name[MAX_QPATH];
+	int found = -1;
+
+	if ( Q_isanumber( who ) )
+		return atoi( who ) >= 0 && atoi( who ) < MAX_CLIENTS && CL_PlayerSlotName( atoi( who ) )[0] ? atoi( who ) : -1;
+	Q_strncpyz( want, who, sizeof( want ) );
+	Q_StripColor( want );
+	Q_strlwr( want );
+	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
+		Q_strncpyz( name, CL_PlayerSlotName( i ), sizeof( name ) );
+		if ( !name[0] )
+			continue;
+		Q_StripColor( name );
+		Q_strlwr( name );
+		if ( !strcmp( name, want ) )
+			return i;
+		if ( strstr( name, want ) )
+			found = found == -1 ? i : -2;
+	}
+	return found;
+}
+
+// camshake <strength 1-10> <speed 0.1-10> <seconds> [player] | camshake stop [player]
+static void CL_CamShake_f( void ) {
+	const qboolean stop = (qboolean)( Cmd_Argc() >= 2 && !Q_stricmp( Cmd_Argv( 1 ), "stop" ) );
+	const int whoArg = stop ? 2 : 4;
+	int to = -1;
+
+	if ( !stop && Cmd_Argc() < 4 ) {
+		Com_Printf( "usage: camshake <strength 1-10> <speed 0.1-10> <seconds> [player]   the view sways for everyone here with the client\n"
+			"       (speed 0.5 a slow drunken sway, 1 held by hand, 5 and up a quake), or only the player named\n"
+			"       camshake stop [player]\n" );
+		return;
+	}
+	if ( Cmd_Argc() > whoArg ) {
+		to = CS_Player( Cmd_ArgsFrom( whoArg ) );
+		if ( to < 0 ) {
+			Com_Printf( to == -2 ? "camshake: more than one player has that in their name\n" : "camshake: no such player here\n" );
+			return;
+		}
+	}
+	if ( stop )
+		CL_Presence_Hook( to, "cmd:camshake/0/1/0" );
+	else
+		CL_Presence_Hook( to, va( "cmd:camshake/%g/%g/%g", Com_Clamp( 0.1f, 10.0f, (float)atof( Cmd_Argv( 1 ) ) ),
+			Com_Clamp( 0.1f, 10.0f, (float)atof( Cmd_Argv( 2 ) ) ), Com_Clamp( 0.1f, 600.0f, (float)atof( Cmd_Argv( 3 ) ) ) ) );
+}
+
 void CL_EffectManager_Init( void ) {
 	memset( &em, 0, sizeof( em ) );
 	em.effect = -1;
@@ -3588,11 +3526,16 @@ void CL_EffectManager_Init( void ) {
 	Q_strncpyz( em.fields[EM_F_BOLT], "*r_hand", EM_FIELD_LEN );
 	Q_strncpyz( em.fields[EM_F_INTENSITY], "5", EM_FIELD_LEN );
 	Q_strncpyz( em.fields[EM_F_DURATION], "2", EM_FIELD_LEN );
+	Q_strncpyz( em.fields[EM_F_SWAY_STRENGTH], "4", EM_FIELD_LEN );
+	Q_strncpyz( em.fields[EM_F_SWAY_SPEED], "0.5", EM_FIELD_LEN );
+	Q_strncpyz( em.fields[EM_F_SWAY_SECONDS], "30", EM_FIELD_LEN );
+	Cmd_AddCommand( "camshake", CL_CamShake_f, "The view swayed for everyone here with the client, or one player: strength, speed, seconds (a drunken sway, a quake)" );
 }
 
 // cgame is going away: map change, disconnect or vid_restart
 void CL_EffectManager_Shutdown( void ) {
 	CL_EffectManager_Close();
+	CL_CamShake_Disconnect();		// a sway doesn't follow you to the next map
 	// effects bolted to our copies die with the cgame's effects system
 	EM_FreeModels();
 	for ( int i = 0; i < em.numEffects; i++ ) {
@@ -3605,7 +3548,6 @@ void CL_EffectManager_Shutdown( void ) {
 	// the active list stays for its names, until EM_CheckMap finds another map or server
 	em.numQueue = 0;
 	em.numExpect = 0;
-	em.reloading = qfalse;
 	em.listRequestTime = em.listLineTime = em.listTime = em.refreshTime = 0;
 	em.listQueued = qfalse;
 	em.havePos = qfalse;
@@ -3720,15 +3662,6 @@ void CL_EffectManager_f( void ) {
 			EM_RemoveNamed( Cmd_Argv( 2 ) );
 	} else if ( !Q_stricmp( arg, "names" ) ) {
 		EM_PrintNames();
-	} else if ( !Q_stricmp( arg, "savestate" ) && Cmd_Argc() >= 3 ) {
-		if ( cls.state == CA_ACTIVE && !EM_SaveState( Cmd_Argv( 2 ) ) )
-			Com_Printf( "%s\n", em.message );
-	} else if ( !Q_stricmp( arg, "reloadstate" ) && Cmd_Argc() >= 3 ) {
-		char name[MAX_QPATH];
-
-		Q_strncpyz( name, Cmd_Argv( 2 ), sizeof( name ) );
-		COM_StripExtension( name, name, sizeof( name ) );
-		EM_ReloadState( name );
 	} else if ( !Q_stricmp( arg, "loadconstruct" ) && Cmd_Argc() >= 3 ) {
 		char name[MAX_QPATH];
 
@@ -3751,8 +3684,6 @@ void CL_EffectManager_f( void ) {
 			Com_Printf( S_COLOR_YELLOW "Effect manager: no construct %s/%s%s\n", EM_CONSTRUCT_DIR, name, EM_SAVE_EXT );
 	} else if ( !Q_stricmp( arg, "cpiece" ) ) {
 		// an effect of a construct being exec'd; its loadconstruct line read them all
-	} else if ( !Q_stricmp( arg, "stated" ) ) {
-		// an effect of a state being exec'd; its reloadstate line read them all
 	} else if ( !Q_stricmp( arg, "help" ) || !Q_stricmp( arg, "?" ) ) {
 		Com_Printf( "usage: effectmanager              toggle the effect manager (bind a key to it)\n" );
 		Com_Printf( "       effectmanager <search>     open the effects filtered by <search>\n" );
@@ -3762,13 +3693,10 @@ void CL_EffectManager_f( void ) {
 		Com_Printf( "       effectmanager edit         select and move the map's effects, and those waiting\n" );
 		Com_Printf( "       effectmanager loadconstruct <name>  show a saved construct, to use\n" );
 		Com_Printf( "       effectmanager bolt <tag>   bolt the selected effect to your own tag or bone\n" );
-		Com_Printf( "       effectmanager names        list the names given to looping effects\n" );
+		Com_Printf( "       effectmanager names        list the names (targetnames) given to looping effects\n" );
 		Com_Printf( "       effectmanager remove <name>  remove the effects with that name from the map\n" );
-		Com_Printf( "       effectmanager savestate <name>    save the effects sent or named, and their names\n" );
-		Com_Printf( "       effectmanager reloadstate <name>  give the effects of a state their names back, after rpdump load\n" );
 		Com_Printf( "       effectmanager reindex      rescan the filesystem for effects\n" );
 		Com_Printf( "       effectmanager close        close the effect manager\n" );
-		Com_Printf( "States are in the %s folder of the game folder, and can be exec'd\n", EM_STATE_DIR );
 	} else {
 		// anything else is a search
 		if ( em.state == EM_OFF ) {
@@ -3809,7 +3737,7 @@ static qboolean EM_CtrlDown( void ) {
 // the field typing goes to
 static emField_t EM_ActiveField( void ) {
 	if ( em.naming != EM_NAMING_NONE )
-		return em.naming == EM_NAMING_TAG ? EM_F_NAME : em.naming == EM_NAMING_STATE ? EM_F_STATE_NAME : EM_F_CONSTRUCT_NAME;
+		return em.naming == EM_NAMING_TAG ? EM_F_NAME : EM_F_CONSTRUCT_NAME;
 	if ( em.picker != EM_PICKER_NONE )
 		return EM_F_PICKER_SEARCH;
 	if ( em.focus != EM_F_NONE )
@@ -3833,13 +3761,16 @@ static qboolean EM_IsToggleKey( int key ) {
 }
 
 static qboolean EM_FieldAllows( emField_t f, int ch ) {
-	if ( f == EM_F_NAME || f == EM_F_STATE_NAME || f == EM_F_CONSTRUCT_NAME )
+	if ( f == EM_F_NAME || f == EM_F_CONSTRUCT_NAME )
 		return EM_NameChar( ch );
 	if ( f == EM_F_PITCH || f == EM_F_YAW || f == EM_F_ROLL )
 		return (qboolean)( ( ch >= '0' && ch <= '9' ) || ch == '-' || ch == '.' );
-	if ( f == EM_F_INTENSITY || f == EM_F_DURATION )
+	if ( f == EM_F_INTENSITY || f == EM_F_DURATION || f == EM_F_SWAY_STRENGTH || f == EM_F_SWAY_SPEED || f == EM_F_SWAY_SECONDS )
 		return (qboolean)( ( ch >= '0' && ch <= '9' ) || ch == '.' );
 	// goes on the command line as a single argument
+	// a player's name or number, on the command line: no second command slipped in
+	if ( f == EM_F_SWAY_WHO )
+		return (qboolean)( ch >= ' ' && ch < 127 && ch != '"' && ch != ';' );
 	if ( f == EM_F_BOLT )
 		return (qboolean)( ch > ' ' && ch < 127 && ch != '"' && ch != ';' );
 	return (qboolean)( ch >= ' ' && ch < 127 );
@@ -4065,7 +3996,7 @@ static void EM_ScaleKeyPressed( int sign ) {
 
 	if ( !em.selecting ) {
 		em.scale = EM_ClampScale( EM_ClampScale( em.scale ) * f );
-		EM_Message( va( "Size x%.2g " S_COLOR_GREY "(experimental: everyone with this client sees it)", em.scale ) );
+		EM_Message( va( "Size x%.2g " S_COLOR_GREY "(everyone with this client sees it)", em.scale ) );
 		return;
 	}
 	for ( int h = EM_FirstHandle(); h < EM_EndHandle(); h = EM_NextHandle( h ) ) {
@@ -4326,21 +4257,11 @@ static void EM_PickClick( void ) {
 		em.active[found].checked = (qboolean)!em.active[found].checked;
 }
 
-// the name box: what is sent named, or the state saved
+// the name box: what is sent named, or the construct saved
 static void EM_StartNaming( emNaming_t naming ) {
 	emItem_t it;
 
-	if ( naming == EM_NAMING_STATE ) {
-		if ( !EM_StateCount() ) {
-			EM_Message( S_COLOR_YELLOW "Nothing to save in a state: no looping effects were sent or named yet" );
-			return;
-		}
-		Q_strncpyz( em.fields[EM_F_STATE_NAME], COM_SkipPath( (char *)EM_MapName() ), EM_FIELD_LEN );
-		for ( char *c = em.fields[EM_F_STATE_NAME]; *c; c++ ) {
-			if ( !EM_NameChar( *c ) )
-				*c = '_';
-		}
-	} else if ( naming == EM_NAMING_CONSTRUCT ) {
+	if ( naming == EM_NAMING_CONSTRUCT ) {
 		// the free camera's selection, or what waits
 		em.constructFromSelection = (qboolean)( em.state == EM_PLACE && em.selecting );
 		if ( em.constructFromSelection ? !EM_NumSelected() : !em.numWaiting ) {
@@ -4362,33 +4283,45 @@ static void EM_StartNaming( emNaming_t naming ) {
 
 static void EM_ConfirmNaming( void ) {
 	const char *name = em.fields[EM_F_NAME];
+	const char *problem;
 
-	if ( em.naming == EM_NAMING_STATE ) {
-		if ( EM_SaveState( em.fields[EM_F_STATE_NAME] ) )
-			em.naming = EM_NAMING_NONE;
-		return;
-	}
 	if ( em.naming == EM_NAMING_CONSTRUCT ) {
 		if ( EM_SaveConstruct( em.fields[EM_F_CONSTRUCT_NAME] ) )
 			em.naming = EM_NAMING_NONE;
 		return;
 	}
-	// selecting: the selected ones are named, the map's here only, as RPMod keeps no names
+	// it's the server's targetname: one RPMod would take for something else won't do
+	problem = CL_RpTargetnameProblem( name, qtrue );
+	if ( problem ) {
+		EM_Message( va( S_COLOR_YELLOW "%s", problem ) );
+		return;
+	}
+	// selecting: the selected ones are named; the map's are sent again under it, as RPMod
+	// can't rename, along with the moves (a bolted one's name stays this client's)
 	if ( em.state == EM_PLACE && em.selecting ) {
 		emHandle_t hd;
-		int count = 0;
+		int count = 0, again = 0;
 
 		em.naming = EM_NAMING_NONE;
 		for ( int h = EM_FirstHandle(); h < EM_EndHandle(); h = EM_NextHandle( h ) ) {
 			if ( !EM_GetHandle( h, &hd ) || !*hd.selected )
 				continue;
-			if ( hd.active )
+			if ( hd.active ) {
 				Q_strncpyz( hd.active->tag, name, sizeof( hd.active->tag ) );
-			else
+				if ( EM_ActiveEdited( hd.active ) && !hd.active->bolted )
+					again++;
+			} else {
 				Q_strncpyz( em.waiting[h].tag, name, sizeof( em.waiting[h].tag ) );
+			}
 			count++;
 		}
-		EM_Message( name[0] ? va( S_COLOR_GREEN "Named %i effects %s", count, name ) : va( "Took the name off %i effects", count ) );
+		if ( again && em.instant )
+			EM_SendActiveChanges( qtrue );
+		if ( again )
+			EM_Message( va( S_COLOR_GREEN "%s %i effects: %i of the map's %s again under it, RPMod can't rename", name[0] ? va( "Named %s", name ) : "Took the name off",
+				count, again, em.instant ? "sent" : "go" ) );
+		else
+			EM_Message( name[0] ? va( S_COLOR_GREEN "Named %i effects %s", count, name ) : va( "Took the name off %i effects", count ) );
 		return;
 	}
 
@@ -4601,10 +4534,6 @@ void CL_EffectManager_Frame( void ) {
 		em.listTimeoutTime = cls.realtime;
 		if ( em.state != EM_OFF )
 			EM_RebuildActiveView();
-		if ( em.reloading && !em.listQueued ) {
-			em.reloading = qfalse;
-			EM_Report( va( S_COLOR_YELLOW "Couldn't reload state %s: the server didn't send its list of effects", em.reloadName ) );
-		}
 	}
 
 	if ( em.state == EM_OFF )
@@ -5157,9 +5086,6 @@ static void EM_DrawPickerRow( int row, float x, float y, float w ) {
 	case EM_PICKER_REMOVE_NAME:
 		EM_TextClipped( x, y, w, va( S_COLOR_GREEN "%s " S_COLOR_GREY "(%i effects)", em.names[index], EM_CountTagged( em.names[index] ) ), emWhite );
 		break;
-	case EM_PICKER_STATE:
-		EM_TextClipped( x, y, w, em.stateFiles[index], emWhite );
-		break;
 	default:
 		break;
 	}
@@ -5429,7 +5355,7 @@ static void EM_DrawEffects( void ) {
 		em.loop = qfalse;
 	if ( EM_Button( EM_CTRL_X + 78, y, 74, "Loop (add)", em.loop, qtrue ) )
 		em.loop = qtrue;
-	// how big, experimental
+	// how big
 	{
 		const float now = EM_ClampScale( em.scale );
 		int steps;
@@ -5718,7 +5644,7 @@ static void EM_DrawActive( void ) {
 			em.active[em.activeView[i]].checked = (qboolean)!em.active[em.activeView[i]].checked;
 	}
 
-	// how big the checked ones are drawn, or the one picked; experimental, shared
+	// how big the checked ones are drawn, or the one picked; shared
 	y += 24;
 	EM_Label( rx, y, "Size" );
 	{
@@ -5766,21 +5692,13 @@ static void EM_DrawActive( void ) {
 	y += 18;
 	EM_TextClipped( cx, y, rw - 66, S_COLOR_GREY "removes the effects bolted to them", emWhite );
 
-	// names, and states that remember them through rpdump
+	// names: the server's targetnames, kept through rpdump
 	EM_CollectNames();
 	y += 26;
 	EM_Label( rx, y, "Named" );
 	if ( EM_Button( cx, y, w * 2 + 4, "Remove by name...", qfalse, (qboolean)( em.numNames > 0 ) ) )
 		EM_OpenPicker( EM_PICKER_REMOVE_NAME );
 	EM_TextClipped( cx + ( w + 4 ) * 2, y + 2, w, va( S_COLOR_GREY "%i name%s", em.numNames, em.numNames == 1 ? "" : "s" ), emWhite );
-	y += 20;
-	EM_Label( rx, y, "State" );
-	if ( EM_Button( cx, y, w * 1.5f + 2, "Save...", qfalse, (qboolean)( EM_StateCount() > 0 ) ) )
-		EM_StartNaming( EM_NAMING_STATE );
-	if ( EM_Button( cx + w * 1.5f + 6, y, w * 1.5f + 2, "Reload...", qfalse, qtrue ) )
-		EM_OpenPicker( EM_PICKER_STATE );
-	y += 18;
-	EM_TextClipped( cx, y, rw - 66, S_COLOR_GREY "Save before rpdump, reload after: names come back", emWhite );
 
 	if ( em.lastCmd[0] ) {
 		EM_TextClipped( rx, EM_BUTTON_Y - 17, rw,
@@ -5819,6 +5737,21 @@ static void EM_DrawPresets( void ) {
 	if ( EM_Button( cx + 128, y, 76, "Shake", qfalse, (qboolean)( em.fields[EM_F_INTENSITY][0] && em.fields[EM_F_DURATION][0] ) ) )
 		EM_Queue( va( "rpeffect camerashake %s %s", em.fields[EM_F_INTENSITY], em.fields[EM_F_DURATION] ), qtrue );
 	EM_Text( cx + 214, y + 2, S_COLOR_GREY "intensity, then how long in seconds", emWhite );
+
+	// ours, with a speed: seen by those with the client
+	y += 22;
+	EM_Label( x, y, "Sway" );
+	EM_Field( EM_F_SWAY_STRENGTH, cx, y, 46, "1-10" );
+	EM_Field( EM_F_SWAY_SPEED, cx + 50, y, 46, "speed" );
+	EM_Field( EM_F_SWAY_SECONDS, cx + 100, y, 46, "seconds" );
+	EM_Field( EM_F_SWAY_WHO, cx + 150, y, 110, "everyone" );
+	if ( EM_Button( cx + 264, y, 60, "Sway", qfalse, (qboolean)( em.fields[EM_F_SWAY_STRENGTH][0] && em.fields[EM_F_SWAY_SPEED][0] && em.fields[EM_F_SWAY_SECONDS][0] ) ) )
+		Cbuf_AddText( va( "camshake %s %s %s %s\n", em.fields[EM_F_SWAY_STRENGTH], em.fields[EM_F_SWAY_SPEED], em.fields[EM_F_SWAY_SECONDS], em.fields[EM_F_SWAY_WHO] ) );
+	if ( EM_Button( cx + 328, y, 50, "Stop", qfalse, qtrue ) )
+		Cbuf_AddText( va( "camshake stop %s\n", em.fields[EM_F_SWAY_WHO] ) );
+	EM_Text( cx + 386, y + 2, S_COLOR_GREY "speed: 0.5 drunk, 5 a quake", emWhite );
+	y += 18;
+	EM_Text( cx, y, S_COLOR_GREY "Sway is ours: only those with the client see it; a name or number for one player", emWhite );
 
 	if ( em.lastCmd[0] ) {
 		EM_TextClipped( x, y + 34, SCREEN_WIDTH - 32,
@@ -5877,7 +5810,6 @@ static void EM_DrawPicker( void ) {
 // typing a name, over whatever shows
 static void EM_DrawNaming( void ) {
 	const float bw = 360, bx = ( SCREEN_WIDTH - bw ) * 0.5f, by = SCREEN_HEIGHT * 0.5f + 30;
-	const qboolean state = (qboolean)( em.naming == EM_NAMING_STATE );
 	const char *field = em.fields[EM_ActiveField()];
 	const char *title, *hint, *note = NULL;
 
@@ -5887,11 +5819,6 @@ static void EM_DrawNaming( void ) {
 		hint = S_COLOR_GREY "Enter saves, Esc cancels; bolted ones go on whoever is picked when it's used";
 		if ( field[0] && FS_FileExists( va( "%s/%s%s", EM_CONSTRUCT_DIR, field, EM_SAVE_EXT ) ) )
 			note = S_COLOR_YELLOW "A construct with this name is there already; Enter replaces it";
-	} else if ( state ) {
-		title = va( "Save the state of %i effects sent or named as:", EM_StateCount() );
-		hint = S_COLOR_GREY "Enter saves, Esc cancels";
-		if ( field[0] && FS_FileExists( va( "%s/%s%s", EM_STATE_DIR, field, EM_SAVE_EXT ) ) )
-			note = S_COLOR_YELLOW "A state with this name is there already; Enter replaces it";
 	} else {
 		const int others = field[0] ? EM_CountTagged( field ) : 0;
 
@@ -6087,7 +6014,7 @@ static void EM_DrawSelect( void ) {
 		if ( count == 1 && EM_GetHandle( first, &hd ) ) {
 			EM_TextClipped( x + 6, y, w - 12, va( "At %i %i %i, %s", (int)floorf( hd.pos[0] + 0.5f ), (int)floorf( hd.pos[1] + 0.5f ), (int)floorf( hd.pos[2] + 0.5f ),
 				*hd.haveAngles ? va( "angles %i %i %i", EM_NormalizeAngle( hd.angles[PITCH] ), EM_NormalizeAngle( hd.angles[YAW] ), EM_NormalizeAngle( hd.angles[ROLL] ) )
-				: hd.active && !hd.active->placed ? S_COLOR_GREY "angles unknown, goes back straight up" : "straight up" ), emWhite );
+				: hd.active && !hd.active->srvHaveAngles ? S_COLOR_GREY "angles unknown, goes back straight up" : "straight up" ), emWhite );
 			y += EM_ROW_H;
 		}
 	} else {
@@ -6138,7 +6065,7 @@ static void EM_DrawPlace( void ) {
 		"G              cycle snap",
 		"Arrows PgUp/Dn nudge (locks)",
 		"V              select and move effects",
-		"[ ] or - +     size (experimental, shared)",
+		"[ ] or - +     size (shared)",
 		"J              move arrows (drag X Y Z; RMB looks)",
 		"WASD Space C   fly (Shift fast, Ctrl slow)",
 		"Tab / Esc      back to the manager",

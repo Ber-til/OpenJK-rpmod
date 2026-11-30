@@ -1206,6 +1206,7 @@ extern cvar_t	*r_inGameVideo;				// controls whether in game video should be dra
 extern cvar_t	*r_fastsky;				// controls whether sky should be cleared or drawn
 extern cvar_t	*r_drawSun;				// controls drawing of sun quad
 extern cvar_t	*r_dynamiclight;		// dynamic lights enabled/disabled
+extern cvar_t	*r_maxChunks;		// OpenJK-rpmod: debris pieces drawn in a scene (0 = all)
 // rjr - removed for hacking extern cvar_t	*r_dlightBacks;			// dlight non-facing surfaces for continuity
 
 extern	cvar_t	*r_norefresh;			// bypasses the ref rendering
@@ -1461,8 +1462,10 @@ int			R_ForgetBadSkins( void );
 qhandle_t	RE_WorldPieceModel( const int *surfaces, const int *triangles, int count, const vec3_t origin );
 qhandle_t	RE_BrushModel( qhandle_t reuse, const brushFace_t *faces, int numFaces, const vec3_t origin, const vec3_t axis[3] );	// OpenJK-rpmod
 void		RE_FreeBrushModel( qhandle_t h );
+qboolean	RE_ModelFlatNormals( const char *name );	// OpenJK-rpmod
 void		RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int count );
 void		RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
+void		RE_MakeShader( const char *text );
 
 void    	R_Init( void );
 

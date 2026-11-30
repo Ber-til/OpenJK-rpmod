@@ -189,6 +189,9 @@ void CL_AddReliableCommand( const char *cmd, qboolean isDisconnectCmd ) {
 	// (see cl_presence.cpp): sent from there later, through here again
 	if ( !isDisconnectCmd && CL_Presence_Outgoing( cmd ) )
 		return;
+	// what you say, to a HoloCall too
+	if ( !isDisconnectCmd )
+		CL_HoloCall_Outgoing( cmd );
 	// your chat in the language your character speaks, then said by the NPC chosen with
 	// npcmanager select
 	if ( !isDisconnectCmd ) {
@@ -865,6 +868,8 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_ChatLog_Disconnect();
 	CL_Datapad_Disconnect();
 	CL_SpaceNet_Shutdown();
+	CL_Instruments_Disconnect();
+	CL_HoloCall_Disconnect();
 	CL_SkyComposer_Disconnect();
 	CL_PhotoMode_Close();
 	CL_Inventory_Disconnect();
@@ -874,6 +879,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_Feedback_Disconnect();
 	CL_NpcNames_Disconnect();
 	CL_Aim_Disconnect();
+	CL_HeadLook_Disconnect();
 	CL_AdminFlags_Reset();
 	CL_RpCinematic_Reset();
 	CL_NpcWalk_Reset();
@@ -2429,6 +2435,12 @@ void CL_Frame ( int msec ) {
 	CL_EffectSwap_Frame();
 	CL_Pazaak_Frame();
 	CL_Games_Frame();
+	CL_Arcade_Frame();
+	CL_Instruments_Frame();
+	CL_HoloCall_Frame();
+	CL_HoloTable_Frame();
+	CL_Vision_Frame();
+	CL_Dice_Frame();
 	CL_Notes_Frame();
 	CL_Chat_Frame();
 	CL_SpaceNet_Frame();
@@ -2439,6 +2451,7 @@ void CL_Frame ( int msec ) {
 	CL_Holster_PollFrame();
 	CL_Presets_Frame();			// previews let go of last frame freed, before this one draws
 	CL_Characters_Frame();
+	CL_HeadLook_Frame();
 	CL_DatapadWeb_Frame();
 	CL_AssetManager_Frame();
 	// the RENDERER page's effects, shown with Post Effects on
@@ -2520,7 +2533,13 @@ void QDECL CL_RefPrintf( int print_level, const char *fmt, ...) {
 CL_ShutdownRef
 ============
 */
+void CL_Dejarik_Shutdown( void );
+
 static void CL_ShutdownRef( qboolean restarting ) {
+	CL_Dejarik_Shutdown();		// its creatures' bodies, before the renderer that holds them goes
+	CL_HoloTable_Shutdown();	// the Holo Table's map pictures
+	CL_Vision_RendererRestart();
+	CL_Aura_RendererRestart();
 	if ( re )
 	{
 		if ( re->Shutdown )
@@ -2545,6 +2564,9 @@ CL_InitRenderer
 void CL_InitRenderer( void ) {
 	// this sets up the renderer and calls R_Init
 	re->BeginRegistration( &cls.glconfig );
+	// OpenJK-rpmod: a new map frees the renderer's shaders; the visions' glow is looked up again
+	CL_Vision_RendererRestart();
+	CL_Aura_RendererRestart();
 
 	// load character sets
 	cls.charSetShader = re->RegisterShaderNoMip("gfx/2d/charsgrid_med");
@@ -2635,6 +2657,20 @@ static IHeapAllocator *GetG2VertSpaceServer( void ) {
 
 #define DEFAULT_RENDER_LIBRARY "rd-vanilla"
 
+// OpenJK-rpmod: its renderers have names of their own (rd-rpmod-*), so they sit beside vanilla
+// OpenJK's in the same folder without either overwriting the other. cl_renderer keeps the usual
+// names (a config shared with vanilla OpenJK works in both): rd-vanilla, rd-vulkan and rd-rend2 load
+// ours; any other name loads as it is
+static const char *CL_RendererFile( const char *renderer ) {
+	static const char *ours[] = { "rd-vanilla", "rd-vulkan", "rd-rend2" };
+
+	for ( size_t i = 0; i < ARRAY_LEN( ours ); i++ ) {
+		if ( !Q_stricmp( renderer, ours[i] ) )
+			return va( "rd-rpmod-%s", renderer + 3 );
+	}
+	return renderer;
+}
+
 void CL_InitRef( void ) {
 	static refimport_t ri;
 	refexport_t	*ret;
@@ -2645,19 +2681,20 @@ void CL_InitRef( void ) {
 
 	cl_renderer = Cvar_Get( "cl_renderer", DEFAULT_RENDER_LIBRARY, CVAR_ARCHIVE|CVAR_LATCH, "Which renderer library to use" );
 
-	Com_sprintf( dllName, sizeof( dllName ), "%s_" ARCH_STRING DLL_EXT, cl_renderer->string );
+	Com_sprintf( dllName, sizeof( dllName ), "%s_" ARCH_STRING DLL_EXT, CL_RendererFile( cl_renderer->string ) );
 
 	if( !(rendererLib = Sys_LoadDll( dllName, qfalse )) && strcmp( cl_renderer->string, cl_renderer->resetString ) )
 	{
 		Com_Printf( "failed: trying to load fallback renderer\n" );
 		Cvar_ForceReset( "cl_renderer" );
 
-		Com_sprintf( dllName, sizeof( dllName ), DEFAULT_RENDER_LIBRARY "_" ARCH_STRING DLL_EXT );
+		Com_sprintf( dllName, sizeof( dllName ), "%s_" ARCH_STRING DLL_EXT, CL_RendererFile( DEFAULT_RENDER_LIBRARY ) );
 		rendererLib = Sys_LoadDll( dllName, qfalse );
 	}
 
+	// never vanilla OpenJK's own renderer: it hasn't what this client's features need
 	if ( !rendererLib ) {
-		Com_Error( ERR_FATAL, "Failed to load renderer\n" );
+		Com_Error( ERR_FATAL, "Failed to load renderer %s: install OpenJK-rpmod's renderers (rd-rpmod-*) beside the game\n", dllName );
 	}
 
 	memset( &ri, 0, sizeof( ri ) );
@@ -2991,6 +3028,11 @@ void CL_Init( void ) {
 	CL_AnimManager_Init ();
 	CL_Presets_Init ();
 	CL_SpecialMoves_Init ();
+	CL_Instruments_Init();
+	CL_HoloCall_Init();
+	CL_HoloTable_Init();
+	CL_Vision_Init();
+	CL_Aura_Init();
 	CL_BurstFire_Init ();
 	CL_SpaceNet_Init();
 	CL_Space_Init();
@@ -3002,6 +3044,7 @@ void CL_Init( void ) {
 	CL_Dismember_Init();
 	CL_WorldItems_Init();
 	CL_Characters_Init();
+	CL_HeadLook_Init();
 	CL_Datapad_Init ();
 	CL_EscMenu_Init ();
 	CL_AssetManager_Init ();
