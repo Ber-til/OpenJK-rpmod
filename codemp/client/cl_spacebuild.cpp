@@ -94,7 +94,7 @@ static struct {
 	unsigned	plSeed;
 	std::string	plType;
 	int			focus;				// the field typed in: 1 the name, 2 a new sector's, 3 a thing's, 0 none
-	int			sky;
+	int			sky, faction;
 	float		radius, galaxyX, galaxyY;
 	std::string	formFor;			// the sector the form was filled from
 
@@ -989,6 +989,13 @@ static float SB_DrawSector( float y ) {
 			skyPaths.push_back( c.path );
 		}
 	}
+	std::vector<const char *> facs( 1, "No one's" );
+	std::vector<std::string> facIds( 1, "" );
+
+	for ( auto &it : SPB_Factions() ) {
+		facs.push_back( it.second.name.c_str() );
+		facIds.push_back( it.first );
+	}
 	// the form filled from the sector when it's another
 	if ( sb.formFor != s->id ) {
 		sb.formFor = s->id;
@@ -996,6 +1003,10 @@ static float SB_DrawSector( float y ) {
 		sb.radius = s->radius;
 		sb.galaxyX = s->galaxyX;
 		sb.galaxyY = s->galaxyY;
+		sb.faction = 0;
+		for ( size_t i = 0; i < facIds.size(); i++ )
+			if ( facIds[i] == s->faction )
+				sb.faction = (int)i;
 		sb.sky = 0;
 		for ( size_t i = 0; i < skyPaths.size(); i++ )
 			if ( !Q_stricmp( skyPaths[i].c_str(), s->sky.c_str() ) )
@@ -1011,6 +1022,8 @@ static float SB_DrawSector( float y ) {
 	y += SB_ROW;
 	SB_Pick( y, "Sky", &sb.sky, skies.data(), (int)skies.size() );
 	y += SB_ROW;
+	SB_Pick( y, "Faction", &sb.faction, facs.data(), (int)facs.size() );
+	y += SB_ROW;
 	SB_Num( y, "Edge at", &sb.radius, 5000.0f, 5000.0f, 100000.0f, va( "%.0f", sb.radius ) );
 	y += SB_ROW;
 	SB_Num( y, "Galaxy across", &sb.galaxyX, 0.1f, 0.0f, 10.0f, va( "%.1f", sb.galaxyX ) );
@@ -1025,6 +1038,8 @@ static float SB_DrawSector( float y ) {
 			f += ",\"sky\":";
 			CL_Presence_Json( f, skyPaths[sb.sky].c_str() );
 		}
+		f += ",\"faction\":";
+		CL_Presence_Json( f, facIds[Com_Clampi( 0, (int)facIds.size() - 1, sb.faction )].c_str() );
 		f += va( ",\"radius\":%g,\"galaxy\":[%g,%g]", sb.radius, sb.galaxyX, sb.galaxyY );
 		SB_Send( "settings", f, "the sector's settings saved" );
 		sb.formFor.clear();		// filled again from what comes back

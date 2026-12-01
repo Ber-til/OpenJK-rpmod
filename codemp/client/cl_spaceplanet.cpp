@@ -393,7 +393,19 @@ static unsigned PL_Sum( const std::string &s ) {
 	return (unsigned)Com_BlockChecksum( s.c_str(), (int)s.size() );
 }
 
+qhandle_t SPP_Shader( const char *name, const char *body ) {
+	const std::string b = body;		// (a va() string, and PL_Shader uses va)
+
+	return PL_Shader( name, b.c_str() );
+}
+
+double SPP_Noise( double x, double y, double z, int octaves, unsigned seed ) {
+	return PL_Fbm( x, y, z, octaves, seed );
+}
+
 static void PL_Make( spThing_t &t ) {
+	const int mapW = t.small ? PL_W / 4 : PL_W, mapH = t.small ? PL_H / 4 : PL_H;
+	const char *sz = t.small ? "t" : "";
 	const std::string key = PL_Key( t );
 	std::string colors;
 	char base[48];
@@ -413,65 +425,65 @@ static void PL_Make( spThing_t &t ) {
 		colors += va( "%.3f,%.3f,%.3f|", L.c[i].r, L.c[i].g, L.c[i].b );
 
 	// each map named by what it's made from, so a change makes only the maps it changes
-	h = PL_Sum( va( "s|%s|%u|%s", t.type.c_str(), t.seed, colors.c_str() ) );
+	h = PL_Sum( std::string( sz ) + va( "s|%s|%u|%s", t.type.c_str(), t.seed, colors.c_str() ) );
 	Com_sprintf( base, sizeof( base ), "*rpmod_pl_%08x", h );
 
 	// the surface
 	if ( !pl_made.count( va( "%s_s", base ) ) ) {
-		px.assign( PL_W * PL_H * 4, 255 );
-		for ( int y = 0; y < PL_H; y++ ) {
-			for ( int x = 0; x < PL_W; x++ ) {
+		px.assign( mapW * mapH * 4, 255 );
+		for ( int y = 0; y < mapH; y++ ) {
+			for ( int x = 0; x < mapW; x++ ) {
 				double px3, py3, pz3;
 				plColor_t c;
-				byte *o = &px[( y * PL_W + x ) * 4];
+				byte *o = &px[( y * mapW + x ) * 4];
 
-				PL_Point( ( x + 0.5 ) / PL_W, ( y + 0.5 ) / PL_H, &px3, &py3, &pz3 );
+				PL_Point( ( x + 0.5 ) / mapW, ( y + 0.5 ) / mapH, &px3, &py3, &pz3 );
 				c = PL_Surface( L, px3, py3, pz3 );
 				o[0] = PL_Byte( c.r ); o[1] = PL_Byte( c.g ); o[2] = PL_Byte( c.b );
 			}
 		}
-		PL_Image( va( "%s_s", base ), px.data(), PL_W, PL_H, qfalse );
+		PL_Image( va( "%s_s", base ), px.data(), mapW, mapH, qfalse );
 	}
 	t.hSurface = PL_Shader( va( "rpmod/pl_%08x_s", h ), va( "cull none\nnopicmip\n{\nmap %s_s\nrgbGen vertex\n}", base ) );
 
 	// the clouds
-	h = PL_Sum( va( "c|%u|%.3f|%.3f,%.3f,%.3f", t.seed, t.clouds, t.cloudColor[0], t.cloudColor[1], t.cloudColor[2] ) );
+	h = PL_Sum( std::string( sz ) + va( "c|%u|%.3f|%.3f,%.3f,%.3f", t.seed, t.clouds, t.cloudColor[0], t.cloudColor[1], t.cloudColor[2] ) );
 	Com_sprintf( base, sizeof( base ), "*rpmod_pl_%08x", h );
 	if ( L.clouds > 0.01 ) {
 		if ( !pl_made.count( va( "%s_c", base ) ) ) {
-			px.assign( PL_CLOUD_W * PL_CLOUD_H * 4, 255 );
-			for ( int y = 0; y < PL_CLOUD_H; y++ ) {
-				for ( int x = 0; x < PL_CLOUD_W; x++ ) {
+			px.assign( mapW * mapH * 4, 255 );
+			for ( int y = 0; y < mapH; y++ ) {
+				for ( int x = 0; x < mapW; x++ ) {
 					double px3, py3, pz3;
-					byte *o = &px[( y * PL_CLOUD_W + x ) * 4];
+					byte *o = &px[( y * mapW + x ) * 4];
 
-					PL_Point( ( x + 0.5 ) / PL_CLOUD_W, ( y + 0.5 ) / PL_CLOUD_H, &px3, &py3, &pz3 );
+					PL_Point( ( x + 0.5 ) / mapW, ( y + 0.5 ) / mapH, &px3, &py3, &pz3 );
 					o[0] = PL_Byte( L.cloud.r ); o[1] = PL_Byte( L.cloud.g ); o[2] = PL_Byte( L.cloud.b );
 					o[3] = PL_Byte( PL_Cloud( L, px3, py3, pz3 ) );
 				}
 			}
-			PL_Image( va( "%s_c", base ), px.data(), PL_CLOUD_W, PL_CLOUD_H, qfalse );
+			PL_Image( va( "%s_c", base ), px.data(), mapW, mapH, qfalse );
 		}
 		t.hClouds = PL_Shader( va( "rpmod/pl_%08x_c", h ), va( "cull none\nnopicmip\nsort 14\n{\nmap %s_c\nblendFunc blend\nrgbGen vertex\nalphaGen vertex\n}", base ) );
 	}
 
 	// the night lights
-	h = PL_Sum( va( "l|%s|%u|%s", t.type.c_str(), t.seed, colors.c_str() ) );
+	h = PL_Sum( std::string( sz ) + va( "l|%s|%u|%s", t.type.c_str(), t.seed, colors.c_str() ) );
 	Com_sprintf( base, sizeof( base ), "*rpmod_pl_%08x", h );
 	if ( L.lights > 0.01 ) {
 		if ( !pl_made.count( va( "%s_l", base ) ) ) {
-			px.assign( PL_W * PL_H * 4, 255 );
-			for ( int y = 0; y < PL_H; y++ ) {
-				for ( int x = 0; x < PL_W; x++ ) {
+			px.assign( mapW * mapH * 4, 255 );
+			for ( int y = 0; y < mapH; y++ ) {
+				for ( int x = 0; x < mapW; x++ ) {
 					double px3, py3, pz3, a;
-					byte *o = &px[( y * PL_W + x ) * 4];
+					byte *o = &px[( y * mapW + x ) * 4];
 
-					PL_Point( ( x + 0.5 ) / PL_W, ( y + 0.5 ) / PL_H, &px3, &py3, &pz3 );
+					PL_Point( ( x + 0.5 ) / mapW, ( y + 0.5 ) / mapH, &px3, &py3, &pz3 );
 					a = PL_Light( L, px3, py3, pz3 );
 					o[0] = PL_Byte( a ); o[1] = PL_Byte( a * 0.82 ); o[2] = PL_Byte( a * 0.5 );
 				}
 			}
-			PL_Image( va( "%s_l", base ), px.data(), PL_W, PL_H, qfalse );
+			PL_Image( va( "%s_l", base ), px.data(), mapW, mapH, qfalse );
 		}
 		t.hLights = PL_Shader( va( "rpmod/pl_%08x_l", h ), va( "cull none\nnopicmip\nsort 13\n{\nmap %s_l\nblendFunc add\nrgbGen vertex\ndepthFunc equal\n}", base ) );
 	}

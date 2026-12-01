@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,7 @@ typedef struct {
 	unsigned	ringSeed;
 	vec3_t		color;				// a star's
 	float		corona, rays;
+	qboolean	small;				// its maps made small (the galaxy map's card)
 	std::string	look;				// the planet's maps made for this look (its key); "" not yet
 	qhandle_t	hSurface, hClouds, hLights, hRing, hAtmo;
 	qhandle_t	hModel, hShader;
@@ -86,9 +88,25 @@ typedef struct {
 	float		radius;
 	int			version;			// C1B3R's: counted up when it's changed (the ROSTER says)
 	vec4_t		spawn;
+	std::string	faction;			// whose it is ("": no one's)
 	std::vector<spThing_t>	things;
 	qhandle_t	hSky;
 } spSector_t;
+
+// who holds sectors (C1B3R's: made on the web pages)
+typedef struct {
+	std::string	name;
+	vec3_t		color;
+} spFaction_t;
+
+// where we are and what jump's under way, for the galaxy map
+typedef struct {
+	const spSector_t	*here;
+	std::string	dest;				// a jump's: calculated (state 1) or counted down (2)
+	int			state;
+	float		done;				// the calculation, 0 to 1
+	qboolean	docked, jumping;
+} sgNow_t;
 
 extern const char *spKindNames[SPT_KINDS];
 
@@ -107,8 +125,24 @@ void		SPB_Message( const char *text );
 void		SPB_Refresh( void );						// the sector's lines asked again (changed by us)
 void		SPB_CourseTo( const vec3_t at );			// the autopilot toward a point
 
+std::map<std::string, spSector_t>	&SPB_Sectors( void );
+std::map<std::string, spFaction_t>	&SPB_Factions( void );
+void		SPB_GalaxyNow( sgNow_t &now );
+void		SPB_HyperAsk( const char *sector );			// a jump there asked for; "" calls it off
+
+// cl_spacegalaxy.cpp: the galaxy map
+qboolean	SG_IsOpen( void );
+void		SG_Open( qboolean open );
+void		SG_Draw( void );
+void		SG_Mouse( int dx, int dy );
+void		SG_Wheel( qboolean up );
+qboolean	SG_Key( int key, qboolean down );
+void		SG_Forget( void );						// the renderer restarted
+
 // cl_spaceplanet.cpp: planets made from their settings, drawn as spheres; stars with a corona
 void		SPP_ReadColor( const std::string &hex, vec3_t out );
+qhandle_t	SPP_Shader( const char *name, const char *body );	// a shader of our own (a .shader file's body)
+double		SPP_Noise( double x, double y, double z, int octaves, unsigned seed );	// 0 to 1
 void		SPP_Forget( void );						// the renderer restarted: every planet's maps made again
 void		SPP_AddStars( const spSector_t *s, const vec3_t cam );	// into the background pass
 // the planets round the camera, each in a pass of its own (farthest first), view as the scene's; ghost: a

@@ -176,6 +176,7 @@ static struct {
 	std::map<std::string, spShip_t>		ships;
 	std::map<std::string, spSector_t>	sectors;
 	std::vector<spCatalog_t>			catalog;
+	std::map<std::string, spFaction_t>	factions;
 	qboolean	contentKnown;
 	int			listVersion;			// the sector list's, as C1B3R last said
 	qboolean	refreshing;				// the content asked again while flying (sectors made or removed)
@@ -251,9 +252,6 @@ static struct {
 	std::string	hyperDest;
 	int			lastBeep;				// the countdown's last second beeped
 	qboolean	cineEndHeard;			// the drop out of hyperspace's sound played
-	qboolean	galaxyOpen;
-	std::string	galaxyPick;				// the sector picked on it
-	float		cursorX, cursorY;		// the mouse's pointer on it
 
 	// the character left on the ground
 	int			groundHealth;
@@ -274,11 +272,9 @@ static struct {
 	int			nextContent;
 } sp;
 
-static void SP_GalaxyOpen( qboolean open );
 static void SP_RegisterLook( spLook_t &look );
 static void SP_LookFrame( void );
 static void SP_HyperAsk( const char *sector );
-static qboolean SP_GalaxyKey( int key );
 
 static httpRequest_t spContentHttp, spMapHttp, spLandHttp, spLookHttp, spSectorHttp;
 
@@ -516,6 +512,7 @@ static void SP_SectorDefaults( spSector_t &s, const std::string &id ) {
 	s.id = id;
 	s.name = id;
 	s.sky.clear();
+	s.faction.clear();
 	s.radius = 40000.0f;
 	s.galaxyX = s.galaxyY = 5.0f;
 	s.version = 0;
@@ -642,6 +639,7 @@ void SPB_ThingDefaults( spThing_t &t ) {
 	t.corona = 4.0f;
 	t.rays = 0.5f;
 	t.hSurface = t.hClouds = t.hLights = t.hRing = t.hAtmo = 0;
+	t.small = qfalse;
 	t.look.clear();
 }
 
@@ -654,8 +652,10 @@ static void SP_ReadContent( const char *answer, int what ) {
 
 	if ( what == 0 )
 		sp.ships.clear();
-	if ( what != 2 )
+	if ( what != 2 ) {
 		sp.catalog.clear();
+		sp.factions.clear();
+	}
 	while ( p && *p ) {
 		const char *end = strchr( ++p, '\n' );
 		std::string line( p, end ? end - p : strlen( p ) );
@@ -675,6 +675,15 @@ static void SP_ReadContent( const char *answer, int what ) {
 			continue;
 		if ( f[0] == "version" ) {
 			sp.listVersion = atoi( f[1].c_str() );
+			continue;
+		}
+		if ( f[0] == "faction" ) {
+			if ( f.size() >= 4 ) {
+				spFaction_t &fac = sp.factions[f[1]];
+
+				fac.name = f[2];
+				SPP_ReadColor( f[3], fac.color );
+			}
 			continue;
 		}
 		if ( f[0] == "catalog" ) {
@@ -778,6 +787,7 @@ static void SP_ReadContent( const char *answer, int what ) {
 			if ( k == "name" && f.size() > 3 ) s.name = f[3];
 			else if ( k == "sky" && f.size() > 3 ) s.sky = f[3];
 			else if ( k == "radius" && f.size() > 3 ) s.radius = (float)atof( f[3].c_str() );
+			else if ( k == "faction" && f.size() > 3 ) s.faction = f[3];
 			else if ( k == "version" && f.size() > 3 ) s.version = atoi( f[3].c_str() );
 			else if ( k == "galaxy" && f.size() > 4 ) {
 				s.galaxyX = (float)atof( f[3].c_str() );
@@ -898,7 +908,7 @@ static void SP_Stop( void ) {
 	sp.hyperEnd = 0;
 	sp.hyperStart = 0;
 	sp.hyperState = 0;
-	sp.galaxyOpen = qfalse;
+	SG_Open( qfalse );
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
@@ -1009,7 +1019,7 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.target = -1;
 	sp.jumpAt = 0;
 	sp.hyperState = 0;
-	sp.galaxyOpen = qfalse;
+	SG_Open( qfalse );
 	sp.hyperStart = 0;
 	sp.lastJump = -1;
 	sp.safeUntil = 0;
@@ -1135,7 +1145,7 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 		}
 	} else if ( !Q_stricmp( what, "hyper" ) && SP_Piloting() ) {
 		if ( !*arg1 )
-			SP_GalaxyOpen( (qboolean)!sp.galaxyOpen );
+			SG_Open( (qboolean)!SG_IsOpen() );
 		else if ( !Q_stricmp( arg1, "cancel" ) )
 			CL_SpaceNet_Hyper( "" );
 		else
@@ -1857,7 +1867,7 @@ static void SP_StartJump( void ) {
 	sp.hyperEnd = cls.realtime + SP_HYPER_MS;
 	sp.cineEndHeard = qfalse;
 	sp.hyperState = 0;
-	sp.galaxyOpen = qfalse;
+	SG_Open( qfalse );
 	sp.mapOpen = qfalse;
 	if ( ship && ship->sHyper )
 		S_StartLocalSound( ship->sHyper, CHAN_AUTO );
@@ -1959,7 +1969,7 @@ void CL_Space_Frame( void ) {
 		// in hyperspace: no poses (they'd be the old sector's) till C1B3R's SECTOR is in
 		if ( !sp.jumpAt )
 			CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
-		if ( sp.held[A_MOUSE1] && !sp.galaxyOpen && !SB_HoldsFire() && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
+		if ( sp.held[A_MOUSE1] && !SG_IsOpen() && !SB_HoldsFire() && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
 			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
 			SP_Shot( sp.ship );
 			CL_SpaceNet_Fire( sp.axis[0] );
@@ -2092,6 +2102,10 @@ void CL_Space_Target( const char *how ) {
 qboolean CL_Space_Wheel( int key ) {
 	if ( !( SP_Piloting() || ( sp.turret && sp.mode == SP_ABOARD ) ) )
 		return qfalse;
+	if ( SG_IsOpen() ) {
+		SG_Wheel( (qboolean)( key == A_MWHEELUP ) );
+		return qtrue;
+	}
 	if ( SP_Piloting() && SB_Wheel( key ) )
 		return qtrue;
 	if ( sp.zoom <= 0.0f )
@@ -2108,18 +2122,20 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 		return;
 	}
 	// building (an admin): its panel's keys and clicks, and its placing keys, first
-	if ( !sp.galaxyOpen && SB_KeyEvent( key, down ) ) {
+	if ( !SG_IsOpen() && SB_KeyEvent( key, down ) ) {
 		sp.held[key] = qfalse;
 		return;
 	}
 	sp.held[key] = down;
 	// the galaxy map open: its keys and clicks first
-	if ( down && sp.galaxyOpen && SP_GalaxyKey( key ) )
+	if ( SG_IsOpen() && SG_Key( key, down ) ) {
+		sp.held[key] = qfalse;
 		return;
-	if ( down && ( key == A_CAP_N || key == A_LOW_N ) && !sp.galaxyOpen )
+	}
+	if ( down && ( key == A_CAP_N || key == A_LOW_N ) && !SG_IsOpen() )
 		SB_Toggle();
 	if ( down && ( key == A_CAP_H || key == A_LOW_H ) && !sp.jumpAt )
-		SP_GalaxyOpen( qtrue );
+		SG_Open( qtrue );
 	if ( down && ( key == A_CAP_F || key == A_LOW_F ) )
 		SP_Dock();
 	if ( down && ( key == A_CAP_M || key == A_LOW_M ) )
@@ -2146,9 +2162,8 @@ void CL_Space_MouseEvent( int dx, int dy ) {
 	if ( !SP_Piloting() )
 		return;
 	// the galaxy map open: the mouse moves its pointer, not the ship
-	if ( sp.galaxyOpen ) {
-		sp.cursorX = Com_Clamp( 0.0f, (float)SCREEN_WIDTH, sp.cursorX + dx * 0.6f );
-		sp.cursorY = Com_Clamp( 0.0f, (float)SCREEN_HEIGHT, sp.cursorY + dy * 0.6f );
+	if ( SG_IsOpen() ) {
+		SG_Mouse( dx, dy );
 		return;
 	}
 	// the build panel's pointer (Tab)
@@ -2162,8 +2177,8 @@ void CL_Space_MouseEvent( int dx, int dy ) {
 
 void CL_Space_Escape( void ) {
 	// Esc closes what's open first: the galaxy map, the sector map
-	if ( sp.galaxyOpen ) {
-		SP_GalaxyOpen( qfalse );
+	if ( SG_IsOpen() ) {
+		SG_Open( qfalse );
 		return;
 	}
 	if ( SB_Escape() )
@@ -3484,89 +3499,6 @@ static void SP_DrawMap( void ) {
 	WG_TypedText( cx - half, cy + half - 14, half * 2, "M: close the map", dim, cls.menuFont, 0.45f, qtrue, qtrue );
 }
 
-// the galaxy map: the sectors where they lie, ours ringed, the one picked and the way there
-static float glxRect[3][4];			// its buttons, as last drawn: Calculate, Call off, Close
-
-static void SP_GalaxyAt( const spSector_t &s, float *x, float *y ) {
-	const float x0 = SCREEN_WIDTH * 0.5f - 200.0f, y0 = SCREEN_HEIGHT * 0.5f - 130.0f;
-
-	*x = x0 + Com_Clamp( 0.0f, 10.0f, s.galaxyX ) * 40.0f;
-	*y = y0 + 240.0f - Com_Clamp( 0.0f, 10.0f, s.galaxyY ) * 24.0f;
-}
-
-static float SP_HyperSeconds( const spSector_t *from, const spSector_t *to ) {
-	const float d = sqrtf( ( from->galaxyX - to->galaxyX ) * ( from->galaxyX - to->galaxyX ) + ( from->galaxyY - to->galaxyY ) * ( from->galaxyY - to->galaxyY ) );
-
-	return Q_min( 30.0f, 8.0f + 4.0f * d );		// as C1B3R works it out
-}
-
-static void SP_GalaxyButton( int i, float x, float y, float w, const char *label, qboolean on ) {
-	static const vec4_t back = { 0.1f, 0.25f, 0.4f, 0.9f }, off = { 0.08f, 0.1f, 0.14f, 0.8f }, edge = { 0.3f, 0.85f, 1.0f, 0.8f };
-	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.5f, 0.55f, 0.6f, 0.8f };
-
-	glxRect[i][0] = x; glxRect[i][1] = y; glxRect[i][2] = w; glxRect[i][3] = on ? 18.0f : 0.0f;
-	SCR_FillRect( x, y, w, 18, on ? back : off );
-	SCR_FillRect( x, y, w, 1, edge );
-	SCR_FillRect( x, y + 17, w, 1, edge );
-	WG_TypedText( x, y + 3, w, label, on ? white : dim, cls.menuFont, 0.5f, qtrue, qtrue );
-}
-
-static void SP_DrawGalaxy( void ) {
-	static const vec4_t back = { 0.0f, 0.02f, 0.06f, 0.92f }, edge = { 0.3f, 0.85f, 1.0f, 0.6f };
-	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
-	static const vec4_t planet = { 0.45f, 0.75f, 1.0f, 1.0f }, here = { 0.4f, 1.0f, 0.5f, 1.0f }, pick = { 1.0f, 0.85f, 0.3f, 1.0f };
-	const float cx = SCREEN_WIDTH * 0.5f, cy = SCREEN_HEIGHT * 0.5f;
-	auto picked = sp.sectors.find( sp.galaxyPick );
-
-	if ( !sp.galaxyOpen )
-		return;
-	SCR_FillRect( cx - 220, cy - 165, 440, 330, back );
-	SCR_FillRect( cx - 220, cy - 165, 440, 1, edge );
-	SCR_FillRect( cx - 220, cy + 164, 440, 1, edge );
-	WG_TypedText( cx - 220, cy - 160, 440, "Galaxy map", white, cls.menuFont, 0.75f, qtrue, qtrue );
-	// the way from here to the one picked
-	if ( sp.sector && picked != sp.sectors.end() && &picked->second != sp.sector ) {
-		float x0, y0, x1, y1;
-
-		SP_GalaxyAt( *sp.sector, &x0, &y0 );
-		SP_GalaxyAt( picked->second, &x1, &y1 );
-		SP_Line2D( x0, y0, x1, y1, 1.0f, pick );
-	}
-	for ( auto &it : sp.sectors ) {
-		const spSector_t &s = it.second;
-		const qboolean ours = (qboolean)( &s == sp.sector ), chosen = (qboolean)( it.first == sp.galaxyPick );
-		float x, y;
-
-		SP_GalaxyAt( s, &x, &y );
-		SCR_FillRect( x - 4, y - 4, 8, 8, ours ? here : chosen ? pick : planet );
-		if ( ours || chosen ) {
-			const float *c = ours ? here : pick;
-
-			SCR_FillRect( x - 8, y - 8, 16, 1, c );
-			SCR_FillRect( x - 8, y + 7, 16, 1, c );
-			SCR_FillRect( x - 8, y - 8, 1, 16, c );
-			SCR_FillRect( x + 7, y - 8, 1, 16, c );
-		}
-		WG_TypedText( x - 70, y + 9, 140, s.name.c_str(), ours ? here : chosen ? pick : dim, cls.menuFont, 0.45f, qtrue, qtrue );
-	}
-	// what's picked, and the buttons
-	{
-		const qboolean can = (qboolean)( picked != sp.sectors.end() && sp.sector && &picked->second != sp.sector && !sp.docked && !sp.jumpAt );
-		const char *line = picked == sp.sectors.end() ? "Click a planet (or Left and Right) to pick where to jump"
-			: &picked->second == sp.sector ? va( "%s: you are here", picked->second.name.c_str() )
-			: sp.docked ? "Undock first (F)"
-			: va( "%s: the jump takes about %i s to calculate, then 10 s", picked->second.name.c_str(), (int)SP_HyperSeconds( sp.sector, &picked->second ) );
-
-		WG_TypedText( cx - 210, cy + 118, 420, line, dim, cls.menuFont, 0.5f, qtrue, qtrue );
-		SP_GalaxyButton( 0, cx - 210, cy + 138, 136, "Calculate jump (Enter)", can );
-		SP_GalaxyButton( 1, cx - 68, cy + 138, 136, "Call off the jump", (qboolean)( sp.hyperState != 0 ) );
-		SP_GalaxyButton( 2, cx + 74, cy + 138, 136, "Close (H)", qtrue );
-	}
-	// the pointer
-	SCR_FillRect( sp.cursorX - 6, sp.cursorY - 0.5f, 12, 1.5f, white );
-	SCR_FillRect( sp.cursorX - 0.5f, sp.cursorY - 6, 1.5f, 12, white );
-}
-
 static void SP_HyperAsk( const char *sector ) {
 	auto se = sp.sectors.find( sector );
 
@@ -3578,74 +3510,8 @@ static void SP_HyperAsk( const char *sector ) {
 		SP_Message( "undock first (F)" );
 	} else {
 		CL_SpaceNet_Hyper( se->first.c_str() );
-		sp.galaxyOpen = qfalse;
+		SG_Open( qfalse );
 	}
-}
-
-static void SP_GalaxyOpen( qboolean open ) {
-	sp.galaxyOpen = open;
-	if ( open ) {
-		sp.cursorX = SCREEN_WIDTH * 0.5f;
-		sp.cursorY = SCREEN_HEIGHT * 0.5f;
-		sp.galaxyPick = sp.hyperState ? sp.hyperDest : "";
-		sp.mapOpen = qfalse;
-	}
-}
-
-// the galaxy map's keys and clicks: qtrue if it took the key
-static qboolean SP_GalaxyKey( int key ) {
-	if ( key == A_CAP_H || key == A_LOW_H ) {
-		SP_GalaxyOpen( qfalse );
-		return qtrue;
-	}
-	if ( key == A_ENTER || key == A_KP_ENTER ) {
-		if ( !sp.galaxyPick.empty() )
-			SP_HyperAsk( sp.galaxyPick.c_str() );
-		return qtrue;
-	}
-	if ( key == A_CURSOR_LEFT || key == A_CURSOR_RIGHT ) {
-		// round the sectors, west to east
-		std::vector<std::pair<float, std::string>> order;
-		size_t at = 0;
-
-		for ( auto &it : sp.sectors )
-			order.push_back( std::make_pair( it.second.galaxyX, it.first ) );
-		if ( order.empty() )
-			return qtrue;
-		std::sort( order.begin(), order.end() );
-		for ( size_t i = 0; i < order.size(); i++ )
-			if ( order[i].second == sp.galaxyPick )
-				at = i;
-		at = sp.galaxyPick.empty() ? 0 : ( at + ( key == A_CURSOR_RIGHT ? 1 : order.size() - 1 ) ) % order.size();
-		sp.galaxyPick = order[at].second;
-		return qtrue;
-	}
-	if ( key == A_MOUSE1 ) {
-		for ( int i = 0; i < 3; i++ ) {
-			const float *r = glxRect[i];
-
-			if ( r[3] > 0.0f && sp.cursorX >= r[0] && sp.cursorX <= r[0] + r[2] && sp.cursorY >= r[1] && sp.cursorY <= r[1] + r[3] ) {
-				if ( i == 0 )
-					SP_HyperAsk( sp.galaxyPick.c_str() );
-				else if ( i == 1 )
-					CL_SpaceNet_Hyper( "" );
-				else
-					SP_GalaxyOpen( qfalse );
-				return qtrue;
-			}
-		}
-		for ( auto &it : sp.sectors ) {
-			float x, y;
-
-			SP_GalaxyAt( it.second, &x, &y );
-			if ( fabsf( sp.cursorX - x ) < 14.0f && fabsf( sp.cursorY - y ) < 14.0f ) {
-				sp.galaxyPick = it.first;
-				return qtrue;
-			}
-		}
-		return qtrue;
-	}
-	return qfalse;
 }
 
 // the jump being calculated (a bar) or counted down (big): for the pilot and the crew alike
@@ -3879,8 +3745,10 @@ void CL_Space_Draw( void ) {
 		? "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V outside   B back   Esc leave the helm"
 		: "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V view   B back   Esc leave", dim, cls.menuFont, 0.42f, qfalse, qtrue );
 	SP_DrawMap();
-	SP_DrawGalaxy();
-	SB_Draw();
+	if ( SG_IsOpen() )
+		SG_Draw();
+	else
+		SB_Draw();
 }
 
 /*
@@ -3956,6 +3824,7 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 
 void CL_Space_RendererRestarted( void ) {
 	SPP_Forget();
+	SG_Forget();
 	if ( sp.contentKnown )
 		SP_Register();
 	sp.skyShown = qfalse;
@@ -3976,6 +3845,30 @@ For the build mode (cl_spacebuild.cpp)
 
 spSector_t *SPB_Sector( void ) {
 	return ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) ? sp.sector : NULL;
+}
+
+std::map<std::string, spSector_t> &SPB_Sectors( void ) {
+	return sp.sectors;
+}
+
+std::map<std::string, spFaction_t> &SPB_Factions( void ) {
+	return sp.factions;
+}
+
+void SPB_GalaxyNow( sgNow_t &now ) {
+	now.here = sp.sector;
+	now.dest = sp.hyperDest;
+	now.state = sp.hyperState;
+	now.done = sp.hyperState == 1 ? Com_Clamp( 0.0f, 1.0f, 1.0f - SP_HyperLeft() / (float)Q_max( 1, sp.hyperTotal ) ) : 1.0f;
+	now.docked = sp.docked;
+	now.jumping = (qboolean)( sp.jumpAt != 0 );
+}
+
+void SPB_HyperAsk( const char *sector ) {
+	if ( sector[0] )
+		SP_HyperAsk( sector );
+	else
+		CL_SpaceNet_Hyper( "" );
 }
 
 const std::vector<spCatalog_t> &SPB_Catalog( void ) {

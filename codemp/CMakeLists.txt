@@ -528,6 +528,7 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_space.cpp"
 		"${MPDir}/client/cl_spacebuild.cpp"
 		"${MPDir}/client/cl_spaceplanet.cpp"
+		"${MPDir}/client/cl_spacegalaxy.cpp"
 		"${MPDir}/client/cl_skycomposer.cpp"
 		"${MPDir}/client/cl_photomode.cpp"
 		"${MPDir}/client/cl_worlditems.cpp"
