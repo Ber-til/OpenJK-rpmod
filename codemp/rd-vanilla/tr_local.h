@@ -1466,6 +1466,7 @@ qboolean	RE_ModelFlatNormals( const char *name );	// OpenJK-rpmod
 void		RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int count );
 void		RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void		RE_MakeShader( const char *text );
+qboolean	RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );	// OpenJK-rpmod
 
 void    	R_Init( void );
 

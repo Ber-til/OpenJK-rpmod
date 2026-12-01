@@ -1804,3 +1804,30 @@ void R_InitImages( void )
 
 	vk_update_post_process_pipelines();
 }
+/*
+================
+RE_CreateImageRGBA
+
+OpenJK-rpmod: an image of the client's own (space's planets), from its pixels; made already, it's kept
+================
+*/
+qboolean RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge ) {
+	image_t *image;
+	byte *copy;
+
+	if ( !name || !name[0] || !rgba || width <= 0 || height <= 0 || ( width & ( width - 1 ) ) || ( height & ( height - 1 ) )
+		|| strlen( name ) >= MAX_QPATH ) {
+		return qfalse;
+	}
+	for ( image = hashTable[generateHashValue( name )]; image; image = image->next ) {
+		if ( !Q_stricmp( name, image->imgName ) )
+			return qtrue;
+	}
+	// the upload may scale it in place: a copy of the client's pixels
+	copy = (byte *)Z_Malloc( width * height * 4, TAG_TEMP_IMAGE );
+	memcpy( copy, rgba, width * height * 4 );
+	image = R_CreateImage( name, copy, width, height, (imgFlags_t)( IMGFLAG_MIPMAP | IMGFLAG_NO_COMPRESSION
+		| ( clampToEdge ? IMGFLAG_CLAMPTOEDGE : 0 ) ) );
+	Z_Free( copy );
+	return (qboolean)( image != NULL );
+}

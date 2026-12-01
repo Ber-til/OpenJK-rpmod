@@ -416,11 +416,7 @@ void SPB_RegisterThing( spThing_t &t ) {
 			t.hModel = re->RegisterModel( t.asset.c_str() );
 			break;
 		case SPT_PLANET:
-			// the menu's planets: their first frames wipe in from a hologram; the last is the planet itself
-			t.hShader = re->RegisterShaderNoMip( va( "%s%02i", t.asset.c_str(), SP_PLANET_FRAMES ) );
-			break;
-		case SPT_STAR:
-			t.hShader = re->RegisterShader( t.asset.c_str() );
+			t.look.clear();		// its maps made when it's first drawn (cl_spaceplanet.cpp)
 			break;
 		case SPT_FIELD:
 			for ( const std::string &m : t.models )
@@ -528,6 +524,65 @@ static void SP_SectorDefaults( spSector_t &s, const std::string &id ) {
 	s.hSky = 0;
 }
 
+// a thing's setting, key=value (its line's, or the catalog's for a planet type)
+void SPB_ReadExtra( spThing_t &t, const std::string &k, const std::string &v ) {
+	if ( k == "dock" ) t.dock = (float)atof( v.c_str() );
+	else if ( k == "size" ) t.size = (float)atof( v.c_str() );
+	else if ( k == "shape" ) t.shape = v;
+	else if ( k == "count" ) t.count = Com_Clampi( 0, 1000, atoi( v.c_str() ) );
+	else if ( k == "seed" ) t.seed = (unsigned)strtoul( v.c_str(), NULL, 10 );
+	else if ( k == "spread" ) t.spread = (float)atof( v.c_str() );
+	else if ( k == "min" ) t.minScale = (float)atof( v.c_str() );
+	else if ( k == "max" ) t.maxScale = (float)atof( v.c_str() );
+	else if ( k == "name" ) t.name = v;
+	else if ( k == "type" ) t.type = v;
+	else if ( k == "colors" ) {
+		size_t at = 0;
+
+		t.numColors = 0;
+		while ( at < v.size() && t.numColors < 3 ) {
+			size_t comma = v.find( ',', at );
+
+			if ( comma == std::string::npos )
+				comma = v.size();
+			SPP_ReadColor( v.substr( at, comma - at ), t.colors[t.numColors++] );
+			at = comma + 1;
+		}
+	}
+	else if ( k == "clouds" ) t.clouds = (float)atof( v.c_str() );
+	else if ( k == "cloudColor" ) SPP_ReadColor( v, t.cloudColor );
+	else if ( k == "atmosphere" ) SPP_ReadColor( v, t.atmoColor );
+	else if ( k == "atmoStrength" ) t.atmoStrength = (float)atof( v.c_str() );
+	else if ( k == "atmoSize" ) t.atmoSize = (float)atof( v.c_str() );
+	else if ( k == "lights" ) t.lights = (float)atof( v.c_str() );
+	else if ( k == "rings" ) t.rings = (qboolean)( v == "on" );
+	else if ( k == "ringInner" ) t.ringInner = (float)atof( v.c_str() );
+	else if ( k == "ringOuter" ) t.ringOuter = (float)atof( v.c_str() );
+	else if ( k == "ringColor" ) SPP_ReadColor( v, t.ringColor );
+	else if ( k == "ringTilt" ) t.ringTilt = (float)atof( v.c_str() );
+	else if ( k == "ringSeed" ) t.ringSeed = (unsigned)strtoul( v.c_str(), NULL, 10 );
+	else if ( k == "tilt" ) t.tilt = (float)atof( v.c_str() );
+	else if ( k == "spin" ) t.spin = (float)atof( v.c_str() );
+	else if ( k == "color" ) SPP_ReadColor( v, t.color );
+	else if ( k == "corona" ) t.corona = (float)atof( v.c_str() );
+	else if ( k == "rays" ) t.rays = (float)atof( v.c_str() );
+	else if ( k == "mode" ) t.npcMode = v;
+	else if ( k == "respawn" ) t.respawn = (float)atof( v.c_str() );
+	else if ( k == "models" ) {
+		size_t at = 0;
+
+		while ( at <= v.size() ) {
+			size_t comma = v.find( ',', at );
+
+			if ( comma == std::string::npos )
+				comma = v.size();
+			if ( comma > at )
+				t.models.push_back( v.substr( at, comma - at ) );
+			at = comma + 1;
+		}
+	}
+}
+
 // a thing's line: thing <num> <kind> <asset> x y z pitch yaw roll scale solid <key=value>... (f[3] on)
 static void SP_ReadThing( spSector_t &s, const std::vector<std::string> &f ) {
 	spThing_t t;
@@ -549,6 +604,18 @@ static void SP_ReadThing( spSector_t &s, const std::vector<std::string> &f ) {
 	}
 	t.scale = (float)atof( f[12].c_str() );
 	t.solid = (float)atof( f[13].c_str() );
+	SPB_ThingDefaults( t );
+	for ( size_t i = 14; i < f.size(); i++ ) {
+		const size_t eq = f[i].find( '=' );
+
+		if ( eq != std::string::npos )
+			SPB_ReadExtra( t, f[i].substr( 0, eq ), f[i].substr( eq + 1 ) );
+	}
+	s.things.push_back( t );
+}
+
+// a thing's settings as they are till its line says otherwise
+void SPB_ThingDefaults( spThing_t &t ) {
 	t.dock = t.size = 0.0f;
 	t.shape = "sphere";
 	t.count = 1;
@@ -558,40 +625,24 @@ static void SP_ReadThing( spSector_t &s, const std::vector<std::string> &f ) {
 	t.respawn = 0.0f;
 	t.hModel = t.hShader = 0;
 	t.bound = 0.0f;
-	for ( size_t i = 14; i < f.size(); i++ ) {
-		const size_t eq = f[i].find( '=' );
-		std::string k, v;
-
-		if ( eq == std::string::npos )
-			continue;
-		k = f[i].substr( 0, eq );
-		v = f[i].substr( eq + 1 );
-		if ( k == "dock" ) t.dock = (float)atof( v.c_str() );
-		else if ( k == "size" ) t.size = (float)atof( v.c_str() );
-		else if ( k == "shape" ) t.shape = v;
-		else if ( k == "count" ) t.count = Com_Clampi( 0, 1000, atoi( v.c_str() ) );
-		else if ( k == "seed" ) t.seed = (unsigned)strtoul( v.c_str(), NULL, 10 );
-		else if ( k == "spread" ) t.spread = (float)atof( v.c_str() );
-		else if ( k == "min" ) t.minScale = (float)atof( v.c_str() );
-		else if ( k == "max" ) t.maxScale = (float)atof( v.c_str() );
-		else if ( k == "name" ) t.name = v;
-		else if ( k == "mode" ) t.npcMode = v;
-		else if ( k == "respawn" ) t.respawn = (float)atof( v.c_str() );
-		else if ( k == "models" ) {
-			size_t at = 0;
-
-			while ( at <= v.size() ) {
-				size_t comma = v.find( ',', at );
-
-				if ( comma == std::string::npos )
-					comma = v.size();
-				if ( comma > at )
-					t.models.push_back( v.substr( at, comma - at ) );
-				at = comma + 1;
-			}
-		}
-	}
-	s.things.push_back( t );
+	t.type = "terran";
+	t.numColors = 0;
+	t.clouds = t.lights = t.atmoStrength = 0.0f;
+	t.atmoSize = 0.08f;
+	VectorSet( t.cloudColor, 1, 1, 1 );
+	VectorSet( t.atmoColor, 0.45f, 0.7f, 1.0f );
+	t.rings = qfalse;
+	t.ringInner = 1.4f;
+	t.ringOuter = 2.3f;
+	t.ringTilt = t.tilt = 0.0f;
+	t.spin = 1.0f;
+	t.ringSeed = 1;
+	VectorSet( t.ringColor, 0.78f, 0.72f, 0.6f );
+	VectorSet( t.color, 1.0f, 0.92f, 0.66f );
+	t.corona = 4.0f;
+	t.rays = 0.5f;
+	t.hSurface = t.hClouds = t.hLights = t.hRing = t.hAtmo = 0;
+	t.look.clear();
 }
 
 // the content's lines: <ship|sector|component> <id> <key> <values...>, a sector's things, the catalog;
@@ -628,8 +679,13 @@ static void SP_ReadContent( const char *answer, int what ) {
 		}
 		if ( f[0] == "catalog" ) {
 			if ( f.size() >= 5 ) {
-				spCatalog_t c = { f[1], f[2], f[3], (float)atof( f[4].c_str() ) };
+				spCatalog_t c;
 
+				c.kind = f[1];
+				c.label = f[2];
+				c.path = f[3];
+				c.size = (float)atof( f[4].c_str() );
+				c.extra.assign( f.begin() + 5, f.end() );	// a planet type's look: key=value
 				sp.catalog.push_back( c );
 			}
 			continue;
@@ -2638,20 +2694,10 @@ static void SP_AddFar( const vec3_t at, float size, qhandle_t shader, const vec3
 
 // the far things round the camera: the sector's sky, its stars (a glow round each), its planets
 static void SP_AddBackground( const vec3_t cam ) {
-	static const byte full[4] = { 255, 255, 255, 255 }, halo[4] = { 255, 255, 255, 50 };
-
 	if ( !sp.sector )
 		return;
 	SP_AddBox( NULL, sp.sector->hSky );
-	for ( const spThing_t &t : sp.sector->things ) {
-		if ( t.kind == SPT_STAR ) {
-			SP_AddFar( t.pos, t.size * 2.0f, t.hShader, cam, halo );
-			SP_AddFar( t.pos, t.size, t.hShader, cam, full );
-		}
-	}
-	for ( const spThing_t &t : sp.sector->things )
-		if ( t.kind == SPT_PLANET )
-			SP_AddFar( t.pos, t.size, t.hShader, cam, full );
+	SPP_AddStars( sp.sector, cam );		// the planets are passes of their own (SPP_RenderPlanets)
 }
 
 // a line between two points, squeezed like everything else
@@ -3175,6 +3221,12 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 		SP_AddSprite( far, cam, SP_FAR * 3.0f, cls.whiteShader, black );
 	}
 	re->RenderScene( &view );
+	if ( !( SP_InCinematic() && cls.realtime - sp.hyperStart >= SP_DEPART_MS ) ) {
+		vec3_t ghostPos;
+		spThing_t *ghost = SP_Piloting() ? SB_GhostPlanet( ghostPos ) : NULL;
+
+		SPP_RenderPlanets( sp.sector, cam, &view, ghost, ghostPos, qfalse );
+	}
 	re->ClearScene();
 	SP_AddObjects( cam, -1 );
 	if ( SP_Piloting() && ( sp.mode == SP_ABOARD || !sp.cockpit || SP_LookBack() || SP_InCinematic() ) && sp.ship ) {
@@ -3894,6 +3946,7 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 	re->ext.SkySceneMark();
 	SP_AddBackground( cam );
 	re->ext.RenderSkyScene( &sky );
+	SPP_RenderPlanets( sp.sector, cam, &sky, NULL, vec3_origin, qtrue );
 	re->ext.SkySceneMark();
 	SP_AddObjects( cam, sp.atHelm ? -1 : sp.id );
 	sky.rdflags |= RDF_SKYKEEPCOLOR;
@@ -3902,6 +3955,7 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 }
 
 void CL_Space_RendererRestarted( void ) {
+	SPP_Forget();
 	if ( sp.contentKnown )
 		SP_Register();
 	sp.skyShown = qfalse;

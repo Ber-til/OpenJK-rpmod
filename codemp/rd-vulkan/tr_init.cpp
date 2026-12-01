@@ -1535,6 +1535,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod
 	re.ext.MakeSpriteShader					= RE_MakeSpriteShader;	// OpenJK-rpmod
 	re.ext.MakeShader						= RE_MakeShader;		// OpenJK-rpmod
+	re.ext.CreateImageRGBA					= RE_CreateImageRGBA;	// OpenJK-rpmod
 	re.ext.BrushModel						= RE_BrushModel;		// OpenJK-rpmod
 	re.ext.FreeBrushModel					= RE_FreeBrushModel;
 	re.ext.ModelFlatNormals					= RE_ModelFlatNormals;	// OpenJK-rpmod

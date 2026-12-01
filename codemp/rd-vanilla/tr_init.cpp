@@ -171,8 +171,8 @@ cvar_t	*r_aspectCorrectFonts;
 
 // the limits apply to the sum of all scenes in a frame --
 // the main view, all the 3D icons, etc
-#define	DEFAULT_MAX_POLYS		600
-#define	DEFAULT_MAX_POLYVERTS	3000
+#define	DEFAULT_MAX_POLYS		12000		// OpenJK-rpmod: space's planets are drawn as polygons (was 600)
+#define	DEFAULT_MAX_POLYVERTS	60000		// (was 3000)
 cvar_t	*r_maxpolys;
 cvar_t	*r_maxpolyverts;
 int		max_polys;
@@ -2231,6 +2231,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod
 	re.ext.MakeSpriteShader					= RE_MakeSpriteShader;	// OpenJK-rpmod
 	re.ext.MakeShader						= RE_MakeShader;		// OpenJK-rpmod
+	re.ext.CreateImageRGBA					= RE_CreateImageRGBA;	// OpenJK-rpmod
 	re.ext.BrushModel						= RE_BrushModel;		// OpenJK-rpmod
 	re.ext.FreeBrushModel					= RE_FreeBrushModel;
 	re.ext.ModelFlatNormals					= RE_ModelFlatNormals;	// OpenJK-rpmod

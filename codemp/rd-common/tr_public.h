@@ -351,6 +351,10 @@ typedef struct refexport_s {
 		// a shader the client writes itself (Force Sense's auras): text is its name and then its braced
 		// body, as in a .shader file; until the shaders are loaded again. NULL on renderers without it
 		void				(*MakeShader)							( const char *text );
+		// space's planets: an image of the client's own, made from width x height RGBA pixels (powers of two),
+		// named name (begin it with '*' and no '/': kept till the renderer restarts, never dropped between
+		// maps); a shader of MakeShader's maps it by that name. Made already: left as it is. qfalse if not made
+		qboolean			(*CreateImageRGBA)						( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );
 	} ext;
 
 } refexport_t;

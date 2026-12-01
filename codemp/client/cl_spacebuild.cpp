@@ -88,6 +88,11 @@ static struct {
 
 	// Sector
 	char		name[48], newName[48], thingName[33];
+	// a planet being placed: its look (its type's to start with: the catalog's)
+	float		plClouds, plLights, plAtmo, plRingOuter, plTilt;
+	qboolean	plRings;
+	unsigned	plSeed;
+	std::string	plType;
 	int			focus;				// the field typed in: 1 the name, 2 a new sector's, 3 a thing's, 0 none
 	int			sky;
 	float		radius, galaxyX, galaxyY;
@@ -258,6 +263,40 @@ static void SB_UpdateGhost( void ) {
 	} else if ( !entries.empty() ) {
 		g.asset = entries[Com_Clampi( 0, (int)entries.size() - 1, sb.pick[sb.kind] )]->path;
 	}
+	if ( kind == SPT_PLANET ) {
+		// its type's look (the catalog's), then what's set here
+		const spCatalog_t *c = entries.empty() ? NULL : entries[Com_Clampi( 0, (int)entries.size() - 1, sb.pick[sb.kind] )];
+
+		SPB_ThingDefaults( g );
+		g.kind = kind;
+		g.asset = g.type = c ? c->path : "terran";
+		if ( c ) {
+			for ( const std::string &kv : c->extra ) {
+				const size_t eq = kv.find( '=' );
+
+				if ( eq != std::string::npos )
+					SPB_ReadExtra( g, kv.substr( 0, eq ), kv.substr( eq + 1 ) );
+			}
+		}
+		if ( sb.plType != g.type ) {
+			// another type: its own look to start from
+			sb.plType = g.type;
+			sb.plClouds = g.clouds;
+			sb.plLights = g.lights;
+			sb.plAtmo = g.atmoStrength;
+			sb.size = c ? c->size : sb.size;
+		}
+		g.clouds = sb.plClouds;
+		g.lights = sb.plLights;
+		g.atmoStrength = sb.plAtmo;
+		g.rings = sb.plRings;
+		g.ringOuter = sb.plRingOuter;
+		g.tilt = sb.plTilt;
+		g.ringTilt = sb.plTilt;
+		g.seed = sb.plSeed;
+		g.ringSeed = sb.plSeed;
+		g.name = sb.thingName;
+	}
 	g.scale = sb.scale;
 	g.size = sb.size;
 	g.dock = sb.dock;
@@ -266,7 +305,8 @@ static void SB_UpdateGhost( void ) {
 	g.spread = sb.spread;
 	g.minScale = sb.minScale;
 	g.maxScale = sb.maxScale;
-	g.seed = sb.seed;
+	if ( kind != SPT_PLANET )
+		g.seed = sb.seed;
 	g.solid = sb.solid ? 1.0f : 0.0f;
 	key = va( "%i|%s|%s|%g|%i|%g|%g|%g|%u|%i", kind, g.asset.c_str(), g.models.empty() ? "" : g.models[0].c_str(), g.scale,
 		g.count, g.spread, g.minScale, g.maxScale, g.seed, sb.shape );
@@ -379,7 +419,14 @@ static void SB_Place( void ) {
 		CL_Presence_Json( f, sb.thingName );
 		f += "}";
 		break;
-	case SPT_PLANET: case SPT_STAR:
+	case SPT_PLANET:
+		f += va( ",\"extra\":{\"size\":%g,\"seed\":%u,\"ringSeed\":%u,\"clouds\":%g,\"lights\":%g,\"atmoStrength\":%g,"
+			"\"rings\":\"%s\",\"ringOuter\":%g,\"tilt\":%g,\"ringTilt\":%g,\"name\":", sb.size, sb.plSeed, sb.plSeed,
+			sb.plClouds, sb.plLights, sb.plAtmo, sb.plRings ? "on" : "off", sb.plRingOuter, sb.plTilt, sb.plTilt );
+		CL_Presence_Json( f, sb.thingName );
+		f += "}";
+		break;
+	case SPT_STAR:
 		f += va( ",\"extra\":{\"size\":%g,\"name\":", sb.size );
 		CL_Presence_Json( f, sb.thingName );
 		f += "}";
@@ -472,6 +519,9 @@ void SB_Toggle( void ) {
 		sb.solid = qtrue;
 		sb.distance = 2000.0f;
 		sb.seed = (unsigned)Com_Milliseconds() | 1u;
+		sb.plSeed = sb.seed * 2654435761u;
+		sb.plRingOuter = 2.3f;
+		sb.plTilt = 15.0f;
 	}
 	sb.ghostKey.clear();
 	SPB_Message( "building: Tab for the panel, Mouse1 or Enter places, N closes" );
@@ -650,7 +700,7 @@ void SB_AddScene( const vec3_t cam ) {
 			return;
 		}
 		if ( t->kind == SPT_PLANET || t->kind == SPT_STAR )
-			SPB_AddFar( pos, t->size, t->hShader, cam, 140 );
+			SPB_AddMarker( pos, 300.0f, cam, ghostMark );
 		else if ( t->hModel )
 			SPB_AddModel( t->hModel, pos, ang, t->scale, cam, 130 );
 		else
@@ -664,9 +714,14 @@ void SB_AddScene( const vec3_t cam ) {
 	case SPT_ASTEROID: case SPT_DEBRIS: case SPT_STATION:
 		SPB_AddModel( g.hModel, pos, ang, sb.scale, cam, 130 );
 		break;
-	case SPT_PLANET: case SPT_STAR:
-		SPB_AddFar( pos, sb.size, g.hShader, cam, 140 );
+	case SPT_PLANET:
+		break;		// drawn as a planet (SB_GhostPlanet)
+	case SPT_STAR: {
+		const byte starMark[4] = { 255, 235, 170, 200 };
+
+		SPB_AddMarker( pos, 600.0f, cam, starMark );
 		break;
+	}
 	case SPT_FIELD: {
 		// its rocks round where it would go (made round the middle; moved here as drawn)
 		const float yaw = DEG2RAD( ang[YAW] ), c = cosf( yaw ), s = sinf( yaw );
@@ -747,7 +802,30 @@ static float SB_DrawPlace( float y ) {
 			y += SB_ROW;
 		}
 		break;
-	case SPT_PLANET: case SPT_STAR:
+	case SPT_PLANET:
+		SB_Num( y, "Size", &sb.size, 1000.0f, 100.0f, 60000.0f, va( "%.0f", sb.size ) );
+		y += SB_ROW;
+		SB_Num( y, "Clouds", &sb.plClouds, 0.1f, 0.0f, 1.0f, va( "%.0f%%", sb.plClouds * 100.0f ) );
+		y += SB_ROW;
+		SB_Num( y, "Night lights", &sb.plLights, 0.1f, 0.0f, 1.0f, va( "%.0f%%", sb.plLights * 100.0f ) );
+		y += SB_ROW;
+		SB_Num( y, "Atmosphere", &sb.plAtmo, 0.1f, 0.0f, 1.0f, va( "%.0f%%", sb.plAtmo * 100.0f ) );
+		y += SB_ROW;
+		SB_Label( y, "Rings" );
+		if ( SB_Button( SB_X + 92, y, SB_W - 100, sb.plRings ? "Yes" : "No", sb.plRings, NULL ) )
+			sb.plRings = (qboolean)!sb.plRings;
+		y += SB_ROW;
+		if ( sb.plRings ) {
+			SB_Num( y, "Ring width", &sb.plRingOuter, 0.1f, 1.6f, 6.0f, va( "%.1fx", sb.plRingOuter ) );
+			y += SB_ROW;
+		}
+		SB_Num( y, "Tilt", &sb.plTilt, 5.0f, -90.0f, 90.0f, va( "%.0f", sb.plTilt ) );
+		y += SB_ROW;
+		if ( SB_Button( SB_X + 92, y, SB_W - 100, "Another look", qfalse, NULL ) )
+			sb.plSeed = sb.plSeed * 1664525u + 1013904223u;
+		y += SB_ROW;
+		break;
+	case SPT_STAR:
 		SB_Num( y, "Size", &sb.size, 1000.0f, 100.0f, 60000.0f, va( "%.0f", sb.size ) );
 		y += SB_ROW;
 		break;
@@ -1027,4 +1105,15 @@ void SB_Draw( void ) {
 		re->SetColor( NULL );
 		re->DrawStretchPic( sb.cursorX, sb.cursorY, 32, 32, 0, 0, 1, 1, cls.cursorShader );
 	}
+}
+
+// the planet being placed, where it would go (drawn by the planets' passes, as a planet is)
+spThing_t *SB_GhostPlanet( vec3_t pos ) {
+	vec3_t ang;
+
+	if ( !SB_IsOpen() || sb.moving || SB_Kind() != SPT_PLANET || !SB_GhostPose( pos, ang ) )
+		return NULL;
+	SB_UpdateGhost();
+	VectorCopy( pos, sb.ghost.pos );
+	return &sb.ghost;
 }

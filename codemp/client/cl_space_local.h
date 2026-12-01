@@ -54,6 +54,20 @@ typedef struct {
 	std::string	name;				// what it's called on the maps (a planet's, a star's, a station's; an NPC's)
 	std::string	npcMode;			// an NPC's (count is how many C1B3R keeps), and seconds before one's put back
 	float		respawn;
+	// a planet (generated: cl_spaceplanet.cpp) and a star; colours 0 to 1
+	std::string	type;				// terran ocean forest desert ice lava gas barren city toxic
+	vec3_t		colors[3];
+	int			numColors;
+	float		clouds, atmoStrength, atmoSize, lights;
+	vec3_t		cloudColor, atmoColor;
+	qboolean	rings;
+	float		ringInner, ringOuter, ringTilt, tilt, spin;
+	vec3_t		ringColor;
+	unsigned	ringSeed;
+	vec3_t		color;				// a star's
+	float		corona, rays;
+	std::string	look;				// the planet's maps made for this look (its key); "" not yet
+	qhandle_t	hSurface, hClouds, hLights, hRing, hAtmo;
 	qhandle_t	hModel, hShader;
 	std::vector<qhandle_t>	hRocks;
 	std::vector<spRock_t>	rocks;
@@ -63,6 +77,7 @@ typedef struct {
 typedef struct {
 	std::string	kind, label, path;
 	float		size;				// a model's radius at scale 1, or a planet's or star's size to start from
+	std::vector<std::string>	extra;	// a planet type's look (key=value, as a thing's)
 } spCatalog_t;
 
 typedef struct {
@@ -83,6 +98,8 @@ const std::vector<spCatalog_t> &SPB_Catalog( void );
 void		SPB_Ships( std::vector<std::string> &ids, std::vector<std::string> &names );	// ships an NPC can be
 qboolean	SPB_Pose( vec3_t pos, vec3_t ang, vec3_t axis[3] );	// the ship we fly (qfalse: not piloting)
 void		SPB_RegisterThing( spThing_t &t );			// its models or shader; a field's rocks made
+void		SPB_ThingDefaults( spThing_t &t );
+void		SPB_ReadExtra( spThing_t &t, const std::string &k, const std::string &v );	// a key=value setting
 void		SPB_AddModel( qhandle_t model, const vec3_t pos, const vec3_t ang, float scale, const vec3_t cam, int alpha );
 void		SPB_AddFar( const vec3_t at, float size, qhandle_t shader, const vec3_t cam, int alpha );
 void		SPB_AddMarker( const vec3_t at, float radius, const vec3_t cam, const byte *rgba );
@@ -90,8 +107,17 @@ void		SPB_Message( const char *text );
 void		SPB_Refresh( void );						// the sector's lines asked again (changed by us)
 void		SPB_CourseTo( const vec3_t at );			// the autopilot toward a point
 
+// cl_spaceplanet.cpp: planets made from their settings, drawn as spheres; stars with a corona
+void		SPP_ReadColor( const std::string &hex, vec3_t out );
+void		SPP_Forget( void );						// the renderer restarted: every planet's maps made again
+void		SPP_AddStars( const spSector_t *s, const vec3_t cam );	// into the background pass
+// the planets round the camera, each in a pass of its own (farthest first), view as the scene's; ghost: a
+// planet being placed (build mode), at ghostPos, or NULL
+void		SPP_RenderPlanets( const spSector_t *s, const vec3_t cam, refdef_t *view, spThing_t *ghost, const vec3_t ghostPos, qboolean skyScene );
+
 // cl_spacebuild.cpp
 qboolean	SB_IsOpen( void );
+spThing_t	*SB_GhostPlanet( vec3_t pos );			// the planet being placed, NULL none
 void		SB_Toggle( void );
 void		SB_Close( void );
 qboolean	SB_KeyEvent( int key, qboolean down );		// qtrue: taken (not flown with)
