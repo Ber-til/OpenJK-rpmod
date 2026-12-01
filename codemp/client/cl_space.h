@@ -22,6 +22,8 @@ void		CL_Space_KeyEvent( int key, qboolean down );
 qboolean	CL_Space_Wheel( int key );						// a gunner's view zoomed by the wheel: qtrue if taken
 void		CL_Space_MouseEvent( int dx, int dy );
 void		CL_Space_Escape( void );
+qboolean	CL_Space_BuildTyping( void );					// building: a name typed in, or a number
+void		CL_Space_BuildChar( int ch );
 void		CL_Space_RendererRestarted( void );
 void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	// /space launch|leave
 int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
@@ -35,6 +37,7 @@ void		CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t v
 void		CL_Space_Status( float hull, float shield, float heat, qboolean overheated );	// our own ship's, 0 to 1 (heat -1: no weapon)
 void		CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed );
 void		CL_Space_Hit( int target, const vec3_t pos, qboolean down );
+void		CL_Space_Versions( int listVersion, int sectorVersion );	// the ROSTER's: the sector list's, and our sector's
 void		CL_Space_Roster( int id, const char *ship, const char *name, int kind, int item, int look );	// kind: 0 a player's, 1 a passive NPC, 2 an aggressive one
 // a ship type's model and its skins (C1B3R's content): for the Inventory's Looks; 0 skins, "" model if unknown
 const char	*CL_Space_ShipModel( const char *type );

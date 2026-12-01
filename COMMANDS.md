@@ -262,7 +262,8 @@ The console commands, keys and settings this client adds. What each feature does
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
 - `/space helm [ship]` on a ship map takes its helm, flying that ship of yours (any type: the map is its inside; Use at the helm spot does it too, and asks you to pick one if you have ships); `/space land` aboard brings the ship back; `/space turret` at a turret spot aboard mans it, or lets it go (Use does it too); `/space mark` prints your spot and facing as a helm or turret line for a ship file
 - `/space fire` fires one shot of your ship's guns (Mouse1 holds them down), for a bind, as the guns' refire and heat allow
-- `/space dock` docks at the sector's station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the station
+- `/space dock` docks at the nearest station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the nearest station
+- `/space build` (RPMod admins) opens or closes the build panel, to build the sector you fly in (N)
 - `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off
 - `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the right mouse button, Backspace)
 - `/space npc spawn <ship> [passive|aggressive] [count] [name]` (RPMod admins) puts NPC ships ahead of you; `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them

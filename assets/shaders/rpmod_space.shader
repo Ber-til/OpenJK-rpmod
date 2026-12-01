@@ -17,3 +17,15 @@ rpmod/hyperspace
 		tcMod turb 0 0.25 0 0.25
 	}
 }
+
+// space's own sky: stars only, no planet or nebula (the base game's space sky has planets painted in).
+// A sector's planets are placed in it; this is every sector's sky unless it's given another
+textures/skies/rpmod_stars
+{
+	qer_editorimage	textures/skies/rpmod_stars_ft
+	surfaceparm	sky
+	surfaceparm	noimpact
+	surfaceparm	nomarks
+	q3map_nolightmap
+	skyParms	textures/skies/rpmod_stars 512 -
+}

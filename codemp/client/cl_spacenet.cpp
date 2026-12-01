@@ -32,14 +32,15 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		4			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER
+#define SN_VERSION		5			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER;
+									// 5: built sectors (their versions in ROSTER, IMPACT events)
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
 enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11, SN_HYPER = 12 };
-enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3 };
+enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3, SN_E_IMPACT = 4 };
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
 #define SN_POSE_MS		33			// poses 30 a second
@@ -183,7 +184,7 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
 			const uint32_t number = SN_Get32( q );
 			const int kind = q[4];
-			const int size = kind == SN_E_BOLT ? 30 : 14;
+			const int size = kind == SN_E_BOLT ? 30 : kind == SN_E_IMPACT ? 12 : 14;
 			qboolean seen = qfalse;
 			vec3_t pos, dir;
 
@@ -196,8 +197,11 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 				sn.seenEvents[sn.seenAt] = number;
 				sn.seenAt = ( sn.seenAt + 1 ) % SN_SEEN_EVENTS;
 				for ( int k = 0; k < 3; k++ )
-					pos[k] = SN_GetF( q + 2 + k * 4 );
-				if ( kind == SN_E_BOLT ) {
+					pos[k] = SN_GetF( q + ( kind == SN_E_IMPACT ? 0 : 2 ) + k * 4 );
+				if ( kind == SN_E_IMPACT ) {
+					// a bolt on something solid: a spark where it struck, no ship hurt
+					CL_Space_Hit( -1, pos, qfalse );
+				} else if ( kind == SN_E_BOLT ) {
 					for ( int k = 0; k < 3; k++ )
 						dir[k] = SN_GetF( q + 14 + k * 4 );
 					CL_Space_Bolt( SN_Get16( q ), pos, dir, SN_GetF( q + 26 ) );
@@ -212,8 +216,15 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		break;
 	}
 	case SN_ROSTER: {
+		// the sector list's version u32, our sector's u32, count u8, then the ships
 		const uint8_t *q = p + SN_HEADER, *end = q + plen;
-		const int count = plen >= 1 ? *q++ : 0;
+		int count = 0;
+
+		if ( plen < 9 )
+			break;
+		CL_Space_Versions( (int)SN_Get32( q ), (int)SN_Get32( q + 4 ) );
+		count = q[8];
+		q += 9;
 
 		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
 			char ship[65], name[65];
@@ -620,7 +631,8 @@ static void SN_Space_f( void ) {
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
 		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
-		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) || !Q_stricmp( arg, "turret" ) || !Q_stricmp( arg, "boost" ) ) {
+		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) || !Q_stricmp( arg, "turret" ) || !Q_stricmp( arg, "boost" )
+		|| !Q_stricmp( arg, "build" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else if ( !Q_stricmp( arg, "npc" ) ) {
 		CL_SpaceNet_Npc();
@@ -647,6 +659,7 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space course station|off        the autopilot turns you toward the station\n" );
 		Com_Printf( "       space hyper [sector|cancel]     the galaxy map (H); with a sector, the jump there calculated\n" );
 		Com_Printf( "       space target [nearest|next|hostile|crosshair|clear]   pick a target (T, Shift+T, Mouse2, Backspace)\n" );
+		Com_Printf( "       space build                     RPMod admins: build the sector you fly in (N)\n" );
 		Com_Printf( "       space npc ...                   RPMod admins: NPC ships in the sector (space npc for its words)\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );
 	}

@@ -50,6 +50,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // sector. F near a sector's station, slowly, docks (repaired, out of the fight); M shows the sector's map.
 
 #include "cl_space.h"
+#include "cl_space_local.h"
 #include <algorithm>
 #include "cl_presence.h"
 #include "cl_widgets.h"
@@ -66,7 +67,6 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_LOST_MS		3000		// C1B3R silent this long: "signal lost"
 #define SP_GIVEUP_MS	15000		// and this long: back to the ground
 #define SP_STATES		16
-#define SP_PLANET_FRAMES	32
 #define SP_BOLT_LIFE	2000		// ms a bolt is drawn (as long as C1B3R lets one fly)
 #define SP_FLASH_MS		300			// a hit's flash
 #define SP_BLAST_MS		1400		// a ship blown up
@@ -81,6 +81,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_HEAT_COOLED	0.3f		// an overheated ship fires again from this (as C1B3R has it)
 #define SP_HEAT_TRUST_MS	400		// after a shot of ours, C1B3R's heat may not have it yet
 
+const char *spKindNames[SPT_KINDS] = { "asteroid", "debris", "station", "field", "planet", "star", "npc" };
 static const char *spFaces[6] = { "rt", "lf", "bk", "ft", "up", "dn" };	// the renderer's order: +X -X +Y -Y up down
 
 typedef struct {
@@ -129,16 +130,6 @@ typedef struct {
 } spLook_t;
 
 typedef struct {
-	std::string	id, name, sky, planet, station;
-	float		galaxyX, galaxyY;	// where it is on the galaxy map (0 to 10)
-	float		dockRadius;			// how near the station a ship docks; 0: none
-	float		radius;
-	vec3_t		planetOrg, stationOrg;
-	float		planetRadius, stationYaw, stationScale;
-	qhandle_t	hSky, hStation, planetFrame[SP_PLANET_FRAMES];
-} spSector_t;
-
-typedef struct {
 	int		time;
 	vec3_t	pos, ang, vel;
 } spState_t;
@@ -184,7 +175,12 @@ static struct {
 	spMode_t	mode;
 	std::map<std::string, spShip_t>		ships;
 	std::map<std::string, spSector_t>	sectors;
+	std::vector<spCatalog_t>			catalog;
 	qboolean	contentKnown;
+	int			listVersion;			// the sector list's, as C1B3R last said
+	qboolean	refreshing;				// the content asked again while flying (sectors made or removed)
+	std::string	sectorAsked;			// a sector's lines asked for (it changed), and the version that was for
+	int			sectorAskedVersion, sectorAskedAt;
 	std::string	wantShip, wantSector;
 
 	// our flight
@@ -244,7 +240,8 @@ static struct {
 	int			safeUntil;				// out of hyperspace: no fire till then
 	qboolean	docked;
 	qboolean	mapOpen;
-	int			course;					// the autopilot's heading: 2 the station, 0 off
+	int			course;					// the autopilot's heading: 2 the station, 3 coursePos, 0 off
+	vec3_t		coursePos;
 	qhandle_t	hHyper, hTunnel;
 	sfxHandle_t	sHyperEnd, sBeep;
 
@@ -283,7 +280,7 @@ static void SP_LookFrame( void );
 static void SP_HyperAsk( const char *sector );
 static qboolean SP_GalaxyKey( int key );
 
-static httpRequest_t spContentHttp, spMapHttp, spLandHttp, spLookHttp;
+static httpRequest_t spContentHttp, spMapHttp, spLandHttp, spLookHttp, spSectorHttp;
 
 static qboolean SP_Piloting( void ) {
 	return (qboolean)( sp.mode == SP_FLYING || ( sp.mode == SP_ABOARD && sp.atHelm ) );
@@ -340,6 +337,108 @@ Content: C1B3R's ships and sectors
 ===============================================================================
 */
 
+// an asteroid field's rocks: C1B3R's xorshift32 and its order of numbers (spacesectors.rocks), so the rocks
+// are where C1B3R has them solid
+static unsigned SP_XorShift( unsigned x ) {
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	return x;
+}
+
+static double SP_FieldRand( unsigned *x ) {
+	*x = SP_XorShift( *x );
+	return *x / 4294967296.0;
+}
+
+static float SP_CatalogSize( const std::string &path, float fallback ) {
+	for ( const spCatalog_t &c : sp.catalog )
+		if ( !Q_stricmp( c.path.c_str(), path.c_str() ) )
+			return c.size;
+	return fallback;
+}
+
+static void SP_FieldRocks( spThing_t &t ) {
+	unsigned x = t.seed ? t.seed : 0x9E3779B9u;
+	const double yaw = DEG2RAD( t.ang[YAW] ), cy = cos( yaw ), sy = sin( yaw );
+	const double lo = Q_min( t.minScale, t.maxScale ), hi = Q_max( t.minScale, t.maxScale );
+	const int models = Q_max( 1, (int)t.models.size() );
+
+	t.rocks.clear();
+	t.bound = 0.0f;
+	for ( int i = 0; i < t.count; i++ ) {
+		double rx = 0.0, ry = 0.0, rz = 0.0, scale;
+		spRock_t r;
+
+		if ( t.shape == "ring" ) {
+			const double a = SP_FieldRand( &x ) * 2.0 * M_PI, d = t.spread * ( 0.7 + 0.3 * SP_FieldRand( &x ) );
+
+			rx = cos( a ) * d;
+			ry = sin( a ) * d;
+			rz = ( SP_FieldRand( &x ) * 2.0 - 1.0 ) * t.spread * 0.06;
+		} else {
+			// a point in the ball: tries in its cube, at most 8
+			for ( int k = 0; k < 8; k++ ) {
+				rx = SP_FieldRand( &x ) * 2.0 - 1.0;
+				ry = SP_FieldRand( &x ) * 2.0 - 1.0;
+				rz = SP_FieldRand( &x ) * 2.0 - 1.0;
+				if ( rx * rx + ry * ry + rz * rz <= 1.0 )
+					break;
+			}
+			rx *= t.spread;
+			ry *= t.spread;
+			rz *= t.spread;
+		}
+		scale = lo + ( hi - lo ) * SP_FieldRand( &x );
+		{
+			const int pick = (int)( SP_FieldRand( &x ) * models );	// (not inside Q_min: a macro, it'd draw twice)
+
+			r.model = pick < models - 1 ? pick : models - 1;
+		}
+		r.pos[0] = t.pos[0] + (float)( rx * cy - ry * sy );
+		r.pos[1] = t.pos[1] + (float)( rx * sy + ry * cy );
+		r.pos[2] = t.pos[2] + (float)rz;
+		r.scale = (float)scale;
+		r.radius = t.models.empty() ? 0.0f : SP_CatalogSize( t.models[r.model], 64.0f ) * r.scale * 0.8f;
+		// its own slow turn (ours only: C1B3R's rocks are spheres)
+		VectorSet( r.spin, (float)( ( i * 37 ) % 21 ) - 10.0f, (float)( ( i * 53 ) % 17 ) - 8.0f, (float)( ( i * 71 ) % 13 ) - 6.0f );
+		t.bound = Q_max( t.bound, Distance( r.pos, t.pos ) + r.radius + 64.0f * r.scale );
+		t.rocks.push_back( r );
+	}
+}
+
+void SPB_RegisterThing( spThing_t &t ) {
+	{
+		t.hModel = t.hShader = 0;
+		t.hRocks.clear();
+		switch ( t.kind ) {
+		case SPT_ASTEROID: case SPT_DEBRIS: case SPT_STATION:
+			t.hModel = re->RegisterModel( t.asset.c_str() );
+			break;
+		case SPT_PLANET:
+			// the menu's planets: their first frames wipe in from a hologram; the last is the planet itself
+			t.hShader = re->RegisterShaderNoMip( va( "%s%02i", t.asset.c_str(), SP_PLANET_FRAMES ) );
+			break;
+		case SPT_STAR:
+			t.hShader = re->RegisterShader( t.asset.c_str() );
+			break;
+		case SPT_FIELD:
+			for ( const std::string &m : t.models )
+				t.hRocks.push_back( re->RegisterModel( m.c_str() ) );
+			SP_FieldRocks( t );
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+static void SP_RegisterSector( spSector_t &s ) {
+	s.hSky = re->RegisterShader( s.sky.empty() ? "textures/skies/rpmod_stars" : s.sky.c_str() );
+	for ( spThing_t &t : s.things )
+		SPB_RegisterThing( t );
+}
+
 static void SP_Register( void ) {
 	for ( auto &it : sp.ships ) {
 		spShip_t &s = it.second;
@@ -373,14 +472,8 @@ static void SP_Register( void ) {
 	sp.hPaint = re->RegisterShader( "rpmod/paint" );
 	for ( auto &it : sp.looks )
 		SP_RegisterLook( it.second );
-	for ( auto &it : sp.sectors ) {
-		spSector_t &s = it.second;
-
-		s.hSky = re->RegisterShader( s.sky.empty() ? "textures/skies/space" : s.sky.c_str() );
-		s.hStation = s.station.empty() ? 0 : re->RegisterModel( s.station.c_str() );
-		for ( int i = 0; i < SP_PLANET_FRAMES; i++ )
-			s.planetFrame[i] = s.planet.empty() ? 0 : re->RegisterShaderNoMip( va( "%s%02i", s.planet.c_str(), i + 1 ) );
-	}
+	for ( auto &it : sp.sectors )
+		SP_RegisterSector( it.second );
 	sp.hBoltCore = re->RegisterShader( "gfx/effects/sabers/red_line" );
 	sp.hBoltGlow = re->RegisterShader( "gfx/effects/sabers/red_glow" );
 	sp.hFlash = re->RegisterShader( "gfx/effects/sabers/orange_glow" );
@@ -423,12 +516,95 @@ static void SP_Register( void ) {
 	sp.sBeep = S_RegisterSound( "sound/vehicles/common/lockalarm1.mp3" );
 }
 
-// the content's lines: <ship|sector> <id> <key> <values...>, tab-separated
-static void SP_ReadContent( const char *answer ) {
-	const char *p = strchr( answer, '\n' );
+static void SP_SectorDefaults( spSector_t &s, const std::string &id ) {
+	s.id = id;
+	s.name = id;
+	s.sky.clear();
+	s.radius = 40000.0f;
+	s.galaxyX = s.galaxyY = 5.0f;
+	s.version = 0;
+	VectorSet4( s.spawn, 0.0f, 0.0f, 0.0f, 0.0f );
+	s.things.clear();
+	s.hSky = 0;
+}
 
-	sp.ships.clear();
-	sp.sectors.clear();
+// a thing's line: thing <num> <kind> <asset> x y z pitch yaw roll scale solid <key=value>... (f[3] on)
+static void SP_ReadThing( spSector_t &s, const std::vector<std::string> &f ) {
+	spThing_t t;
+	int kind;
+
+	// sector <id> thing <num> <kind> <asset> x y z pitch yaw roll scale solid <key=value>...
+	if ( f.size() < 14 )
+		return;
+	for ( kind = 0; kind < SPT_KINDS && f[4] != spKindNames[kind]; kind++ )
+		;
+	if ( kind == SPT_KINDS )
+		return;
+	t.num = atoi( f[3].c_str() );
+	t.kind = (spKind_t)kind;
+	t.asset = f[5] == "-" ? "" : f[5];
+	for ( int k = 0; k < 3; k++ ) {
+		t.pos[k] = (float)atof( f[6 + k].c_str() );
+		t.ang[k] = (float)atof( f[9 + k].c_str() );
+	}
+	t.scale = (float)atof( f[12].c_str() );
+	t.solid = (float)atof( f[13].c_str() );
+	t.dock = t.size = 0.0f;
+	t.shape = "sphere";
+	t.count = 1;
+	t.seed = 1;
+	t.spread = 1000.0f;
+	t.minScale = t.maxScale = 1.0f;
+	t.respawn = 0.0f;
+	t.hModel = t.hShader = 0;
+	t.bound = 0.0f;
+	for ( size_t i = 14; i < f.size(); i++ ) {
+		const size_t eq = f[i].find( '=' );
+		std::string k, v;
+
+		if ( eq == std::string::npos )
+			continue;
+		k = f[i].substr( 0, eq );
+		v = f[i].substr( eq + 1 );
+		if ( k == "dock" ) t.dock = (float)atof( v.c_str() );
+		else if ( k == "size" ) t.size = (float)atof( v.c_str() );
+		else if ( k == "shape" ) t.shape = v;
+		else if ( k == "count" ) t.count = Com_Clampi( 0, 1000, atoi( v.c_str() ) );
+		else if ( k == "seed" ) t.seed = (unsigned)strtoul( v.c_str(), NULL, 10 );
+		else if ( k == "spread" ) t.spread = (float)atof( v.c_str() );
+		else if ( k == "min" ) t.minScale = (float)atof( v.c_str() );
+		else if ( k == "max" ) t.maxScale = (float)atof( v.c_str() );
+		else if ( k == "name" ) t.name = v;
+		else if ( k == "mode" ) t.npcMode = v;
+		else if ( k == "respawn" ) t.respawn = (float)atof( v.c_str() );
+		else if ( k == "models" ) {
+			size_t at = 0;
+
+			while ( at <= v.size() ) {
+				size_t comma = v.find( ',', at );
+
+				if ( comma == std::string::npos )
+					comma = v.size();
+				if ( comma > at )
+					t.models.push_back( v.substr( at, comma - at ) );
+				at = comma + 1;
+			}
+		}
+	}
+	s.things.push_back( t );
+}
+
+// the content's lines: <ship|sector|component> <id> <key> <values...>, a sector's things, the catalog;
+// tab-separated. what: 0 all of it (not while flying: the ships are made anew), 1 the sectors and the
+// catalog (sectors made or removed since), 2 one sector's (/v2/space/sector: it changed)
+static void SP_ReadContent( const char *answer, int what ) {
+	const char *p = strchr( answer, '\n' );
+	std::map<std::string, qboolean> seen;
+
+	if ( what == 0 )
+		sp.ships.clear();
+	if ( what != 2 )
+		sp.catalog.clear();
 	while ( p && *p ) {
 		const char *end = strchr( ++p, '\n' );
 		std::string line( p, end ? end - p : strlen( p ) );
@@ -446,7 +622,21 @@ static void SP_ReadContent( const char *answer ) {
 		}
 		if ( f.size() < 2 )
 			continue;
+		if ( f[0] == "version" ) {
+			sp.listVersion = atoi( f[1].c_str() );
+			continue;
+		}
+		if ( f[0] == "catalog" ) {
+			if ( f.size() >= 5 ) {
+				spCatalog_t c = { f[1], f[2], f[3], (float)atof( f[4].c_str() ) };
+
+				sp.catalog.push_back( c );
+			}
+			continue;
+		}
 		if ( f[0] == "ship" ) {
+			if ( what != 0 )
+				continue;
 			spShip_t &s = sp.ships[f[1]];
 
 			if ( f.size() == 2 ) {
@@ -519,19 +709,12 @@ static void SP_ReadContent( const char *answer ) {
 				s.helmRadius = (float)atof( f[7].c_str() );
 			}
 		} else if ( f[0] == "sector" ) {
+			// the map's entries stay where they are (sp.sector points at one): changed in place
 			spSector_t &s = sp.sectors[f[1]];
 
 			if ( f.size() == 2 ) {
-				s.id = f[1];
-				s.name = f[1];
-				s.radius = 40000.0f;
-				s.planetRadius = 0.0f;
-				s.stationScale = 1.0f;
-				s.stationYaw = 0.0f;
-				s.dockRadius = 0.0f;
-				s.galaxyX = s.galaxyY = 5.0f;
-				VectorClear( s.planetOrg );
-				VectorClear( s.stationOrg );
+				SP_SectorDefaults( s, f[1] );
+				seen[f[1]] = qtrue;
 				continue;
 			}
 			const std::string &k = f[2];
@@ -539,27 +722,70 @@ static void SP_ReadContent( const char *answer ) {
 			if ( k == "name" && f.size() > 3 ) s.name = f[3];
 			else if ( k == "sky" && f.size() > 3 ) s.sky = f[3];
 			else if ( k == "radius" && f.size() > 3 ) s.radius = (float)atof( f[3].c_str() );
-			else if ( k == "dock" && f.size() > 3 ) s.dockRadius = (float)atof( f[3].c_str() );
+			else if ( k == "version" && f.size() > 3 ) s.version = atoi( f[3].c_str() );
 			else if ( k == "galaxy" && f.size() > 4 ) {
 				s.galaxyX = (float)atof( f[3].c_str() );
 				s.galaxyY = (float)atof( f[4].c_str() );
-			}
-			else if ( k == "planet" && f.size() > 7 ) {
-				s.planet = f[3];
-				VectorSet( s.planetOrg, (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
-				s.planetRadius = (float)atof( f[7].c_str() );
-			} else if ( k == "station" && f.size() > 8 ) {
-				s.station = f[3];
-				VectorSet( s.stationOrg, (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
-				s.stationYaw = (float)atof( f[7].c_str() );
-				s.stationScale = (float)atof( f[8].c_str() );
+			} else if ( k == "spawn" && f.size() > 6 ) {
+				VectorSet4( s.spawn, (float)atof( f[3].c_str() ), (float)atof( f[4].c_str() ), (float)atof( f[5].c_str() ), (float)atof( f[6].c_str() ) );
+			} else if ( k == "thing" ) {
+				SP_ReadThing( s, f );
 			}
 		}
 	}
-	sp.contentKnown = qtrue;
-	sp.mapShip = NULL;
-	sp.mapName[0] = '\0';		// looked for again
-	SP_Register();
+	// sectors C1B3R no longer has: gone (not the one we're in: C1B3R moves us out of it)
+	if ( what != 2 ) {
+		for ( auto it = sp.sectors.begin(); it != sp.sectors.end(); ) {
+			if ( !seen.count( it->first ) && &it->second != sp.sector )
+				it = sp.sectors.erase( it );
+			else
+				++it;
+		}
+	}
+	if ( what == 0 ) {
+		sp.contentKnown = qtrue;
+		sp.mapShip = NULL;
+		sp.mapName[0] = '\0';		// looked for again
+		SP_Register();
+	} else {
+		for ( auto &it : sp.sectors )
+			if ( what == 1 || seen.count( it.first ) )
+				SP_RegisterSector( it.second );
+	}
+}
+
+// a sector's lines asked for: it changed (the ROSTER's version), or we're in one we don't know yet
+static void SP_AskSector( const std::string &id, int version ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session || spSectorHttp.state == HTTP_BUSY
+		|| ( id == sp.sectorAsked && version == sp.sectorAskedVersion && cls.realtime - sp.sectorAskedAt < 10000 ) )
+		return;
+	CL_Presence_Json( body, session );
+	body += ",\"id\":";
+	CL_Presence_Json( body, id.c_str() );
+	body += "}";
+	if ( CL_Presence_Post( &spSectorHttp, "/v2/space/sector", body ) ) {
+		sp.sectorAsked = id;
+		sp.sectorAskedVersion = version;
+		sp.sectorAskedAt = cls.realtime;
+	}
+}
+
+static void SP_AskContent( void );
+
+// the ROSTER's versions: the sector list's and the one we're in; older copies here are fetched again
+void CL_Space_Versions( int listVersion, int sectorVersion ) {
+	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
+		return;
+	if ( sp.contentKnown && listVersion != sp.listVersion && spContentHttp.state != HTTP_BUSY ) {
+		sp.refreshing = qtrue;
+		sp.listVersion = listVersion;		// asked once; the answer says again
+		SP_AskContent();
+	}
+	if ( sp.sector && sectorVersion && sectorVersion != sp.sector->version )
+		SP_AskSector( sp.sector->id, sectorVersion );
 }
 
 /*
@@ -602,6 +828,7 @@ static void SP_Launch( const char *ship, const char *sector ) {
 }
 
 static void SP_Stop( void ) {
+	SB_Close();
 	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_SPACE );
 	sp.mode = SP_OFF;
 	sp.atHelm = sp.chase = qfalse;
@@ -894,6 +1121,13 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 	}
 	else if ( !Q_stricmp( what, "map" ) && ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) )
 		sp.mapOpen = (qboolean)!sp.mapOpen;
+	else if ( !Q_stricmp( what, "build" ) ) {
+		// an admin building the sector (N)
+		if ( SP_Piloting() )
+			SB_Toggle();
+		else
+			SP_Message( "fly first: you build the sector you fly in" );
+	}
 	else if ( !Q_stricmp( what, "land" ) )
 		SP_Land();
 	else if ( !Q_stricmp( what, "mark" ) ) {
@@ -1169,8 +1403,15 @@ static void SP_StartJump( void );
 void CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, float yaw ) {
 	auto se = sp.sectors.find( sector );
 
-	if ( ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD ) || number == sp.lastJump || se == sp.sectors.end() )
+	if ( ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD ) || number == sp.lastJump || !sector[0] )
 		return;
+	// one made since we had the content: blank till its lines are in
+	if ( se == sp.sectors.end() ) {
+		SP_SectorDefaults( sp.sectors[sector], sector );
+		se = sp.sectors.find( sector );
+		SP_RegisterSector( se->second );
+		SP_AskSector( sector, -1 );
+	}
 	sp.lastJump = number;
 	sp.sector = &se->second;
 	sp.id = id;
@@ -1215,13 +1456,32 @@ void CL_Space_Docked( qboolean docked, int why ) {
 	}
 }
 
+// the station nearest pos: one ships dock at (docking), or any (the autopilot); NULL none
+static const spThing_t *SP_NearestStation( const vec3_t pos, qboolean docking ) {
+	const spThing_t *best = NULL;
+	float bestD = 0.0f;
+
+	if ( !sp.sector )
+		return NULL;
+	for ( const spThing_t &t : sp.sector->things ) {
+		const float d = Distance( pos, t.pos );
+
+		if ( t.kind == SPT_STATION && ( !docking || t.dock > 0.0f ) && ( !best || d < bestD ) ) {
+			best = &t;
+			bestD = d;
+		}
+	}
+	return best;
+}
+
 static void SP_Dock( void ) {
+	const spThing_t *st = SP_NearestStation( sp.pos, qtrue );
+
 	if ( !SP_Piloting() ) {
 		SP_Message( "only from the helm, or in a ship of your own" );
 		return;
 	}
-	if ( !sp.docked && sp.sector && sp.sector->dockRadius > 0.0f
-		&& Distance( sp.pos, sp.sector->stationOrg ) > sp.sector->dockRadius * 1.2f + ( sp.ship ? sp.ship->radius : 0.0f ) ) {
+	if ( !sp.docked && st && Distance( sp.pos, st->pos ) > st->dock * 1.2f + ( sp.ship ? sp.ship->radius : 0.0f ) ) {
 		SP_Message( "fly to the station first (it's on the sector map: M)" );
 		return;
 	}
@@ -1326,17 +1586,49 @@ static void SP_Course( void ) {
 	if ( !sp.course || !sp.sector )
 		return;
 	(void)best;
-	if ( sp.course != 2 || !sp.sector->hStation ) {
-		sp.course = 0;
-		return;
+	if ( sp.course == 3 ) {
+		VectorCopy( sp.coursePos, target );
+		if ( Distance( target, sp.pos ) < 1500.0f ) {
+			sp.course = 0;
+			SP_Message( "there" );
+			return;
+		}
+	} else {
+		const spThing_t *st = SP_NearestStation( sp.pos, qtrue );
+
+		if ( !st )
+			st = SP_NearestStation( sp.pos, qfalse );
+		if ( sp.course != 2 || !st ) {
+			sp.course = 0;
+			return;
+		}
+		VectorCopy( st->pos, target );
 	}
-	VectorCopy( sp.sector->stationOrg, target );
 	VectorSubtract( target, sp.pos, rel );
 	{
 		const float f = DotProduct( rel, sp.axis[0] ), l = DotProduct( rel, sp.axis[1] ), u = DotProduct( rel, sp.axis[2] );
 
 		sp.pendingYaw = RAD2DEG( atan2f( l, f ) );
 		sp.pendingPitch = -RAD2DEG( atan2f( u, sqrtf( f * f + l * l ) ) );
+	}
+}
+
+// our ship out of a solid sphere it's in: at its surface, most of its speed gone
+static void SP_PushOut( const vec3_t at, float touch ) {
+	vec3_t off;
+	float d;
+
+	VectorSubtract( sp.pos, at, off );
+	d = VectorNormalize( off );
+	if ( d >= touch )
+		return;
+	if ( d < 0.001f )
+		VectorSet( off, 0.0f, 0.0f, 1.0f );
+	VectorMA( at, touch + 1.0f, off, sp.pos );
+	if ( sp.speed > 0.0f && DotProduct( sp.axis[0], off ) < 0.0f ) {
+		sp.speed *= 0.3f;
+		if ( cls.realtime - sp.messageTime > 2000 )
+			SP_Message( "collision!" );
 	}
 }
 
@@ -1389,6 +1681,22 @@ static void SP_Fly( float dt ) {
 		sp.speed = Q_max( target, sp.speed - s->accel * 1.5f * dt );
 	VectorScale( sp.axis[0], sp.speed, sp.vel );
 	VectorMA( sp.pos, dt, sp.vel, sp.pos );
+
+	// what's solid: out of it, slowed (C1B3R does the same, and hurts the ship by how hard it hit)
+	if ( sp.sector ) {
+		const float size = s->radius * 0.85f;
+
+		for ( const spThing_t &t : sp.sector->things ) {
+			if ( t.kind == SPT_FIELD ) {
+				if ( t.solid <= 0.0f || Distance( sp.pos, t.pos ) > t.bound + size )
+					continue;
+				for ( const spRock_t &r : t.rocks )
+					SP_PushOut( r.pos, r.radius + size );
+			} else if ( t.solid > 0.0f && t.kind != SPT_NPC ) {
+				SP_PushOut( t.pos, t.solid + size );
+			}
+		}
+	}
 
 	// the sector's edge
 	if ( sp.sector && VectorLength( sp.pos ) > sp.sector->radius * 0.995f ) {
@@ -1554,9 +1862,14 @@ void CL_Space_Frame( void ) {
 	}
 	lastCool = cls.realtime;
 
+	if ( HTTP_Poll( &spSectorHttp ) && spSectorHttp.status == 200 && !strncmp( spSectorHttp.answer, "ok", 2 ) )
+		SP_ReadContent( spSectorHttp.answer, 2 );
 	if ( HTTP_Poll( &spContentHttp ) ) {
+		const qboolean refresh = sp.refreshing;
+
+		sp.refreshing = qfalse;
 		if ( spContentHttp.status == 200 && !strncmp( spContentHttp.answer, "ok", 2 ) ) {
-			SP_ReadContent( spContentHttp.answer );
+			SP_ReadContent( spContentHttp.answer, refresh && ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) ? 1 : 0 );
 			if ( sp.mode == SP_CONTENT ) {
 				sp.mode = SP_LAUNCHING;
 				CL_SpaceNet_Launch( sp.wantShip.c_str(), sp.wantSector.c_str() );
@@ -1567,6 +1880,7 @@ void CL_Space_Frame( void ) {
 		}
 	}
 	SP_MapFrame();
+	SB_Frame();
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
 		return;
 	if ( cls.state != CA_ACTIVE ) {
@@ -1589,7 +1903,7 @@ void CL_Space_Frame( void ) {
 		// in hyperspace: no poses (they'd be the old sector's) till C1B3R's SECTOR is in
 		if ( !sp.jumpAt )
 			CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
-		if ( sp.held[A_MOUSE1] && !sp.galaxyOpen && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
+		if ( sp.held[A_MOUSE1] && !sp.galaxyOpen && !SB_HoldsFire() && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
 			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
 			SP_Shot( sp.ship );
 			CL_SpaceNet_Fire( sp.axis[0] );
@@ -1722,6 +2036,8 @@ void CL_Space_Target( const char *how ) {
 qboolean CL_Space_Wheel( int key ) {
 	if ( !( SP_Piloting() || ( sp.turret && sp.mode == SP_ABOARD ) ) )
 		return qfalse;
+	if ( SP_Piloting() && SB_Wheel( key ) )
+		return qtrue;
 	if ( sp.zoom <= 0.0f )
 		sp.zoom = 1.0f;
 	sp.zoom = Com_Clamp( 0.4f, 3.0f, sp.zoom * ( key == A_MWHEELUP ? 1.0f / 1.12f : 1.12f ) );
@@ -1735,10 +2051,17 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 		sp.held[key] = qfalse;
 		return;
 	}
+	// building (an admin): its panel's keys and clicks, and its placing keys, first
+	if ( !sp.galaxyOpen && SB_KeyEvent( key, down ) ) {
+		sp.held[key] = qfalse;
+		return;
+	}
 	sp.held[key] = down;
 	// the galaxy map open: its keys and clicks first
 	if ( down && sp.galaxyOpen && SP_GalaxyKey( key ) )
 		return;
+	if ( down && ( key == A_CAP_N || key == A_LOW_N ) && !sp.galaxyOpen )
+		SB_Toggle();
 	if ( down && ( key == A_CAP_H || key == A_LOW_H ) && !sp.jumpAt )
 		SP_GalaxyOpen( qtrue );
 	if ( down && ( key == A_CAP_F || key == A_LOW_F ) )
@@ -1772,6 +2095,9 @@ void CL_Space_MouseEvent( int dx, int dy ) {
 		sp.cursorY = Com_Clamp( 0.0f, (float)SCREEN_HEIGHT, sp.cursorY + dy * 0.6f );
 		return;
 	}
+	// the build panel's pointer (Tab)
+	if ( SB_MouseEvent( dx, dy ) )
+		return;
 	if ( abs( dx ) + abs( dy ) > 2 )
 		sp.course = 0;		// the mouse takes over from the autopilot
 	sp.pendingYaw -= dx * cl_sensitivity->value * m_yaw->value;
@@ -1784,6 +2110,8 @@ void CL_Space_Escape( void ) {
 		SP_GalaxyOpen( qfalse );
 		return;
 	}
+	if ( SB_Escape() )
+		return;
 	if ( sp.mapOpen ) {
 		sp.mapOpen = qfalse;
 		return;
@@ -1891,7 +2219,14 @@ static float SP_Squeeze( const vec3_t rel, vec3_t out ) {
 	return to / d;
 }
 
+static void SP_AddModelA( qhandle_t model, const vec3_t worldPos, const vec3_t angles, float scale, const vec3_t cam, int alpha );
+
 static void SP_AddModel( qhandle_t model, const vec3_t worldPos, const vec3_t angles, float scale, const vec3_t cam ) {
+	SP_AddModelA( model, worldPos, angles, scale, cam, 255 );
+}
+
+// alpha under 255: see-through (a build mode's ghost)
+static void SP_AddModelA( qhandle_t model, const vec3_t worldPos, const vec3_t angles, float scale, const vec3_t cam, int alpha ) {
 	refEntity_t ent;
 	vec3_t rel;
 	float k;
@@ -1910,8 +2245,9 @@ static void SP_AddModel( qhandle_t model, const vec3_t worldPos, const vec3_t an
 			VectorScale( ent.axis[i], k, ent.axis[i] );
 		ent.nonNormalizedAxes = qtrue;
 	}
-	ent.renderfx = RF_NOSHADOW;
-	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
+	ent.renderfx = RF_NOSHADOW | ( alpha < 255 ? RF_FORCE_ENT_ALPHA : 0 );
+	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = 255;
+	ent.shaderRGBA[3] = (byte)Com_Clampi( 0, 255, alpha );
 	re->AddRefEntityToScene( &ent );
 }
 
@@ -2279,28 +2615,43 @@ static void SP_Camera( vec3_t org, vec3_t axis[3] ) {
 	}
 }
 
-// the far things round the camera: the sector's sky and its planet
+// a far thing (a planet, a star) at the far edge of what's drawn, as big on screen as it really is
+static void SP_AddFar( const vec3_t at, float size, qhandle_t shader, const vec3_t cam, const byte *rgba ) {
+	refEntity_t ent;
+	vec3_t rel;
+	const float d = Q_max( 1.0f, Distance( at, cam ) );
+
+	if ( !shader || size <= 0.0f )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	ent.reType = RT_SPRITE;
+	VectorSubtract( at, cam, rel );
+	VectorNormalize( rel );
+	VectorScale( rel, SP_FAR, ent.origin );
+	// nearer than its own size (inside it): as big as the view
+	ent.radius = Q_min( size * SP_FAR / d, SP_FAR * 2.0f );
+	ent.customShader = shader;
+	for ( int i = 0; i < 4; i++ )
+		ent.shaderRGBA[i] = rgba[i];
+	re->AddRefEntityToScene( &ent );
+}
+
+// the far things round the camera: the sector's sky, its stars (a glow round each), its planets
 static void SP_AddBackground( const vec3_t cam ) {
+	static const byte full[4] = { 255, 255, 255, 255 }, halo[4] = { 255, 255, 255, 50 };
+
 	if ( !sp.sector )
 		return;
 	SP_AddBox( NULL, sp.sector->hSky );
-	if ( sp.sector->planetFrame[0] && sp.sector->planetRadius > 0.0f ) {
-		refEntity_t ent;
-		vec3_t rel;
-		// the menu's planets: their first frames wipe in from a hologram; the last is the planet itself
-		const int frame = SP_PLANET_FRAMES - 1;
-
-		memset( &ent, 0, sizeof( ent ) );
-		ent.reType = RT_SPRITE;
-		VectorSubtract( sp.sector->planetOrg, cam, rel );
-		// at the far edge of what's drawn, as big on screen as it really is
-		VectorNormalize( rel );
-		VectorScale( rel, SP_FAR, ent.origin );
-		ent.radius = sp.sector->planetRadius * SP_FAR / Q_max( 1.0f, Distance( sp.sector->planetOrg, cam ) );
-		ent.customShader = sp.sector->planetFrame[frame] ? sp.sector->planetFrame[frame] : sp.sector->planetFrame[0];
-		ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
-		re->AddRefEntityToScene( &ent );
+	for ( const spThing_t &t : sp.sector->things ) {
+		if ( t.kind == SPT_STAR ) {
+			SP_AddFar( t.pos, t.size * 2.0f, t.hShader, cam, halo );
+			SP_AddFar( t.pos, t.size, t.hShader, cam, full );
+		}
 	}
+	for ( const spThing_t &t : sp.sector->things )
+		if ( t.kind == SPT_PLANET )
+			SP_AddFar( t.pos, t.size, t.hShader, cam, full );
 }
 
 // a line between two points, squeezed like everything else
@@ -2707,6 +3058,46 @@ static void SP_AddCombat( const vec3_t cam ) {
 	}
 }
 
+// the sector's stations, asteroids and debris, and the nearest of its fields' rocks (turning slowly)
+#define SP_ROCKS_DRAWN	250
+#define SP_ROCKS_RANGE	25000.0f
+
+static void SP_AddThings( const vec3_t cam ) {
+	std::vector<std::pair<float, std::pair<const spThing_t *, const spRock_t *> > > near;
+
+	if ( !sp.sector )
+		return;
+	for ( const spThing_t &t : sp.sector->things ) {
+		if ( t.kind == SPT_ASTEROID || t.kind == SPT_DEBRIS || t.kind == SPT_STATION ) {
+			SP_AddModel( t.hModel, t.pos, t.ang, t.scale, cam );
+		} else if ( t.kind == SPT_FIELD && Distance( cam, t.pos ) - t.bound < SP_ROCKS_RANGE ) {
+			for ( const spRock_t &r : t.rocks ) {
+				const float d = Distance( cam, r.pos );
+
+				if ( d < SP_ROCKS_RANGE )
+					near.push_back( std::make_pair( d, std::make_pair( &t, &r ) ) );
+			}
+		}
+	}
+	if ( near.size() > SP_ROCKS_DRAWN ) {
+		std::nth_element( near.begin(), near.begin() + SP_ROCKS_DRAWN, near.end(),
+			[]( const std::pair<float, std::pair<const spThing_t *, const spRock_t *> > &a,
+				const std::pair<float, std::pair<const spThing_t *, const spRock_t *> > &b ) { return a.first < b.first; } );
+		near.resize( SP_ROCKS_DRAWN );
+	}
+	for ( auto &n : near ) {
+		const spThing_t &t = *n.second.first;
+		const spRock_t &r = *n.second.second;
+		const float secs = cls.realtime * 0.001f;
+		vec3_t ang;
+
+		if ( r.model >= (int)t.hRocks.size() )
+			continue;
+		VectorScale( r.spin, secs, ang );
+		SP_AddModel( t.hRocks[r.model], r.pos, ang, r.scale, cam );
+	}
+}
+
 // the station and the ships round the camera; skip: a ship not drawn (the one we're aboard)
 static void SP_AddObjects( const vec3_t cam, int skip ) {
 	// in hyperspace's tunnel nothing of either sector shows: only the tunnel and our ship
@@ -2715,11 +3106,9 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 		SP_AddPuffs( cam );
 		return;
 	}
-	if ( sp.sector && sp.sector->hStation ) {
-		const vec3_t ang = { 0.0f, sp.sector->stationYaw, 0.0f };
-
-		SP_AddModel( sp.sector->hStation, sp.sector->stationOrg, ang, sp.sector->stationScale, cam );
-	}
+	SP_AddThings( cam );
+	if ( SP_Piloting() )
+		SB_AddScene( cam );
 	for ( auto &it : sp.others ) {
 		const spOther_t &o = it.second;
 		auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
@@ -2987,21 +3376,37 @@ static void SP_DrawMap( void ) {
 
 		SCR_FillRect( cx + cosf( a ) * ( half - 14 ) - 0.5f, cy + sinf( a ) * ( half - 14 ) - 0.5f, 1.5f, 1.5f, edge );
 	}
-	if ( sp.sector->planetRadius > 0.0f ) {
-		// far past the edge, as planets are: a mark at the edge the way it lies
-		vec3_t at;
-		const float d = sqrtf( sp.sector->planetOrg[0] * sp.sector->planetOrg[0] + sp.sector->planetOrg[1] * sp.sector->planetOrg[1] );
+	for ( const spThing_t &t : sp.sector->things ) {
+		static const vec4_t star = { 1.0f, 0.9f, 0.5f, 0.95f }, rock = { 0.6f, 0.55f, 0.5f, 0.85f }, field = { 0.6f, 0.55f, 0.5f, 0.5f };
 
-		VectorCopy( sp.sector->planetOrg, at );
-		if ( d > sp.sector->radius && d > 0.0f )
-			VectorScale( at, sp.sector->radius / d, at );
-		SP_MapSpot( cx, cy, sc, at, 9, planet );
-		WG_TypedText( cx + at[0] * sc + 7, cy - at[1] * sc - 5, 100, "Planet", planet, cls.menuFont, 0.45f, qfalse, qtrue );
-	}
-	if ( sp.sector->hStation ) {
-		SP_MapSpot( cx, cy, sc, sp.sector->stationOrg, 6, station );
-		WG_TypedText( cx + sp.sector->stationOrg[0] * sc + 6, cy - sp.sector->stationOrg[1] * sc - 5, 120,
-			sp.sector->dockRadius > 0.0f ? "Station (F: dock)" : "Station", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+		if ( t.kind == SPT_PLANET || t.kind == SPT_STAR ) {
+			// far past the edge, as planets and stars often are: a mark at the edge the way it lies
+			vec3_t at;
+			const float d = sqrtf( t.pos[0] * t.pos[0] + t.pos[1] * t.pos[1] );
+
+			VectorCopy( t.pos, at );
+			if ( d > sp.sector->radius && d > 0.0f )
+				VectorScale( at, sp.sector->radius / d, at );
+			SP_MapSpot( cx, cy, sc, at, 9, t.kind == SPT_STAR ? star : planet );
+			WG_TypedText( cx + at[0] * sc + 7, cy - at[1] * sc - 5, 100, !t.name.empty() ? t.name.c_str() : t.kind == SPT_STAR ? "Star" : "Planet",
+				t.kind == SPT_STAR ? star : planet, cls.menuFont, 0.45f, qfalse, qtrue );
+		} else if ( t.kind == SPT_STATION ) {
+			SP_MapSpot( cx, cy, sc, t.pos, 6, station );
+			WG_TypedText( cx + t.pos[0] * sc + 6, cy - t.pos[1] * sc - 5, 140,
+				va( "%s%s", t.name.empty() ? "Station" : t.name.c_str(), t.dock > 0.0f ? " (F: dock)" : "" ), dim, cls.menuFont, 0.45f, qfalse, qtrue );
+		} else if ( t.kind == SPT_ASTEROID || t.kind == SPT_DEBRIS ) {
+			SP_MapSpot( cx, cy, sc, t.pos, Com_Clamp( 2.0f, 8.0f, t.solid * sc * 2.0f ), rock );
+		} else if ( t.kind == SPT_FIELD ) {
+			// a ring of dots its size
+			const float r = Q_max( 4.0f, t.spread * sc );
+
+			for ( int i = 0; i < 32; i++ ) {
+				const float a = i * ( 2.0f * M_PI / 32.0f );
+
+				SCR_FillRect( cx + t.pos[0] * sc + cosf( a ) * r - 0.75f, cy - t.pos[1] * sc + sinf( a ) * r - 0.75f, 1.5f, 1.5f, field );
+			}
+			WG_TypedText( cx + t.pos[0] * sc - 30, cy - t.pos[1] * sc - 5, 60, "Asteroids", rock, cls.menuFont, 0.4f, qtrue, qtrue );
+		}
 	}
 	(void)gate;
 	for ( auto &it : sp.others ) {
@@ -3399,7 +3804,7 @@ void CL_Space_Draw( void ) {
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, "Docked at the station   F: undock", cyan, cls.menuFont, 0.65f, qtrue, qtrue );
 	else if ( cls.realtime < sp.safeUntil )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "Out of hyperspace: no fire for %i s", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
-	else if ( sp.sector && sp.sector->dockRadius > 0.0f && Distance( sp.pos, sp.sector->stationOrg ) < sp.sector->dockRadius + ( sp.ship ? sp.ship->radius : 0.0f ) )
+	else if ( SP_NearestStation( sp.pos, qtrue ) && Distance( sp.pos, SP_NearestStation( sp.pos, qtrue )->pos ) < SP_NearestStation( sp.pos, qtrue )->dock + ( sp.ship ? sp.ship->radius : 0.0f ) )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? "F: dock at the station" : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	if ( sp.jumpAt )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f - 40, SCREEN_WIDTH, "Hyperspace", white, cls.menuFont, 0.9f, qtrue, qtrue );
@@ -3423,6 +3828,7 @@ void CL_Space_Draw( void ) {
 		: "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V view   B back   Esc leave", dim, cls.menuFont, 0.42f, qfalse, qtrue );
 	SP_DrawMap();
 	SP_DrawGalaxy();
+	SB_Draw();
 }
 
 /*
@@ -3504,4 +3910,68 @@ void CL_Space_RendererRestarted( void ) {
 void CL_Space_Init( void ) {
 	sp.mode = SP_OFF;
 	sp.contentKnown = qfalse;
+}
+
+/*
+===============================================================================
+
+For the build mode (cl_spacebuild.cpp)
+
+===============================================================================
+*/
+
+spSector_t *SPB_Sector( void ) {
+	return ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) ? sp.sector : NULL;
+}
+
+const std::vector<spCatalog_t> &SPB_Catalog( void ) {
+	return sp.catalog;
+}
+
+void SPB_Ships( std::vector<std::string> &ids, std::vector<std::string> &names ) {
+	ids.clear();
+	names.clear();
+	for ( auto &it : sp.ships ) {
+		if ( !it.second.map.empty() )
+			continue;
+		ids.push_back( it.first );
+		names.push_back( it.second.name );
+	}
+}
+
+qboolean SPB_Pose( vec3_t pos, vec3_t ang, vec3_t axis[3] ) {
+	if ( !SP_Piloting() )
+		return qfalse;
+	VectorCopy( sp.pos, pos );
+	VectorCopy( sp.ang, ang );
+	AxisCopy( sp.axis, axis );
+	return qtrue;
+}
+
+void SPB_AddModel( qhandle_t model, const vec3_t pos, const vec3_t ang, float scale, const vec3_t cam, int alpha ) {
+	SP_AddModelA( model, pos, ang, scale, cam, alpha );
+}
+
+void SPB_AddFar( const vec3_t at, float size, qhandle_t shader, const vec3_t cam, int alpha ) {
+	const byte rgba[4] = { 255, 255, 255, (byte)Com_Clampi( 0, 255, alpha ) };
+
+	SP_AddFar( at, size, shader, cam, rgba );
+}
+
+void SPB_AddMarker( const vec3_t at, float radius, const vec3_t cam, const byte *rgba ) {
+	SP_AddSprite( at, cam, radius, sp.hFlash, rgba );
+}
+
+void SPB_Message( const char *text ) {
+	SP_Message( text );
+}
+
+void SPB_Refresh( void ) {
+	if ( sp.sector )
+		SP_AskSector( sp.sector->id, -2 - ( cls.realtime & 0xffff ) );
+}
+
+void SPB_CourseTo( const vec3_t at ) {
+	VectorCopy( at, sp.coursePos );
+	sp.course = 3;
 }

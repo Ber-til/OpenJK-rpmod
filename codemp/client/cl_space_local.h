@@ -1,0 +1,104 @@
+/*
+===========================================================================
+Copyright (C) 2026, OpenJK contributors
+
+This file is part of the OpenJK source code.
+
+OpenJK is free software; you can redistribute it and/or modify it
+under the terms of the GNU General Public License version 2 as
+published by the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, see <http://www.gnu.org/licenses/>.
+===========================================================================
+*/
+
+// cl_space_local.h -- what cl_space.cpp and its build mode (cl_spacebuild.cpp) share: a sector's things
+
+#pragma once
+
+#include <string>
+#include <vector>
+
+#define SP_PLANET_FRAMES	32
+
+// what's placed in a sector (built by admins: C1B3R's spacesectors.py, our build mode in cl_spacebuild.cpp)
+typedef enum { SPT_ASTEROID, SPT_DEBRIS, SPT_STATION, SPT_FIELD, SPT_PLANET, SPT_STAR, SPT_NPC, SPT_KINDS } spKind_t;
+
+// an asteroid field's rock, made from the field's seed as C1B3R makes it
+typedef struct {
+	vec3_t		pos;
+	float		scale, radius;		// radius: solid, as C1B3R has it
+	int			model;
+	vec3_t		spin;				// the way it turns (degrees a second, about each axis): ours only
+} spRock_t;
+
+typedef struct {
+	int			num;
+	spKind_t	kind;
+	std::string	asset;				// a model, a planet's sprites, a star's shader, an NPC's ship
+	vec3_t		pos, ang;
+	float		scale, solid;		// solid: the sphere ships bounce off (0 none; a field: its rocks are)
+	float		dock;				// a station's: how near a ship docks (0 none)
+	float		size;				// a planet's or a star's radius
+	std::string	shape;				// a field's: sphere or ring, its rocks' count, spread, scales, models, seed
+	int			count;
+	unsigned	seed;
+	float		spread, minScale, maxScale;
+	std::vector<std::string>	models;
+	std::string	name;				// what it's called on the maps (a planet's, a star's, a station's; an NPC's)
+	std::string	npcMode;			// an NPC's (count is how many C1B3R keeps), and seconds before one's put back
+	float		respawn;
+	qhandle_t	hModel, hShader;
+	std::vector<qhandle_t>	hRocks;
+	std::vector<spRock_t>	rocks;
+	float		bound;				// a field's rocks all within this of its middle
+} spThing_t;
+
+typedef struct {
+	std::string	kind, label, path;
+	float		size;				// a model's radius at scale 1, or a planet's or star's size to start from
+} spCatalog_t;
+
+typedef struct {
+	std::string	id, name, sky;
+	float		galaxyX, galaxyY;	// where it is on the galaxy map (0 to 10)
+	float		radius;
+	int			version;			// C1B3R's: counted up when it's changed (the ROSTER says)
+	vec4_t		spawn;
+	std::vector<spThing_t>	things;
+	qhandle_t	hSky;
+} spSector_t;
+
+extern const char *spKindNames[SPT_KINDS];
+
+// cl_space.cpp, for the build mode
+spSector_t	*SPB_Sector( void );						// the sector we fly in, NULL none
+const std::vector<spCatalog_t> &SPB_Catalog( void );
+void		SPB_Ships( std::vector<std::string> &ids, std::vector<std::string> &names );	// ships an NPC can be
+qboolean	SPB_Pose( vec3_t pos, vec3_t ang, vec3_t axis[3] );	// the ship we fly (qfalse: not piloting)
+void		SPB_RegisterThing( spThing_t &t );			// its models or shader; a field's rocks made
+void		SPB_AddModel( qhandle_t model, const vec3_t pos, const vec3_t ang, float scale, const vec3_t cam, int alpha );
+void		SPB_AddFar( const vec3_t at, float size, qhandle_t shader, const vec3_t cam, int alpha );
+void		SPB_AddMarker( const vec3_t at, float radius, const vec3_t cam, const byte *rgba );
+void		SPB_Message( const char *text );
+void		SPB_Refresh( void );						// the sector's lines asked again (changed by us)
+void		SPB_CourseTo( const vec3_t at );			// the autopilot toward a point
+
+// cl_spacebuild.cpp
+qboolean	SB_IsOpen( void );
+void		SB_Toggle( void );
+void		SB_Close( void );
+qboolean	SB_KeyEvent( int key, qboolean down );		// qtrue: taken (not flown with)
+qboolean	SB_MouseEvent( int dx, int dy );			// qtrue: the panel's pointer moved
+qboolean	SB_Wheel( int key );
+qboolean	SB_Escape( void );
+qboolean	SB_HoldsFire( void );						// Mouse1 places, it doesn't fire
+void		SB_AddScene( const vec3_t cam );			// the ghost, and what's picked
+void		SB_Draw( void );
+void		SB_Frame( void );
