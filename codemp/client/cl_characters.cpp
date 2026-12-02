@@ -127,6 +127,16 @@ typedef struct {
 
 #define CH_BACK_WAIT_MS		3000		// a tool opened from here that hasn't shown by then never will
 
+// the Skills tab: bought with the character's XP (C1B3R's skills.py), a tree at a time
+enum { CH_TAB_CHARS, CH_TAB_SKILLS };
+
+typedef struct {
+	std::string					id, tree, name, text;
+	int							cost;
+	qboolean					owned;
+	std::vector<std::string>	needs;		// skills' ids
+} chSkill_t;
+
 static struct {
 	qboolean	open;
 	int			back;			// a tool opened from here: 1 till it shows, 2 while it's open; back here once it closes
@@ -171,8 +181,19 @@ static struct {
 
 	chOffer_t	offers[CH_OFFERS];
 	int			numOffers;
+
+	int			tab;			// CH_TAB_*
+	qboolean	skillsKnown;
+	int			xp, spent;
+	std::vector<std::pair<std::string, std::string>>	trees;	// id, name
+	std::vector<chSkill_t>	skills;
+	int			tree;			// the one shown
+	int			skillSel;		// the skill picked, -1 none
+	int			skillConfirm;	// Buy pressed once: the skill it's for, -1 none
+	char		skillsRefusal[160];
 } ch;
 
+static httpRequest_t chSkillsHttp, chBuyHttp;
 static httpRequest_t chListHttp, chGetHttp, chActHttp, chSyncHttp, chShareHttp, chOffersHttp, chOfferActHttp;
 static char chActWhat[32];
 static int chActId;
@@ -291,6 +312,49 @@ static void CH_AskData( int id ) {
 
 static void CH_AskOffers( void ) {
 	CH_Post( &chOffersHttp, "/v2/chars/offers", "" );
+}
+
+// /v2/skills/list's answer: ok <xp> <spent>; tree <id> <name>; skill <id> <tree> <name> <cost> <owned> <needs|-> <text>
+static void CH_ReadSkills( const char *answer, const char *refusal ) {
+	if ( !answer ) {
+		ch.skillsKnown = qfalse;
+		Q_strncpyz( ch.skillsRefusal, refusal && refusal[0] ? refusal : "C1B3R didn't answer", sizeof( ch.skillsRefusal ) );
+		ch.skillsRefusal[strcspn( ch.skillsRefusal, "\r\n" )] = '\0';
+		return;
+	}
+	ch.trees.clear();
+	ch.skills.clear();
+	CH_Lines( answer, [&]( const std::vector<std::string> &f ) {
+		if ( f[0] == "ok" && f.size() >= 3 ) {
+			ch.xp = atoi( f[1].c_str() );
+			ch.spent = atoi( f[2].c_str() );
+		} else if ( f[0] == "tree" && f.size() >= 3 ) {
+			ch.trees.push_back( std::make_pair( f[1], f[2] ) );
+		} else if ( f[0] == "skill" && f.size() >= 8 ) {
+			chSkill_t s;
+			size_t at = 0;
+
+			s.id = f[1];
+			s.tree = f[2];
+			s.name = f[3];
+			s.cost = atoi( f[4].c_str() );
+			s.owned = (qboolean)( f[5] == "1" );
+			s.text = f[7];
+			while ( f[6] != "-" && at <= f[6].size() ) {
+				const size_t comma = f[6].find( ',', at );
+
+				s.needs.push_back( f[6].substr( at, comma == std::string::npos ? std::string::npos : comma - at ) );
+				if ( comma == std::string::npos )
+					break;
+				at = comma + 1;
+			}
+			ch.skills.push_back( s );
+		}
+	} );
+	ch.skillsKnown = qtrue;
+	ch.tree = Com_Clampi( 0, Q_max( 0, (int)ch.trees.size() - 1 ), ch.tree );
+	if ( ch.skillSel >= (int)ch.skills.size() )
+		ch.skillSel = -1;
 }
 
 /*
@@ -665,6 +729,16 @@ void CL_Characters_Frame( void ) {
 		}
 	}
 	HTTP_Poll( &chSyncHttp );
+	if ( HTTP_Poll( &chSkillsHttp ) )
+		CH_ReadSkills( chSkillsHttp.status == 200 ? chSkillsHttp.answer : NULL, chSkillsHttp.answer );
+	if ( HTTP_Poll( &chBuyHttp ) ) {
+		if ( chBuyHttp.status == 200 ) {
+			CH_Message( "Learnt: it's yours from your next flight", qfalse );
+			CH_Post( &chSkillsHttp, "/v2/skills/list", "" );
+		} else {
+			CH_Message( chBuyHttp.answer[0] ? chBuyHttp.answer : "C1B3R didn't answer", qtrue );
+		}
+	}
 
 	// a copy shared: what C1B3R said for each player
 	if ( HTTP_Poll( &chShareHttp ) ) {
@@ -1310,12 +1384,126 @@ static void CH_DrawSetup( void ) {
 	CH_Text( fx, y + 28 + 2 * CH_CTRL_H + 52, fw, "More characters come later, from this window.", chDim, CH_SMALL, qfalse );
 }
 
+static const chSkill_t *CH_Skill( const std::string &id ) {
+	for ( const chSkill_t &s : ch.skills )
+		if ( s.id == id )
+			return &s;
+	return NULL;
+}
+
+// what a skill needs that the character hasn't, by name ("" nothing)
+static std::string CH_SkillMissing( const chSkill_t &s ) {
+	std::string out;
+
+	for ( const std::string &n : s.needs ) {
+		const chSkill_t *need = CH_Skill( n );
+
+		if ( need && !need->owned )
+			out += ( out.empty() ? "" : ", " ) + need->name;
+	}
+	return out;
+}
+
+// the Skills tab: the character's XP, its trees, the picked tree's skills as cards; the picked one's words and Buy
+static void CH_DrawSkills( void ) {
+	const float top = CH_TOP, gridX = CH_A_X + 122, gridW = CH_X + CH_W - 12 - gridX;
+	const float cardW = ( gridW - 8 ) / 3.0f, cardH = 38.0f, detailY = CH_Y + CH_H - 98;
+	static const float chOwned[4] = { 0.12f, 0.32f, 0.16f, 0.9f }, chLocked[4] = { 0.08f, 0.08f, 0.12f, 0.8f };
+	int n = 0;
+
+	if ( !ch.num ) {
+		CH_Text( CH_X, CH_Y + 190, CH_W, "Set up your character first (Characters)", chDim, CH_TEXT, qtrue );
+		return;
+	}
+	if ( !ch.skillsKnown ) {
+		if ( chSkillsHttp.state != HTTP_BUSY && !ch.skillsRefusal[0] )
+			CH_Post( &chSkillsHttp, "/v2/skills/list", "" );
+		CH_Text( CH_X, CH_Y + 190, CH_W, ch.skillsRefusal[0] ? ch.skillsRefusal : "Asking C1B3R...", chDim, CH_TEXT, qtrue );
+		return;
+	}
+	CH_Text( CH_A_X, top, 400, va( "%i XP free", ch.xp - ch.spent ), chOrange, 0.95f, qfalse );
+	CH_Text( CH_A_X + 120, top + 3, 420, va( "%i spent of %i. XP comes from the staff for now; skills are this character's", ch.spent, ch.xp ),
+		chDim, CH_SMALL, qfalse );
+	// the trees
+	for ( size_t i = 0; i < ch.trees.size(); i++ ) {
+		if ( CH_Button( CH_A_X, top + 24 + i * ( CH_CTRL_H + 4 ), 110, ch.trees[i].second.c_str(), (qboolean)( (int)i == ch.tree ), qtrue ) ) {
+			ch.tree = (int)i;
+			ch.skillSel = ch.skillConfirm = -1;
+		}
+	}
+	// the tree's skills, in the order C1B3R gives them (each line after the one it needs)
+	for ( size_t i = 0; i < ch.skills.size(); i++ ) {
+		const chSkill_t &s = ch.skills[i];
+
+		if ( ch.trees.empty() || s.tree != ch.trees[ch.tree].first )
+			continue;
+		const float x = gridX + ( n % 3 ) * ( cardW + 4 ), y = top + 24 + ( n / 3 ) * ( cardH + 4 );
+		const std::string missing = CH_SkillMissing( s );
+		const qboolean afford = (qboolean)( ch.xp - ch.spent >= s.cost );
+
+		n++;
+		if ( y + cardH > detailY - 4 )
+			continue;
+		CH_Box( x, y, cardW, cardH, s.owned ? chOwned : (int)i == ch.skillSel ? chItemOn
+			: !missing.empty() ? chLocked : CH_InRect( x, y, cardW, cardH ) ? chItemHover : chItem );
+		CH_Text( x + 6, y + 4, cardW - 12, s.name.c_str(), s.owned || missing.empty() ? chWhite : chDim, CH_TEXT, qfalse );
+		CH_Text( x + 6, y + 21, cardW - 12, s.owned ? "Learnt" : !missing.empty() ? va( "Needs %s", missing.c_str() ) : va( "%i XP", s.cost ),
+			s.owned ? chGreen : !missing.empty() ? chDim : afford ? chYellow : chDim, CH_SMALL, qfalse );
+		if ( CH_Clicked( x, y, cardW, cardH ) ) {
+			ch.skillSel = (int)i;
+			ch.skillConfirm = -1;
+		}
+	}
+	// the picked one: what it does, and Buy
+	CH_Box( CH_A_X, detailY, CH_W - 24, 74, chField );
+	if ( ch.skillSel < 0 || ch.skillSel >= (int)ch.skills.size() ) {
+		CH_Text( CH_A_X + 8, detailY + 28, CH_W - 40, "Pick a skill to see what it does", chDim, CH_TEXT, qfalse );
+		return;
+	}
+	{
+		const chSkill_t &s = ch.skills[ch.skillSel];
+		const std::string missing = CH_SkillMissing( s );
+		const qboolean can = (qboolean)( !s.owned && missing.empty() && ch.xp - ch.spent >= s.cost && chBuyHttp.state != HTTP_BUSY );
+		wgStyle_t style;
+
+		memset( &style, 0, sizeof( style ) );
+		style.font = ch.font;
+		style.scale = CH_SMALL;
+		style.lineH = 12.0f;
+		CH_Text( CH_A_X + 8, detailY + 4, CH_W - 200, s.name.c_str(), chOrange, CH_TEXT, qfalse );
+		WG_DrawText( &style, CH_A_X + 8, detailY + 22, CH_W - 200, s.text.c_str(), 0, 4, chWhite );
+		if ( s.owned ) {
+			CH_Text( CH_X + CH_W - 160, detailY + 30, 136, "Learnt", chGreen, CH_TEXT, qtrue );
+		} else if ( CH_Button( CH_X + CH_W - 160, detailY + 28, 136, ch.skillConfirm == ch.skillSel ? va( "Sure? %i XP", s.cost )
+				: !missing.empty() ? "Needs others first" : va( "Learn (%i XP)", s.cost ), (qboolean)( ch.skillConfirm == ch.skillSel ), can ) ) {
+			if ( ch.skillConfirm == ch.skillSel ) {
+				ch.skillConfirm = -1;
+				CH_Post( &chBuyHttp, "/v2/skills/buy", CH_Str( "skill", s.id.c_str() ) );
+			} else {
+				ch.skillConfirm = ch.skillSel;
+			}
+		}
+	}
+}
+
 void CL_Characters_Draw( void ) {
 	if ( !ch.open )
 		return;
 	CH_Box( CH_X, CH_Y, CH_W, CH_H, chPanel );
-	CH_Text( CH_A_X, CH_Y + 8, 200, "CHARACTERS", chOrange, 1.0f, qfalse );
-	CH_Text( CH_A_X + 130, CH_Y + 12, 340, "Each its own look, inventory, holster, panel and settings", chDim, CH_SMALL, qfalse );
+	CH_Text( CH_A_X, CH_Y + 8, 200, ch.tab == CH_TAB_SKILLS ? "SKILLS" : "CHARACTERS", chOrange, 1.0f, qfalse );
+	if ( ch.tab == CH_TAB_CHARS )
+		CH_Text( CH_A_X + 130, CH_Y + 12, 260, "Each its own look, inventory, holster, panel and settings", chDim, CH_SMALL, qfalse );
+	else
+		CH_Text( CH_A_X + 130, CH_Y + 12, 260, va( "%s's, bought with its XP", ch.known && CH_Find( ch.activeId ) ? CH_Find( ch.activeId )->name : "Your character" ),
+			chDim, CH_SMALL, qfalse );
+	// the tabs
+	if ( CH_Button( CH_X + CH_W - 12 - 56 - 8 - 150, CH_Y + 10, 72, "Characters", (qboolean)( ch.tab == CH_TAB_CHARS ), qtrue ) )
+		ch.tab = CH_TAB_CHARS;
+	if ( CH_Button( CH_X + CH_W - 12 - 56 - 8 - 74, CH_Y + 10, 72, "Skills", (qboolean)( ch.tab == CH_TAB_SKILLS ), qtrue ) && ch.tab != CH_TAB_SKILLS ) {
+		ch.tab = CH_TAB_SKILLS;
+		ch.skillsKnown = qfalse;		// asked again: the staff may have given XP
+		ch.skillsRefusal[0] = '\0';
+	}
 	if ( CH_Button( CH_X + CH_W - 12 - 56, CH_Y + 10, 56, "Close", qfalse, qtrue ) ) {
 		CL_Characters_Close();
 		return;
@@ -1327,6 +1515,8 @@ void CL_Characters_Draw( void ) {
 			chDim, CH_TEXT, qtrue );
 	} else if ( !ch.known ) {
 		CH_Text( CH_X, CH_Y + 190, CH_W, "Asking C1B3R...", chDim, CH_TEXT, qtrue );
+	} else if ( ch.tab == CH_TAB_SKILLS ) {
+		CH_DrawSkills();
 	} else if ( !ch.num ) {
 		CH_DrawSetup();
 	} else {
@@ -1411,6 +1601,9 @@ static void CH_Open( void ) {
 	ch.typing = CH_TYPE_NONE;
 	ch.yaw = 160.0f;
 	ch.data.id = 0;
+	ch.skillsKnown = qfalse;
+	ch.skillsRefusal[0] = '\0';
+	ch.skillSel = ch.skillConfirm = -1;
 	ch.open = qtrue;
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_CHARACTERS );
 	CH_AskList();
@@ -1502,14 +1695,22 @@ void CL_Characters_OfferHook( char **argv, int argc ) {
 	CH_AskOffers();
 }
 
+static void CH_Skills( void );
+
 static void CH_Characters_f( void ) {
 	const char *arg = Cmd_Argv( 1 );
 
 	if ( !arg[0] ) {
 		if ( ch.open )
 			CL_Characters_Close();
-		else
+		else {
+			ch.tab = CH_TAB_CHARS;
 			CH_Open();
+		}
+		return;
+	}
+	if ( !Q_stricmp( arg, "skills" ) ) {
+		CH_Skills();
 		return;
 	}
 	if ( !Q_stricmp( arg, "list" ) ) {
@@ -1557,9 +1758,23 @@ static void CH_Characters_f( void ) {
 	}
 	Com_Printf( "usage: " CH_CMD "                  opens your characters, or closes them\n" );
 	Com_Printf( "       " CH_CMD " list             lists them\n" );
+	Com_Printf( "       " CH_CMD " skills           the character's skills, bought with its XP\n" );
 	Com_Printf( "       " CH_CMD " play <name>      plays one: its look, settings, inventory, panel and holster\n" );
 	Com_Printf( "       " CH_CMD " offers           copies of characters offered to you\n" );
 	Com_Printf( "       " CH_CMD " accept|decline <n>   takes one as a new character of yours, or turns it down\n" );
+}
+
+// /characters skills: the character's skills, the window open on them
+static void CH_Skills( void ) {
+	if ( ch.open && ch.tab == CH_TAB_SKILLS ) {
+		CL_Characters_Close();
+		return;
+	}
+	ch.tab = CH_TAB_SKILLS;
+	if ( !ch.open )
+		CH_Open();
+	ch.skillsKnown = qfalse;
+	ch.skillsRefusal[0] = '\0';
 }
 
 void CL_Characters_Init( void ) {

@@ -355,6 +355,9 @@ typedef struct refexport_s {
 		// named name (begin it with '*' and no '/': kept till the renderer restarts, never dropped between
 		// maps); a shader of MakeShader's maps it by that name. Made already: left as it is. qfalse if not made
 		qboolean			(*CreateImageRGBA)						( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );
+		// space's light for the scenes with no world rendered while it's set: ambient and directed colours
+		// (0 to 1), and the direction toward the sun; NULL turns it off (the fixed light of menus' scenes)
+		void				(*SpaceLight)							( const float *ambient, const float *directed, const float *dir );
 	} ext;
 
 } refexport_t;

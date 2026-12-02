@@ -188,6 +188,13 @@ static void SG_Make( void ) {
 	sg.hRing = SPP_Shader( "rpmod/galaxy_ring", va( body, "ring" ) );
 }
 
+void SG_Textures( qhandle_t *glow, qhandle_t *ring, qhandle_t *stars ) {
+	SG_Make();
+	*glow = sg.hGlow;
+	*ring = sg.hRing;
+	*stars = sg.hStars;
+}
+
 void SG_Forget( void ) {
 	sg.made = qfalse;
 	sg.previewOf.clear();

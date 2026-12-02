@@ -99,6 +99,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // Hooks only ever show things: nothing a server sends here runs a command.
 
 #include "client.h"
+#include "cl_space_local.h"
 
 #define RH_PREFIX		"cmd:"
 #define RH_MAX_ARGS		64		// a camera move's spots, an NPC walk's, a group's NPCs and spots
@@ -500,6 +501,10 @@ static rhResult_t RH_Run( const char *text ) {
 	}
 	if ( !Q_stricmp( argv[0], "holo" ) ) {
 		CL_HoloCall_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "space" ) ) {
+		CL_SpaceLife_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "music" ) ) {

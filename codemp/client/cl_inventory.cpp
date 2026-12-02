@@ -152,6 +152,8 @@ static struct {
 	int			numStats;
 	float		fitBudget[4];	// mass, its limit, energy drawn, energy there
 
+	qboolean	mapping;		// a ship's page shows its map (RPMod admins)
+	int			mapOf;			// the ship (item id) its map was asked for
 	qboolean	crewing;		// a ship's page shows its crew
 	int			crewOf;			// the ship (item id) the crew below is
 	char		crew[INV_MAX_CREW][64];	// accounts
@@ -1445,6 +1447,64 @@ static void INV_DrawLooks( const invItem_t *it, float x, float y, float w, float
 }
 
 // whom to give it to: the players here, then the button
+// a ship's map, its inside (RPMod admins, standing on it): launched from that map, everyone on it is aboard
+static void INV_DrawShipMap( const invItem_t *it, float x, float y, float w, float bottom ) {
+	const char *state = CL_SpaceNet_ShipMapState( it->id );
+	const char *here = CL_Space_MapName();
+	const float bw = ( w - 4 ) / 2.0f;
+	char map[64] = "", helm[64] = "";
+	int turrets = 0;
+
+	if ( inv.mapOf != it->id ) {
+		inv.mapOf = it->id;
+		CL_SpaceNet_ShipMap( it->id, "get", 0.0f );
+	}
+	INV_Text( x, y, w, "Its map: launched from that map, everyone on it is aboard, with the helm and turrets set here;"
+		" from anywhere else it flies alone", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 28;
+	if ( !state ) {
+		INV_Text( x, y, w, "Asking C1B3R...", ivDim, inv.font, IV_TEXT, qfalse );
+	} else {
+		// <map|-> | <helm|-> | <turrets>
+		sscanf( state, "%63[^|]|%63[^|]|%i", map, helm, &turrets );
+		if ( !strcmp( map, "-" ) )
+			INV_Text( x, y, w, "No map: it flies alone", ivWhite, inv.font, IV_TEXT, qfalse );
+		else
+			INV_Text( x, y, w, va( "Its inside: %s   helm %s   %i turret%s", map, strcmp( helm, "-" ) ? "set" : "not set (anywhere)",
+				turrets, turrets == 1 ? "" : "s" ), ivWhite, inv.font, IV_TEXT, qfalse );
+	}
+	y += 18;
+	INV_Text( x, y, w, va( "You're on %s", here[0] ? here : "no map" ), ivDim, inv.font, IV_TEXT, qfalse );
+	y += 20;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	if ( INV_Button( x, y, bw, "This map is its inside", qfalse, (qboolean)( here[0] != '\0' ) ) )
+		CL_SpaceNet_ShipMap( it->id, "set", 0.0f );
+	if ( INV_Button( x + bw + 4, y, bw, "No map", qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+		CL_SpaceNet_ShipMap( it->id, "clear", 0.0f );
+	y += IV_CTRL_H + 4;
+	INV_Text( x, y, w, "Stand on the spot, facing the way the ship's nose points:", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	if ( INV_Button( x, y, bw, "Helm here", qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+		CL_SpaceNet_ShipMap( it->id, "helm", 0.0f );
+	if ( INV_Button( x + bw + 4, y, bw, "Clear turrets", qfalse, (qboolean)( turrets > 0 ) ) )
+		CL_SpaceNet_ShipMap( it->id, "clearturrets", 0.0f );
+	y += IV_CTRL_H + 4;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	{
+		const float b3 = ( w - 8 ) / 3.0f;
+		const float arcs[3] = { 360.0f, 180.0f, 90.0f };
+		const char *labels[3] = { "Turret here (all round)", "Turret here (180)", "Turret here (90)" };
+
+		for ( int i = 0; i < 3; i++ )
+			if ( INV_Button( x + i * ( b3 + 4 ), y, b3, labels[i], qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+				CL_SpaceNet_ShipMap( it->id, "turret", arcs[i] );
+	}
+}
+
 static void INV_DrawGive( const invItem_t *it, float x, float y, float w, float bottom ) {
 	const int aimed = CL_AimedPlayer( INV_GIVE_RANGE );
 	int players[MAX_CLIENTS], num, visible;
@@ -1532,24 +1592,35 @@ static void INV_DrawDetail( void ) {
 		}
 		ty += IV_CTRL_H + 4;
 		if ( !Q_stricmp( it->kind, "ship" ) ) {
-			// its crew, fitting and look: one row
-			const float bw3 = ( tw - 4 ) / 3.0f;
+			// its crew, fitting and look: one row (and its map, for RPMod admins)
+			const qboolean admin = CL_WorldItems_Admin();		// offered till the server says no rank
+			const float bw3 = admin ? ( tw - 6 ) / 4.0f : ( tw - 4 ) / 3.0f;
 
 			if ( INV_Button( tx, ty, bw3, "Crew", inv.crewing, qtrue ) ) {
 				inv.crewing = (qboolean)!inv.crewing;
 				inv.giving = inv.fitting = inv.looking = qfalse;
+				inv.mapping = qfalse;
 				inv.crewOf = 0;
 				inv.crewScroll = 0;
 			}
 			if ( INV_Button( tx + bw3 + 2, ty, bw3, "Fit", inv.fitting, qtrue ) ) {
 				inv.fitting = (qboolean)!inv.fitting;
 				inv.giving = inv.crewing = inv.looking = qfalse;
+				inv.mapping = qfalse;
 				inv.fitOf = 0;
 			}
 			if ( INV_Button( tx + 2 * ( bw3 + 2 ), ty, bw3, "Looks", inv.looking, qtrue ) ) {
 				inv.looking = (qboolean)!inv.looking;
 				inv.giving = inv.crewing = inv.fitting = qfalse;
+				inv.mapping = qfalse;
 				inv.lookOf = 0;
+			}
+			if ( admin && INV_Button( tx + 3 * ( bw3 + 2 ), ty, bw3, "Map", inv.mapping, qtrue ) ) {
+				const qboolean on = (qboolean)!inv.mapping;
+
+				inv.giving = inv.crewing = inv.fitting = inv.looking = qfalse;
+				inv.mapping = on;
+				inv.mapOf = 0;
 			}
 			ty += IV_CTRL_H + 4;
 		} else if ( INV_Placeable( it ) ) {
@@ -1570,6 +1641,7 @@ static void INV_DrawDetail( void ) {
 		if ( INV_Button( tx, ty, tw, "Give...", inv.giving, qtrue ) ) {
 			inv.giving = (qboolean)!inv.giving;
 			inv.crewing = inv.fitting = inv.looking = qfalse;
+			inv.mapping = qfalse;
 			inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
 			inv.giveScroll = 0;
 		}
@@ -1585,6 +1657,8 @@ static void INV_DrawDetail( void ) {
 		INV_DrawFit( it, x, y, w, bottom );
 	else if ( inv.looking && !Q_stricmp( it->kind, "ship" ) )
 		INV_DrawLooks( it, x, y, w, bottom );
+	else if ( inv.mapping && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawShipMap( it, x, y, w, bottom );
 	else if ( it->desc[0] )
 		INV_Para( x, y, w, bottom - y, it->desc, ivWhite );
 	else
@@ -1616,6 +1690,7 @@ static void INV_DrawMine( void ) {
 			inv.sel = inv.items[clicked].id;
 			inv.giving = qfalse;
 			inv.crewing = inv.fitting = inv.looking = qfalse;
+			inv.mapping = qfalse;
 		}
 	}
 	INV_DrawDetail();
@@ -1788,6 +1863,7 @@ static void INV_Close( void ) {
 	inv.focus = 0;
 	inv.giving = qfalse;
 	inv.crewing = inv.fitting = inv.looking = qfalse;
+	inv.mapping = qfalse;
 	INV_FreeView();
 	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INVENTORY );
 }
@@ -2066,6 +2142,7 @@ static void INV_Inventory_f( void ) {
 		inv.sel = ship;
 		inv.fitting = qtrue;
 		inv.crewing = inv.giving = inv.looking = qfalse;
+		inv.mapping = qfalse;
 		inv.fitSlot = -1;
 		if ( Cmd_Argc() >= 5 )
 			INV_Fit( ship, Q_stricmp( Cmd_Argv( 4 ), "none" ) ? "fit" : "unfit", Cmd_Argv( 3 ), atoi( Cmd_Argv( 4 ) ) );
@@ -2079,6 +2156,7 @@ static void INV_Inventory_f( void ) {
 		inv.sel = atoi( Cmd_Argv( 2 ) );
 		inv.looking = qtrue;
 		inv.crewing = inv.giving = inv.fitting = qfalse;
+		inv.mapping = qfalse;
 		inv.lookOf = 0;
 	} else if ( !Q_stricmp( arg, "show" ) || !Q_stricmp( arg, "hide" ) ) {
 		INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", atoi( Cmd_Argv( 2 ) ), !Q_stricmp( arg, "show" ) ) );

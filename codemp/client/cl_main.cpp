@@ -36,6 +36,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_uiapi.h"
 #include "cl_lan.h"
 #include "cl_space.h"
+#include "cl_space_local.h"
 #include "snd_local.h"
 #include "sys/sys_loadlib.h"
 
@@ -2445,6 +2446,7 @@ void CL_Frame ( int msec ) {
 	CL_Chat_Frame();
 	CL_SpaceNet_Frame();
 	CL_Space_Frame();
+	CL_SpaceLife_Frame();
 	CL_RealShadows_Frame();
 	CL_Inventory_Frame();
 	CL_Inspect_Frame();

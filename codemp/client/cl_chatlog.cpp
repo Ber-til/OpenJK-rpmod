@@ -48,11 +48,12 @@ typedef enum {
 	CK_EMOTE,
 	CK_ADMIN,
 	CK_INFO,		// the log's own lines: joined, left
+	CK_SPACE,		// talk in space (C1B3R's, not the server's)
 	CK_NUM
 } ckKind_t;
 
-static const char *ckClasses[CK_NUM] = { "normal", "tell", "team", "whisper", "ooc", "emote", "admin", "info" };
-static const char *ckTitles[CK_NUM] = { "Chat", "Tells", "Team chat", "Whispers and comms", "OOC (( ))", "Emotes (/me)", "Admin chat", "Joined and left" };
+static const char *ckClasses[CK_NUM] = { "normal", "tell", "team", "whisper", "ooc", "emote", "admin", "info", "space" };
+static const char *ckTitles[CK_NUM] = { "Chat", "Tells", "Team chat", "Whispers and comms", "OOC (( ))", "Emotes (/me)", "Admin chat", "Joined and left", "Space comms" };
 
 static cvar_t *cl_chatLog;					// starts by itself on joining a server
 static cvar_t *cl_chatLogKind[CK_NUM];		// each kind kept or not (NULL: always)
@@ -361,6 +362,13 @@ void CL_ChatLog_ServerCommand( void ) {
 	if ( cl_chatLogKind[kind] && !cl_chatLogKind[kind]->integer )
 		return;
 	CL_WriteLine( kind, line );
+}
+
+// a line said in space (the sector's channel, a link, events' news): kept as the chat is
+void CL_ChatLog_Space( const char *line ) {
+	if ( !lg.recording || ( cl_chatLogKind[CK_SPACE] && !cl_chatLogKind[CK_SPACE]->integer ) )
+		return;
+	CL_WriteLine( CK_SPACE, line );
 }
 
 // a command going to the server: a tell's target, to say whom it went to when it comes back
@@ -718,7 +726,7 @@ static void CL_ChatLog_f( void ) {
 
 void CL_ChatLog_Init( void ) {
 	static const char *names[CK_NUM] = { NULL, "cl_chatLogTells", "cl_chatLogTeam", "cl_chatLogWhispers", "cl_chatLogOOC",
-		"cl_chatLogEmotes", "cl_chatLogAdmin", NULL };
+		"cl_chatLogEmotes", "cl_chatLogAdmin", NULL, "cl_chatLogSpace" };
 
 	memset( &lg, 0, sizeof( lg ) );
 	memset( &cw, 0, sizeof( cw ) );

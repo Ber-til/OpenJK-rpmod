@@ -1390,6 +1390,7 @@ void CL_ChatLog_Draw( void );
 void CL_ChatLog_Frame( void );
 void CL_ChatLog_Disconnect( void );
 void CL_ChatLog_ServerCommand( void );
+void CL_ChatLog_Space( const char *line );
 void CL_ChatLog_OutgoingCommand( const char *cmd );
 void CL_RpCinematic_Draw( void );
 void CL_RpCinematic_Frame( void );

@@ -44,11 +44,17 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SB_TEXT			0.62f
 #define SB_LIST_ROWS	14
 
-typedef enum { SB_PLACE, SB_THINGS, SB_SECTOR } sbTab_t;
+typedef enum { SB_PLACE, SB_THINGS, SB_SECTOR, SB_EVENTS, SB_LOOK } sbTab_t;
 
 // the kinds as the Place tab lists them
-static const spKind_t sbKinds[] = { SPT_ASTEROID, SPT_FIELD, SPT_DEBRIS, SPT_STATION, SPT_PLANET, SPT_STAR, SPT_NPC };
-static const char *sbKindLabels[] = { "Asteroid", "Asteroid field", "Debris", "Station", "Planet", "Star", "NPC ships" };
+static const spKind_t sbKinds[] = { SPT_ASTEROID, SPT_FIELD, SPT_DEBRIS, SPT_STATION, SPT_PLANET, SPT_STAR, SPT_NPC, SPT_BEACON };
+static const char *sbKindLabels[] = { "Asteroid", "Asteroid field", "Debris", "Station", "Planet", "Star", "NPC ships", "Beacon" };
+static const char *sbBeaconColors[] = { "Blue", "Green", "Yellow", "Orange", "Red", "White" };
+static const char *sbBeaconHex[] = { "#40d0ff", "#60ff80", "#ffe060", "#ff9040", "#ff4040", "#ffffff" };
+static const char *sbTraffic[] = { "None", "Light (3 ships)", "Busy (7 ships)" };
+static const char *sbEvents[] = { "Wave of NPCs", "Distress signal", "Convoy" };
+static const char *sbNebulaNames[] = { "Blue", "Violet", "Magenta", "Red", "Orange", "Gold", "Green", "Teal", "Cyan", "Pale" };
+static const char *sbNebulaHex[] = { "#3a5cff", "#a040ff", "#ff40a0", "#ff5a3a", "#ff8030", "#ffc040", "#40ff90", "#20c8b0", "#40e0ff", "#c0c0ff" };
 #define SB_KINDS	( (int)ARRAY_LEN( sbKinds ) )
 static const char *sbShapes[] = { "Ball", "Ring" };
 static const char *sbModes[] = { "Aggressive", "Passive" };
@@ -94,8 +100,21 @@ static struct {
 	unsigned	plSeed;
 	std::string	plType;
 	int			focus;				// the field typed in: 1 the name, 2 a new sector's, 3 a thing's, 0 none
-	int			sky, faction;
+	int			sky, faction, traffic;
 	float		radius, galaxyX, galaxyY;
+	int			beaconColor;
+	char		placeName[33];		// a planet's landing place (Things), typed in: focus 5
+
+	// Look
+	std::string	lookFor;			// the sector the Look form was filled from
+	float		nebula, ambient, sun;
+	int			nebulaColor, nebulaAccent;
+	unsigned	nebulaSeed;
+
+	// Events
+	int			event, evShip, evCount, evMode, evAt, evTo;
+	float		evMinutes;
+	char		evName[33];			// focus 4
 	std::string	formFor;			// the sector the form was filled from
 
 	httpRequest_t	http;
@@ -401,7 +420,7 @@ static void SB_Place( void ) {
 		return;
 	}
 	SB_UpdateGhost();
-	if ( kind != SPT_FIELD && sb.ghost.asset.empty() ) {
+	if ( kind != SPT_FIELD && kind != SPT_BEACON && sb.ghost.asset.empty() ) {
 		SPB_Message( "nothing picked to place" );
 		return;
 	}
@@ -412,7 +431,7 @@ static void SB_Place( void ) {
 	f += SB_Vec( "pos", pos ) + SB_Vec( "ang", SB_Ranged( kind ) ? vec3_origin : ang );
 	if ( kind == SPT_ASTEROID || kind == SPT_DEBRIS || kind == SPT_STATION )
 		f += va( ",\"scale\":%g", sb.scale );
-	f += va( ",\"solid\":%s", sb.solid ? "\"on\"" : "\"off\"" );
+	f += va( ",\"solid\":%s", sb.solid && kind != SPT_BEACON ? "\"on\"" : "\"off\"" );
 	switch ( kind ) {
 	case SPT_STATION:
 		f += va( ",\"extra\":{\"dock\":%g,\"name\":", sb.dock );
@@ -444,6 +463,11 @@ static void SB_Place( void ) {
 	}
 	case SPT_NPC:
 		f += va( ",\"extra\":{\"mode\":\"%s\",\"count\":%i,\"respawn\":%g}", sb.mode ? "passive" : "aggressive", sb.npcCount, sb.respawn );
+		break;
+	case SPT_BEACON:
+		f += va( ",\"extra\":{\"color\":\"%s\",\"name\":", sbBeaconHex[Com_Clampi( 0, (int)ARRAY_LEN( sbBeaconHex ) - 1, sb.beaconColor )] );
+		CL_Presence_Json( f, sb.thingName );
+		f += "}";
 		break;
 	default:
 		break;
@@ -566,11 +590,11 @@ qboolean SB_MouseEvent( int dx, int dy ) {
 
 // the field typed in
 static char *SB_FocusBuf( void ) {
-	return sb.focus == 1 ? sb.name : sb.focus == 2 ? sb.newName : sb.thingName;
+	return sb.focus == 1 ? sb.name : sb.focus == 2 ? sb.newName : sb.focus == 4 ? sb.evName : sb.focus == 5 ? sb.placeName : sb.thingName;
 }
 
 static int SB_FocusSize( void ) {
-	return sb.focus == 3 ? (int)sizeof( sb.thingName ) : (int)sizeof( sb.name );
+	return sb.focus >= 3 ? (int)sizeof( sb.thingName ) : (int)sizeof( sb.name );
 }
 
 static qboolean SB_NameChar( int ch ) {
@@ -771,6 +795,8 @@ static float SB_DrawPlace( float y ) {
 		for ( const std::string &n : shipNames )
 			names.push_back( n.c_str() );
 		SB_Pick( y, "Ship", &sb.pick[sb.kind], names.data(), (int)names.size() );
+	} else if ( kind == SPT_BEACON ) {
+		SB_Pick( y, "Colour", &sb.beaconColor, sbBeaconColors, (int)ARRAY_LEN( sbBeaconColors ) );
 	} else {
 		SB_Entries( kind, entries );
 		if ( kind == SPT_FIELD )
@@ -780,7 +806,7 @@ static float SB_DrawPlace( float y ) {
 		SB_Pick( y, kind == SPT_FIELD ? "Rocks" : "Which", &sb.pick[sb.kind], names.data(), (int)names.size() );
 	}
 	y += SB_ROW;
-	if ( kind == SPT_PLANET || kind == SPT_STAR || kind == SPT_STATION ) {
+	if ( kind == SPT_PLANET || kind == SPT_STAR || kind == SPT_STATION || kind == SPT_BEACON ) {
 		const wgStyle_t field = SB_Style( sbItem );
 
 		SB_Label( y, "Name" );
@@ -867,7 +893,7 @@ static float SB_DrawPlace( float y ) {
 	default:
 		break;
 	}
-	if ( kind != SPT_NPC ) {
+	if ( kind != SPT_NPC && kind != SPT_BEACON ) {
 		SB_Label( y, "Solid" );
 		if ( SB_Button( SB_X + 92, y, SB_W - 100, sb.solid ? "Yes: ships bounce off" : "No: flown through", sb.solid, NULL ) )
 			sb.solid = (qboolean)!sb.solid;
@@ -876,7 +902,7 @@ static float SB_DrawPlace( float y ) {
 	SB_Num( y, "Distance", &sb.distance, SB_Ranged( kind ) ? 5000.0f : 250.0f, SB_Ranged( kind ) ? 5000.0f : 200.0f,
 		SB_Ranged( kind ) ? 150000.0f : 20000.0f, va( "%.0f", sb.distance ) );
 	y += SB_ROW;
-	if ( !SB_Ranged( kind ) && kind != SPT_NPC ) {
+	if ( !SB_Ranged( kind ) && kind != SPT_NPC && kind != SPT_BEACON ) {
 		SB_Num( y, "Turn", &sb.yaw, 15.0f, -180.0f, 180.0f, va( "%.0f", sb.yaw ) );
 		y += SB_ROW;
 		if ( kind != SPT_FIELD ) {
@@ -970,6 +996,40 @@ static float SB_DrawThings( float y ) {
 		}
 		if ( SB_Button( SB_X + 16 + bw * 2, y, bw, "Fly to it", qfalse, NULL ) )
 			SPB_CourseTo( t->pos );
+		if ( t->kind == SPT_PLANET ) {
+			const wgStyle_t field = SB_Style( sbItem );
+			const char *here = NET_AdrToString( &clc.serverAddress );
+
+			y += SB_ROW + 4;
+			SB_Text( SB_X + 8, y, SB_W - 16, t->server.empty() ? "Landed on: no server yet" : va( "Landed on: %s%s%s", t->server.c_str(),
+				t->place.empty() ? "" : ", ", t->place.c_str() ), sbDim, qfalse );
+			y += SB_ROW;
+			SB_Label( y, "Place" );
+			SB_Box( SB_X + 92, y, SB_W - 100, SB_ROW - 2, sb.focus == 5 ? sbHover : sbItem );
+			WG_Field( &field, SB_X + 92, y, SB_W - 100, SB_ROW - 2, sb.placeName, (qboolean)( sb.focus == 5 ), "e.g. Mos Eisley",
+				sb.cursorX, sb.cursorY );
+			if ( SB_Clicked( SB_X + 92, y, SB_W - 100, SB_ROW - 2 ) ) {
+				sb.focus = 5;
+				WG_FieldClick( sb.placeName, sb.clickX, sb.clickY );
+			}
+			y += SB_ROW;
+			{
+				const float hw = ( SB_W - 20 ) / 2.0f;
+
+				// landed on, it's this server: an admin links it from the server it goes to
+				if ( SB_Button( SB_X + 8, y, hw, "Lands on this server", qfalse, NULL ) ) {
+					std::string f = va( ",\"num\":%i,\"extra\":{\"server\":", t->num );
+
+					CL_Presence_Json( f, here );
+					f += ",\"place\":";
+					CL_Presence_Json( f, sb.placeName[0] ? sb.placeName : cl.mapname[0] ? COM_SkipPath( cl.mapname ) : "" );
+					f += "}";
+					SB_Send( "edit", f, va( "%s: landed on, it's this server now", t->name.empty() ? "the planet" : t->name.c_str() ) );
+				}
+				if ( SB_Button( SB_X + 12 + hw, y, hw, "No landing", qfalse, NULL ) )
+					SB_Send( "edit", va( ",\"num\":%i,\"extra\":{\"server\":\"\",\"place\":\"\"}", t->num ), "no landing there now" );
+			}
+		}
 	}
 	return y + SB_ROW;
 }
@@ -1003,6 +1063,7 @@ static float SB_DrawSector( float y ) {
 		sb.radius = s->radius;
 		sb.galaxyX = s->galaxyX;
 		sb.galaxyY = s->galaxyY;
+		sb.traffic = Com_Clampi( 0, 2, s->traffic );
 		sb.faction = 0;
 		for ( size_t i = 0; i < facIds.size(); i++ )
 			if ( facIds[i] == s->faction )
@@ -1024,6 +1085,8 @@ static float SB_DrawSector( float y ) {
 	y += SB_ROW;
 	SB_Pick( y, "Faction", &sb.faction, facs.data(), (int)facs.size() );
 	y += SB_ROW;
+	SB_Pick( y, "Traffic", &sb.traffic, sbTraffic, (int)ARRAY_LEN( sbTraffic ) );
+	y += SB_ROW;
 	SB_Num( y, "Edge at", &sb.radius, 5000.0f, 5000.0f, 100000.0f, va( "%.0f", sb.radius ) );
 	y += SB_ROW;
 	SB_Num( y, "Galaxy across", &sb.galaxyX, 0.1f, 0.0f, 10.0f, va( "%.1f", sb.galaxyX ) );
@@ -1040,7 +1103,7 @@ static float SB_DrawSector( float y ) {
 		}
 		f += ",\"faction\":";
 		CL_Presence_Json( f, facIds[Com_Clampi( 0, (int)facIds.size() - 1, sb.faction )].c_str() );
-		f += va( ",\"radius\":%g,\"galaxy\":[%g,%g]", sb.radius, sb.galaxyX, sb.galaxyY );
+		f += va( ",\"radius\":%g,\"galaxy\":[%g,%g],\"traffic\":%i", sb.radius, sb.galaxyX, sb.galaxyY, sb.traffic );
 		SB_Send( "settings", f, "the sector's settings saved" );
 		sb.formFor.clear();		// filled again from what comes back
 	}
@@ -1079,8 +1142,157 @@ static float SB_DrawSector( float y ) {
 	return y + SB_ROW;
 }
 
+// the palette's colour nearest c
+static int SB_NearestColor( const vec3_t c ) {
+	int best = 0;
+	float bestD = 1e9f;
+
+	for ( int i = 0; i < (int)ARRAY_LEN( sbNebulaHex ); i++ ) {
+		const char *h = sbNebulaHex[i];
+		const float r = strtol( std::string( h + 1, 2 ).c_str(), NULL, 16 ) / 255.0f, g = strtol( std::string( h + 3, 2 ).c_str(), NULL, 16 ) / 255.0f,
+			b = strtol( std::string( h + 5, 2 ).c_str(), NULL, 16 ) / 255.0f;
+		const float d = ( r - c[0] ) * ( r - c[0] ) + ( g - c[1] ) * ( g - c[1] ) + ( b - c[2] ) * ( b - c[2] );
+
+		if ( d < bestD ) {
+			bestD = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+// how the sector looks: its nebula and its light (each change seen when C1B3R has it)
+static float SB_DrawLook( float y ) {
+	spSector_t *s = SPB_Sector();
+
+	if ( !s )
+		return y;
+	if ( sb.lookFor != s->id + va( "|%i", s->version ) ) {
+		sb.lookFor = s->id + va( "|%i", s->version );
+		sb.nebula = s->nebula;
+		sb.ambient = s->ambient;
+		sb.sun = s->sun;
+		sb.nebulaColor = SB_NearestColor( s->nebulaColor );
+		sb.nebulaAccent = SB_NearestColor( s->nebulaAccent );
+		sb.nebulaSeed = s->nebulaSeed;
+	}
+	SB_Text( SB_X + 8, y, SB_W - 16, "The nebula over the stars:", sbCyan, qfalse );
+	y += SB_ROW;
+	SB_Num( y, "How much", &sb.nebula, 0.05f, 0.0f, 1.0f, sb.nebula > 0.0f ? va( "%.0f%%", sb.nebula * 100.0f ) : "none" );
+	y += SB_ROW;
+	SB_Pick( y, "Colour", &sb.nebulaColor, sbNebulaNames, (int)ARRAY_LEN( sbNebulaNames ) );
+	y += SB_ROW;
+	SB_Pick( y, "Accent", &sb.nebulaAccent, sbNebulaNames, (int)ARRAY_LEN( sbNebulaNames ) );
+	y += SB_ROW;
+	if ( SB_Button( SB_X + 92, y, SB_W - 100, "Another shape", qfalse, NULL ) )
+		sb.nebulaSeed = ( sb.nebulaSeed * 1664525u + 1013904223u ) & 0xFFFFFF;
+	y += SB_ROW + 4;
+	SB_Text( SB_X + 8, y, SB_W - 16, "Its light:", sbCyan, qfalse );
+	y += SB_ROW;
+	SB_Num( y, "Ambient", &sb.ambient, 0.02f, 0.0f, 0.5f, va( "%.0f%%", sb.ambient * 100.0f ) );
+	y += SB_ROW;
+	SB_Num( y, "Sun", &sb.sun, 0.1f, 0.3f, 2.0f, va( "x%.1f", sb.sun ) );
+	y += SB_ROW + 4;
+	if ( SB_Button( SB_X + 8, y, SB_W - 16, "Save the look", qfalse, NULL ) ) {
+		SB_Send( "settings", va( ",\"look\":{\"nebula\":%g,\"nebulaColor\":\"%s\",\"nebulaAccent\":\"%s\",\"nebulaSeed\":%u,"
+			"\"ambient\":%g,\"sun\":%g}", sb.nebula, sbNebulaHex[Com_Clampi( 0, (int)ARRAY_LEN( sbNebulaHex ) - 1, sb.nebulaColor )],
+			sbNebulaHex[Com_Clampi( 0, (int)ARRAY_LEN( sbNebulaHex ) - 1, sb.nebulaAccent )], sb.nebulaSeed, sb.ambient, sb.sun ),
+			"the sector's look saved: everyone flying here sees it" );
+		sb.lookFor.clear();
+	}
+	y += SB_ROW + 4;
+	SB_Text( SB_X + 8, y, SB_W - 16, "Ambient: the dark sides' light. Sun: its strength", sbDim, qfalse );
+	return y + SB_ROW;
+}
+
+// an admin's event where they fly (C1B3R's /v2/space/event): its own request, answered by CL_SpaceLife_Frame
+static float SB_DrawEvents( float y ) {
+	spSector_t *s = SPB_Sector();
+	std::vector<std::string> ids, shipNames;
+	std::vector<const char *> ships, ats, tos;
+	std::vector<int> atNums, toNums;
+	const wgStyle_t field = SB_Style( sbItem );
+
+	if ( !s )
+		return y;
+	SPB_Ships( ids, shipNames );
+	for ( const std::string &n : shipNames )
+		ships.push_back( n.c_str() );
+	ats.push_back( "Ahead of me" );
+	atNums.push_back( 0 );
+	for ( const spThing_t &t : s->things ) {
+		if ( t.kind == SPT_BEACON ) {
+			ats.push_back( t.name.empty() ? va( "Beacon #%i", t.num ) : t.name.c_str() );
+			atNums.push_back( t.num );
+		} else if ( t.kind == SPT_STATION || t.kind == SPT_PLANET ) {
+			tos.push_back( t.name.empty() ? va( "%s #%i", spKindNames[t.kind], t.num ) : t.name.c_str() );
+			toNums.push_back( t.num );
+		}
+	}
+	SB_Pick( y, "Event", &sb.event, sbEvents, (int)ARRAY_LEN( sbEvents ) );
+	y += SB_ROW;
+	SB_Label( y, "Name" );
+	SB_Box( SB_X + 92, y, SB_W - 100, SB_ROW - 2, sb.focus == 4 ? sbHover : sbItem );
+	WG_Field( &field, SB_X + 92, y, SB_W - 100, SB_ROW - 2, sb.evName, (qboolean)( sb.focus == 4 ),
+		sb.event == 1 ? "what's in distress" : "what they're called", sb.cursorX, sb.cursorY );
+	if ( SB_Clicked( SB_X + 92, y, SB_W - 100, SB_ROW - 2 ) ) {
+		sb.focus = 4;
+		WG_FieldClick( sb.evName, sb.clickX, sb.clickY );
+	}
+	y += SB_ROW;
+	if ( sb.event != 1 ) {
+		SB_Pick( y, "Ship", &sb.evShip, ships.data(), (int)ships.size() );
+		y += SB_ROW;
+		if ( sb.evCount < 1 )
+			sb.evCount = 3;
+		SB_IntNum( y, "How many", &sb.evCount, 1, 1, sb.event == 2 ? 5 : 10 );
+		y += SB_ROW;
+	}
+	if ( sb.event == 0 ) {
+		const wgStyle_t st = SB_Style( sbItem );
+		const wgMouse_t m = SB_Mouse();
+
+		SB_Label( y, "Mode" );
+		WG_ChoiceList( &st, &m, SB_X + 92, y, SB_W - 100, SB_ROW - 2, &sb.evMode, sbModes, 2, qtrue );
+		y += SB_ROW;
+	}
+	if ( sb.event != 2 ) {
+		SB_Pick( y, "Where", &sb.evAt, ats.data(), (int)ats.size() );
+		y += SB_ROW;
+	} else {
+		SB_Pick( y, "Bound for", &sb.evTo, tos.data(), (int)tos.size() );
+		y += SB_ROW;
+	}
+	if ( sb.event == 1 ) {
+		if ( sb.evMinutes < 1.0f )
+			sb.evMinutes = 10.0f;
+		SB_Num( y, "For", &sb.evMinutes, 5.0f, 1.0f, 60.0f, va( "%.0f min", sb.evMinutes ) );
+		y += SB_ROW;
+	}
+	y += 4;
+	if ( SB_Button( SB_X + 8, y, SB_W - 16, "Start it", qfalse, NULL ) ) {
+		const char *what = sb.event == 0 ? "wave" : sb.event == 1 ? "distress" : "convoy";
+		const char *ship = ids.empty() ? "" : ids[Com_Clampi( 0, (int)ids.size() - 1, sb.evShip )].c_str();
+		const int at = atNums[Com_Clampi( 0, (int)atNums.size() - 1, sb.evAt )];
+		const int to = toNums.empty() ? 0 : toNums[Com_Clampi( 0, (int)toNums.size() - 1, sb.evTo )];
+
+		if ( sb.event == 2 && toNums.empty() )
+			SPB_Message( "a convoy needs a station or planet here to go to" );
+		else if ( sb.event == 1 && !sb.evName[0] )
+			SPB_Message( "name what's in distress first" );
+		else
+			CL_SpaceLife_Event( what, ship, sb.evCount, sb.evMode ? "passive" : "aggressive", at, to, sb.evMinutes, sb.evName );
+	}
+	y += SB_ROW;
+	if ( SB_Button( SB_X + 8, y, SB_W - 16, "End this sector's events", qfalse, sbDanger ) )
+		CL_SpaceLife_Event( "clear", "", 0, "", 0, 0, 0.0f, "" );
+	y += SB_ROW + 4;
+	SB_Text( SB_X + 8, y, SB_W - 16, "Or /space event, for binds and the Storyteller", sbDim, qfalse );
+	return y + SB_ROW;
+}
+
 void SB_Draw( void ) {
-	static const char *tabs[] = { "Place", "Things", "Sector" };
+	static const char *tabs[] = { "Place", "Things", "Sector", "Events", "Look" };
 	spSector_t *s = SPB_Sector();
 	float y = SB_Y;
 
@@ -1094,8 +1306,8 @@ void SB_Draw( void ) {
 	SB_Box( SB_X, SB_Y - 4, SB_W, 380, sbBack );
 	SB_Text( SB_X + 6, y, SB_W - 12, va( "Building: %s", s->name.c_str() ), sbCyan, qfalse );
 	y += SB_ROW;
-	for ( int i = 0; i < 3; i++ ) {
-		const float w = ( SB_W - 16 ) / 3.0f;
+	for ( int i = 0; i < 5; i++ ) {
+		const float w = ( SB_W - 20 ) / 5.0f;
 
 		if ( SB_Button( SB_X + 6 + i * ( w + 2 ), y, w, tabs[i], (qboolean)( sb.tab == i ), NULL ) ) {
 			sb.tab = (sbTab_t)i;
@@ -1107,8 +1319,12 @@ void SB_Draw( void ) {
 		y = SB_DrawPlace( y );
 	else if ( sb.tab == SB_THINGS )
 		y = SB_DrawThings( y );
-	else
+	else if ( sb.tab == SB_SECTOR )
 		y = SB_DrawSector( y );
+	else if ( sb.tab == SB_EVENTS )
+		y = SB_DrawEvents( y );
+	else
+		y = SB_DrawLook( y );
 	SB_Text( SB_X + 6, SB_Y + 356, SB_W - 12, sb.pointer ? "Tab: back to flying" : "Tab: the panel   Wheel: nearer/farther   Ctrl+wheel: size",
 		sbDim, qfalse );
 	if ( !sb.pointer )

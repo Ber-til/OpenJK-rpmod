@@ -29,18 +29,20 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // Packet, little-endian: 'C1SP' ver:u8 type:u8 token:u32 seq:u16 ack:u16 ackbits:u32 | payload | mac:8
 
 #include "cl_space.h"
+#include "cl_space_local.h"
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		5			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER;
-									// 5: built sectors (their versions in ROSTER, IMPACT events)
+#define SN_VERSION		7			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER;
+									// 5: built sectors (their versions in ROSTER, IMPACT events); 6: MARKS, NPCs' hyperspace;
+									// 7: maneuvers (MOVE, MOVE events)
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
 #define SN_WINDOW		64
 
-enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11, SN_HYPER = 12 };
-enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3, SN_E_IMPACT = 4 };
+enum { SN_PING = 1, SN_PONG = 2, SN_POSE = 3, SN_SNAP = 4, SN_ROSTER = 5, SN_CORRECT = 6, SN_FIRE = 7, SN_EVENTS = 8, SN_JUMP = 9, SN_SECTOR = 10, SN_DOCK = 11, SN_HYPER = 12, SN_MARKS = 13, SN_MOVE = 14 };
+enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3, SN_E_IMPACT = 4, SN_E_HYPER_OUT = 5, SN_E_HYPER_IN = 6, SN_E_MOVE = 7 };
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
 #define SN_POSE_MS		33			// poses 30 a second
@@ -72,7 +74,9 @@ static struct {
 	int			nextPose;
 } sn;
 
-static httpRequest_t snLaunchHttp, snLeaveHttp, snShipsHttp, snNpcHttp;
+static httpRequest_t snLaunchHttp, snLeaveHttp, snShipsHttp, snNpcHttp, snShipMapHttp;
+static int snShipMapItem;						// the ship item C1B3R last told the map of,
+static char snShipMapState[160];				// and what it said: <map|-> <helm|-> <turrets>
 
 static void SN_Put16( uint8_t *p, uint16_t v ) { p[0] = (uint8_t)v; p[1] = (uint8_t)( v >> 8 ); }
 static void SN_Put32( uint8_t *p, uint32_t v ) { for ( int i = 0; i < 4; i++ ) p[i] = (uint8_t)( v >> ( 8 * i ) ); }
@@ -184,7 +188,7 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
 			const uint32_t number = SN_Get32( q );
 			const int kind = q[4];
-			const int size = kind == SN_E_BOLT ? 30 : kind == SN_E_IMPACT ? 12 : 14;
+			const int size = kind == SN_E_BOLT ? 30 : kind == SN_E_IMPACT ? 12 : kind == SN_E_MOVE ? 4 : 14;
 			qboolean seen = qfalse;
 			vec3_t pos, dir;
 
@@ -196,6 +200,12 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 			if ( !seen ) {
 				sn.seenEvents[sn.seenAt] = number;
 				sn.seenAt = ( sn.seenAt + 1 ) % SN_SEEN_EVENTS;
+				if ( kind == SN_E_MOVE ) {
+					// a ship flying a maneuver: its id, which, its side
+					CL_Space_Moved( SN_Get16( q ), q[2], (qboolean)( q[3] != 0 ) );
+					q += size;
+					continue;
+				}
 				for ( int k = 0; k < 3; k++ )
 					pos[k] = SN_GetF( q + ( kind == SN_E_IMPACT ? 0 : 2 ) + k * 4 );
 				if ( kind == SN_E_IMPACT ) {
@@ -209,6 +219,8 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 					CL_Space_Hit( SN_Get16( q ), pos, qfalse );
 				} else if ( kind == SN_E_DOWN ) {
 					CL_Space_Hit( SN_Get16( q ), pos, qtrue );
+				} else if ( kind == SN_E_HYPER_IN || kind == SN_E_HYPER_OUT ) {
+					CL_SpaceLife_Hyper( pos, (qboolean)( kind == SN_E_HYPER_IN ) );
 				}
 			}
 			q += size;
@@ -286,6 +298,9 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		}
 		break;
 	}
+	case SN_MARKS:
+		CL_SpaceLife_Marks( p + SN_HEADER, plen );
+		break;
 	case SN_DOCK:
 		if ( plen >= 2 )
 			CL_Space_Docked( (qboolean)( p[SN_HEADER] != 0 ), p[SN_HEADER + 1] );
@@ -460,6 +475,9 @@ void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 	}
 	body += ",\"sector\":";
 	CL_Presence_Json( body, snSector );
+	// the map we're on: a ship of ours whose inside it is takes everyone on it aboard
+	body += ",\"map\":";
+	CL_Presence_Json( body, CL_Space_MapName() );
 	body += "}";
 	CL_Presence_Post( &snLaunchHttp, "/v2/space/launch", body );
 }
@@ -500,7 +518,7 @@ static void SN_Leave( qboolean tell ) {
 // /v2/space/launch's answer: ok <token> <key hex> <port> <tick> <sector> <ship> <id> <x> <y> <z> <yaw>
 // <docked> <its own name, - none>
 static void SN_Launched( const char *answer ) {
-	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "", stats[1024] = "";
+	char host[256], keyHex[64], sector[64] = "", ship[64] = "", name[80] = "", stats[1024] = "", role[16] = "", moves[256] = "";
 	int item = 0, look = 0;
 	unsigned int token = 0;
 	int port = 0, tick = 0, id = 0, docked = 0;
@@ -538,8 +556,20 @@ static void SN_Launched( const char *answer ) {
 					if ( f ) {
 						item = atoi( f + 1 );
 						f = strchr( f + 1, '\t' );
-						if ( f )
+						if ( f ) {
 							look = atoi( f + 1 );
+							// then free, pilot or crew; then the maneuvers its pilot may fly
+							f = strchr( f + 1, '\t' );
+							if ( f ) {
+								Q_strncpyz( role, f + 1, sizeof( role ) );
+								role[strcspn( role, "\t\r\n" )] = '\0';
+								f = strchr( f + 1, '\t' );
+								if ( f ) {
+									Q_strncpyz( moves, f + 1, sizeof( moves ) );
+									moves[strcspn( moves, "\t\r\n" )] = '\0';
+								}
+							}
+						}
 					}
 				}
 			}
@@ -566,7 +596,7 @@ static void SN_Launched( const char *answer ) {
 	memset( sn.seenEvents, 0, sizeof( sn.seenEvents ) );
 	Com_DPrintf( "space: flight %u launched, UDP to %s\n", token, NET_AdrToString( &sn.adr ) );
 	if ( sector[0] && ship[0] )
-		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name, stats, item, look );
+		CL_Space_Launched( sector, ship, id, pos, yaw, (qboolean)( docked != 0 ), name, stats, item, look, role, moves );
 }
 
 void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel, float throttle ) {
@@ -603,6 +633,42 @@ void CL_SpaceNet_Hyper( const char *sector ) {
 	SN_Send( SN_HYPER, payload, 1 + n );
 }
 
+// a maneuver flown: its number (C1B3R's order), its side
+void CL_SpaceNet_Move( int move, qboolean right ) {
+	const uint8_t payload[2] = { (uint8_t)move, (uint8_t)( right ? 1 : 0 ) };
+
+	SN_Send( SN_MOVE, payload, sizeof( payload ) );
+}
+
+// a ship item's map (its inside), asked or set by an RPMod admin standing on it: set (this map), helm (here, facing
+// the way the nose points), turret (here, turning arc degrees), clearturrets, clear; get asks
+void CL_SpaceNet_ShipMap( int item, const char *action, float arc ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session || item <= 0 ) {
+		Com_Printf( "space: not connected to C1B3R\n" );
+		return;
+	}
+	if ( snShipMapHttp.state == HTTP_BUSY )
+		return;
+	if ( snShipMapItem != item )
+		snShipMapState[0] = '\0';
+	snShipMapItem = item;
+	CL_Presence_Json( body, session );
+	body += va( ",\"item\":%i,\"action\":", item );
+	CL_Presence_Json( body, action );
+	body += ",\"map\":";
+	CL_Presence_Json( body, CL_Space_MapName() );
+	body += va( ",\"pos\":[%.0f,%.0f,%.0f],\"yaw\":%.0f,\"arc\":%.0f}", cl.snap.ps.origin[0], cl.snap.ps.origin[1], cl.snap.ps.origin[2],
+		cl.snap.ps.viewangles[YAW], arc );
+	CL_Presence_Post( &snShipMapHttp, "/v2/space/shipmap", body );
+}
+
+const char *CL_SpaceNet_ShipMapState( int item ) {
+	return item == snShipMapItem && snShipMapState[0] ? snShipMapState : NULL;
+}
+
 void CL_SpaceNet_Dock( qboolean dock ) {
 	const uint8_t payload[1] = { (uint8_t)( dock ? 1 : 0 ) };
 
@@ -630,12 +696,23 @@ static void SN_Space_f( void ) {
 		if ( !sn.flying )
 			SN_Launch();
 	} else if ( !Q_stricmp( arg, "launch" ) || !Q_stricmp( arg, "leave" ) || !Q_stricmp( arg, "throttle" ) || !Q_stricmp( arg, "view" )
-		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "mark" ) || !Q_stricmp( arg, "fire" )
+		|| !Q_stricmp( arg, "helm" ) || !Q_stricmp( arg, "land" ) || !Q_stricmp( arg, "move" ) || !Q_stricmp( arg, "fire" )
 		|| !Q_stricmp( arg, "dock" ) || !Q_stricmp( arg, "map" ) || !Q_stricmp( arg, "course" ) || !Q_stricmp( arg, "hyper" ) || !Q_stricmp( arg, "turret" ) || !Q_stricmp( arg, "boost" )
-		|| !Q_stricmp( arg, "build" ) ) {
+		|| !Q_stricmp( arg, "build" ) || !Q_stricmp( arg, "say" ) || !Q_stricmp( arg, "hail" ) || !Q_stricmp( arg, "answer" )
+		|| !Q_stricmp( arg, "waypoint" ) || !Q_stricmp( arg, "event" ) || !Q_stricmp( arg, "wing" ) || !Q_stricmp( arg, "scan" ) ) {
 		CL_Space_Command( arg, Cmd_Argv( 2 ), Cmd_Argv( 3 ) );
 	} else if ( !Q_stricmp( arg, "npc" ) ) {
 		CL_SpaceNet_Npc();
+	} else if ( !Q_stricmp( arg, "shipmap" ) && Cmd_Argc() >= 3 ) {
+		// space shipmap <item> [set|helm|turret [arc]|clearturrets|clear]: RPMod admins, standing on the map
+		const char *action = Cmd_Argc() >= 4 ? Cmd_Argv( 3 ) : "get";
+
+		if ( Q_stricmp( action, "get" ) && Q_stricmp( action, "set" ) && Q_stricmp( action, "helm" ) && Q_stricmp( action, "turret" )
+			&& Q_stricmp( action, "clearturrets" ) && Q_stricmp( action, "clear" ) ) {
+			Com_Printf( "usage: space shipmap <item> [set|helm|turret [360|180|90]|clearturrets|clear]\n" );
+			return;
+		}
+		CL_SpaceNet_ShipMap( atoi( Cmd_Argv( 2 ) ), action, Cmd_Argc() >= 5 ? (float)atof( Cmd_Argv( 4 ) ) : 360.0f );
 	} else if ( !Q_stricmp( arg, "target" ) ) {
 		CL_Space_Target( Cmd_Argv( 2 ) );
 	} else if ( !Q_stricmp( arg, "ships" ) ) {
@@ -648,16 +725,24 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space leave                     back to the ground\n" );
 		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
 		Com_Printf( "       space view                      the cockpit's view, or from behind\n" );
-		Com_Printf( "       space helm [ship]               on a ship map: its helm, flying that ship of yours (Launch in the Inventory)\n" );
+		Com_Printf( "       space helm [ship]               on a ship's map: its helm (launching it, when it's yours and not in space)\n" );
 		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
 		Com_Printf( "       space boost on|off              boosting, as Shift held does (for a bind)\n" );
 		Com_Printf( "       space turret                    at a turret spot aboard: man it, or let it go (Use does it too)\n" );
-		Com_Printf( "       space mark                      on a ship map: where you stand and face, for a helm or turret\n" );
+		Com_Printf( "       space move <maneuver> [left|right]   fly a maneuver you have (Skills): juke, roll, break, cartwheel, koiogran, dive\n" );
+		Com_Printf( "       space shipmap <item> [set|helm|turret [arc]|clearturrets|clear]   RPMod admins: this map as the inside of a ship item\n" );
 		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
 		Com_Printf( "       space map                       the sector map (M)\n" );
 		Com_Printf( "       space course station|off        the autopilot turns you toward the station\n" );
 		Com_Printf( "       space hyper [sector|cancel]     the galaxy map (H); with a sector, the jump there calculated\n" );
+		Com_Printf( "       space say [link] <text>         to everyone in the sector, or to the ship linked with yours (Y)\n" );
+		Com_Printf( "       space hail                      hail the ship in your target box; space answer yes|no|end\n" );
+		Com_Printf( "       space waypoint here|clear       a waypoint everyone aboard your ship sees\n" );
+		Com_Printf( "       space land                      near a planet that's landed on: land there (F)\n" );
+		Com_Printf( "       space wing invite|join|leave|kick <id>|follow   fly in a wing (J follows the leader)\n" );
+		Com_Printf( "       space scan                      scan your target, as G held for 3 seconds\n" );
+		Com_Printf( "       space event ...                 RPMod admins: waves, distress signals, convoys (space event for its usage)\n" );
 		Com_Printf( "       space target [nearest|next|hostile|crosshair|clear]   pick a target (T, Shift+T, Mouse2, Backspace)\n" );
 		Com_Printf( "       space build                     RPMod admins: build the sector you fly in (N)\n" );
 		Com_Printf( "       space npc ...                   RPMod admins: NPC ships in the sector (space npc for its words)\n" );
@@ -673,6 +758,19 @@ void CL_SpaceNet_Frame( void ) {
 			CL_Space_LaunchFailed( snLaunchHttp.answer[0] ? snLaunchHttp.answer : "C1B3R didn't answer" );
 	}
 	HTTP_Poll( &snLeaveHttp );
+	if ( HTTP_Poll( &snShipMapHttp ) ) {
+		// ok <map|-> <helm x y z yaw reach|-> <turrets>, then the spots' lines
+		if ( snShipMapHttp.status == 200 && !strncmp( snShipMapHttp.answer, "ok\t", 3 ) ) {
+			Q_strncpyz( snShipMapState, snShipMapHttp.answer + 3, sizeof( snShipMapState ) );
+			snShipMapState[strcspn( snShipMapState, "\r\n" )] = '\0';
+			for ( char *c = snShipMapState; *c; c++ )
+				if ( *c == '\t' )
+					*c = '|';
+			Com_Printf( "space: ship %i's map: %s\n", snShipMapItem, snShipMapState );
+		} else {
+			CL_Space_Message( snShipMapHttp.answer[0] ? snShipMapHttp.answer : "C1B3R didn't answer" );
+		}
+	}
 	if ( HTTP_Poll( &snNpcHttp ) )
 		SN_NpcAnswer();
 	if ( HTTP_Poll( &snShipsHttp ) ) {

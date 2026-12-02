@@ -27,6 +27,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
+#include "cl_space_local.h"
 
 extern console_t con;
 qboolean	scr_initialized;		// ready to draw
@@ -494,6 +495,8 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 			}
 			CL_RpCinematic_Draw();
 			CL_Space_Draw();
+			if ( CL_SpaceNet_Flying() )
+				CL_SpaceLife_Draw();
 			CL_NpcNames_Draw();
 			CL_Instruments_DrawNotes();
 			CL_HoloCall_Draw();

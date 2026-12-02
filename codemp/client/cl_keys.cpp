@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "client.h"
+#include "cl_space_local.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
@@ -2042,6 +2043,7 @@ void CL_CharEvent( int key ) {
 	else if ( Key_GetCatcher() & KEYCATCH_CHARACTERS )	CL_Characters_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_LANGUAGES )	CL_Languages_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_SKYCOMPOSER )	CL_SkyComposer_CharEvent( key );
+	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && CL_SpaceLife_Typing() )	CL_SpaceLife_Char( key );
 	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && CL_Space_BuildTyping() )	CL_Space_BuildChar( key );
 	else if ( Key_GetCatcher() & KEYCATCH_CGAME )		CGVM_KeyEvent( key|K_CHAR_FLAG, qtrue );
 	else if ( Key_GetCatcher() & KEYCATCH_MESSAGE )		Field_CharEvent( &chatField, key );

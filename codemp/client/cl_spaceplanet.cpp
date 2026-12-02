@@ -619,6 +619,7 @@ Drawing a planet
 */
 
 static std::vector<polyVert_t> pl_verts;
+static float pl_sun = 1.0f, pl_ambient = 0.12f;	// the sector's (SPP_RenderPlanets)
 
 static void PL_Vert( const vec3_t xyz, float s, float t, const vec3_t rgb, float a ) {
 	polyVert_t v;
@@ -703,7 +704,7 @@ static void PL_Layer( const vec3_t c, float r, const vec3_t ax[3], const vec3_t 
 				VectorMA( c, r, n, p );
 				day = Com_Clamp( 0.0f, 1.0f, DotProduct( n, sun ) * 1.2f + 0.08f );
 				if ( kind == 0 ) {			// the surface: day and night
-					const float l = 0.05f + 0.97f * day;
+					const float l = Q_min( 1.0f, pl_ambient * 0.4f + 0.97f * day * pl_sun );
 
 					VectorSet( rgb, l, l, l );
 				} else if ( kind == 1 ) {	// the night lights: where it's dark
@@ -711,7 +712,7 @@ static void PL_Layer( const vec3_t c, float r, const vec3_t ax[3], const vec3_t 
 
 					VectorSet( rgb, l, l, l );
 				} else {					// the clouds: lit as the surface
-					const float l = 0.07f + 0.95f * day;
+					const float l = Q_min( 1.0f, pl_ambient * 0.55f + 0.95f * day * pl_sun );
 
 					VectorSet( rgb, l, l, l );
 				}
@@ -812,6 +813,9 @@ void SPP_RenderPlanets( const spSector_t *s, const vec3_t cam, refdef_t *view, s
 
 	if ( !s )
 		return;
+	// lit as the sector's ships are: its sun's strength, its ambient on the night side
+	pl_sun = Com_Clamp( 0.3f, 1.4f, s->sun > 0.0f ? s->sun : 1.0f );
+	pl_ambient = Com_Clamp( 0.0f, 0.5f, s->ambient > 0.0f ? s->ambient : 0.12f );
 	for ( const spThing_t &t : s->things ) {
 		if ( t.kind == SPT_PLANET ) {
 			plDraw_t d = { (spThing_t *)&t, { t.pos[0], t.pos[1], t.pos[2] }, Distance( t.pos, cam ) };

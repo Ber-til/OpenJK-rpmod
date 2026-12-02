@@ -29,7 +29,15 @@ void		CL_Space_Command( const char *what, const char *arg1, const char *arg2 );	
 int			CL_Space_TargetId( void );						// the ship in the target box, -1 none
 void		CL_Space_Target( const char *how );				// /space target nearest|next|hostile|crosshair|clear
 // from cl_spacenet.cpp
-void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats, int item, int look );
+void		CL_Space_Launched( const char *sector, const char *ship, int id, const vec3_t pos, float yaw, qboolean docked, const char *name, const char *stats, int item, int look,
+				const char *role, const char *moves );
+void		CL_Space_Moved( int id, int move, qboolean right );	// another ship flying a maneuver
+void		CL_Space_Message( const char *text );
+void		CL_SpaceNet_Move( int move, qboolean right );	// a maneuver flown (its number in C1B3R's order)
+// a ship item's map (its inside), asked (get) or set by an RPMod admin standing on it: set, helm, turret (arc), clearturrets, clear
+void		CL_SpaceNet_ShipMap( int item, const char *action, float arc );
+const char	*CL_SpaceNet_ShipMapState( int item );	// "<map|->|<helm|->|<turrets>" as C1B3R last said it, NULL unknown
+const char	*CL_Space_MapName( void );				// the map we're on, lowercased, no path ("" none)
 void		CL_Space_Refit( const char *stats );		// fitted anew while docked: the numbers it flies by now
 void		CL_Space_LaunchFailed( const char *why );
 void		CL_Space_Ended( void );
