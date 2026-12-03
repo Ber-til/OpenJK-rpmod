@@ -29,7 +29,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //                (All, Local, OOC, Whispers, Team, Admin, Tells), a scrollbar, the line typed at
 //                the bottom; the mouse picks a tab, drags the tab row to move it and the corner
 //                to size it (cl_chatBoxRect), the wheel or PgUp/PgDn scroll it, Up/Down recall
-//                lines sent. Enter sends on the tab's channel: Team as team chat, OOC in (( ))
+//                lines sent. Enter sends on the tab's channel: Team as team chat, OOC in (( )),
+//                Whispers in RPMod's ^k, Admin to the admins (say_admin)
 // Off, the game's chat is as it was and nothing's kept
 
 #include "client.h"
@@ -561,7 +562,8 @@ void CL_ChatBox_Draw( void ) {
 		// the line typed
 		{
 			const float iy = r[1] + r[3] - CB_INPUT_H - 1;
-			const char *prompt = cb.tab == CB_TEAM ? "^5Team: ^7" : cb.tab == CB_OOC ? "^3OOC: ^7" : "^7Say: ";
+			const char *prompt = cb.tab == CB_TEAM ? "^5Team: ^7" : cb.tab == CB_OOC ? "^3OOC: ^7"
+				: cb.tab == CB_WHISPER ? "^kWhisper: ^7" : cb.tab == CB_ADMIN ? "^1Admin: ^7" : "^7Say: ";
 			char shown[MAX_STRING_CHARS];
 			float px, cw;
 
@@ -754,6 +756,11 @@ qboolean CL_ChatBox_Key( int key ) {
 				Com_sprintf( buffer, sizeof( buffer ), "say_team \"%s\"", text );
 			else if ( cb.tab == CB_OOC && strncmp( text, "((", 2 ) )
 				Com_sprintf( buffer, sizeof( buffer ), "say \"(( %s ))\"", text );
+			// in the Whispers tab a whisper (RPMod's ^k), in the Admin tab to the admins
+			else if ( cb.tab == CB_WHISPER && strncmp( text, "^k", 2 ) )
+				Com_sprintf( buffer, sizeof( buffer ), "say \"^k%s\"", text );
+			else if ( cb.tab == CB_ADMIN )
+				Com_sprintf( buffer, sizeof( buffer ), "say_admin \"%s\"", text );
 			else
 				Com_sprintf( buffer, sizeof( buffer ), "say \"%s\"", text );
 			// kept to recall
