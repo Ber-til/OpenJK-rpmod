@@ -26,11 +26,12 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // to the console from here, faded or left out as chat range says, with the chat sound. The box:
 //   idle         no background, its last lines, fading after cl_chatBoxFade seconds
 //   typing       (messagemode and the others, the engine's own KEYCATCH_MESSAGE) a background, tabs
-//                (All, Local, OOC, Whispers, Team, Admin, Tells), a scrollbar, the line typed at
+//                (All, Local, OOC, Whispers, Team, Admin, Tells, Telepathy), a scrollbar, the line typed at
 //                the bottom; the mouse picks a tab, drags the tab row to move it and the corner
 //                to size it (cl_chatBoxRect), the wheel or PgUp/PgDn scroll it, Up/Down recall
 //                lines sent. Enter sends on the tab's channel: Team as team chat, OOC in (( )),
-//                Whispers in RPMod's ^k, Admin to the admins (say_admin)
+//                Whispers in RPMod's ^k, Admin to the admins (say_admin), Telepathy to the mind
+//                you're linked with (/telepathy say)
 // Off, the game's chat is as it was and nothing's kept
 
 #include "client.h"
@@ -46,10 +47,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define CB_MIN_H		70.0f
 
 // the chat log's kinds (cl_chatlog.cpp ckKind_t)
-enum { CB_K_NORMAL, CB_K_TELL, CB_K_TEAM, CB_K_WHISPER, CB_K_OOC, CB_K_EMOTE, CB_K_ADMIN, CB_K_INFO };
+enum { CB_K_NORMAL, CB_K_TELL, CB_K_TEAM, CB_K_WHISPER, CB_K_OOC, CB_K_EMOTE, CB_K_ADMIN, CB_K_MIND, CB_K_INFO };
 
-typedef enum { CB_ALL, CB_LOCAL, CB_OOC, CB_WHISPER, CB_TEAM, CB_ADMIN, CB_TELL, CB_NUM_TABS } cbTab_t;
-static const char *cbTabNames[CB_NUM_TABS] = { "All", "Local", "OOC", "Whispers", "Team", "Admin", "Tells" };
+typedef enum { CB_ALL, CB_LOCAL, CB_OOC, CB_WHISPER, CB_TEAM, CB_ADMIN, CB_TELL, CB_MIND, CB_NUM_TABS } cbTab_t;
+static const char *cbTabNames[CB_NUM_TABS] = { "All", "Local", "OOC", "Whispers", "Team", "Admin", "Tells", "Telepathy" };
 
 typedef struct {
 	int		time;
@@ -149,6 +150,7 @@ static qboolean CB_InTab( int kind, int tab ) {
 	case CB_WHISPER:	return (qboolean)( kind == CB_K_WHISPER );
 	case CB_TEAM:		return (qboolean)( kind == CB_K_TEAM );
 	case CB_ADMIN:		return (qboolean)( kind == CB_K_ADMIN );
+	case CB_MIND:		return (qboolean)( kind == CB_K_MIND );
 	default:			return (qboolean)( kind == CB_K_TELL );
 	}
 }
@@ -563,7 +565,8 @@ void CL_ChatBox_Draw( void ) {
 		{
 			const float iy = r[1] + r[3] - CB_INPUT_H - 1;
 			const char *prompt = cb.tab == CB_TEAM ? "^5Team: ^7" : cb.tab == CB_OOC ? "^3OOC: ^7"
-				: cb.tab == CB_WHISPER ? "^kWhisper: ^7" : cb.tab == CB_ADMIN ? "^1Admin: ^7" : "^7Say: ";
+				: cb.tab == CB_WHISPER ? "^kWhisper: ^7" : cb.tab == CB_ADMIN ? "^1Admin: ^7"
+				: cb.tab == CB_MIND ? "^5Mind: ^7" : "^7Say: ";
 			char shown[MAX_STRING_CHARS];
 			float px, cw;
 
@@ -750,7 +753,11 @@ qboolean CL_ChatBox_Key( int key ) {
 		const char *text = chatField.buffer;
 
 		if ( text[0] && cls.state == CA_ACTIVE ) {
-			if ( chat_playerNum != -1 )
+			// in the Telepathy tab a thought to the one you're linked with (/telepathy say)
+			buffer[0] = '\0';
+			if ( chat_playerNum == -1 && !chat_team && cb.tab == CB_MIND )
+				CL_Telepathy_Say( text );
+			else if ( chat_playerNum != -1 )
 				Com_sprintf( buffer, sizeof( buffer ), "tell %i \"%s\"", chat_playerNum, text );
 			else if ( cb.tab == CB_TEAM || chat_team )
 				Com_sprintf( buffer, sizeof( buffer ), "say_team \"%s\"", text );
@@ -770,8 +777,10 @@ qboolean CL_ChatBox_Key( int key ) {
 			}
 			Q_strncpyz( cb.history[cb.numHistory++], text, sizeof( cb.history[0] ) );
 			// as the console's: given its capitals, and in parts when too long
-			Cmd_TokenizeString( buffer );
-			CL_ForwardCommandToServer( buffer );
+			if ( buffer[0] ) {
+				Cmd_TokenizeString( buffer );
+				CL_ForwardCommandToServer( buffer );
+			}
 		}
 		Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_MESSAGE );
 		Field_Clear( &chatField );
@@ -806,7 +815,10 @@ void CL_ChatBox_Init( void ) {
 	cl_chatBoxScale = Cvar_Get( "cl_chatBoxScale", "0.5", CVAR_ARCHIVE_ND, "The chat box's text size, 0.35 to 0.9 (its gear)" );
 	cl_chatBoxOpacity = Cvar_Get( "cl_chatBoxOpacity", "62", CVAR_ARCHIVE_ND, "The chat box's background while typing, 0 to 100 percent (its gear)" );
 	cl_chatBoxIdleOpacity = Cvar_Get( "cl_chatBoxIdleOpacity", "0", CVAR_ARCHIVE_ND, "The chat box's background while not typing, 0 to 100 percent (its gear)" );
-	cl_chatBoxTabs = Cvar_Get( "cl_chatBoxTabs", "127", CVAR_ARCHIVE_ND, "The chat box's tabs shown, bits: 2 Local, 4 OOC, 8 Whispers, 16 Team, 32 Admin, 64 Tells; All always (its gear)" );
+	cl_chatBoxTabs = Cvar_Get( "cl_chatBoxTabs", "255", CVAR_ARCHIVE_ND, "The chat box's tabs shown, bits: 2 Local, 4 OOC, 8 Whispers, 16 Team, 32 Admin, 64 Tells, 128 Telepathy; All always (its gear)" );
+	// all of them before Telepathy came (127): Telepathy too
+	if ( cl_chatBoxTabs->integer == 127 )
+		Cvar_Set( "cl_chatBoxTabs", "255" );
 	cl_chatBoxLock = Cvar_Get( "cl_chatBoxLock", "0", CVAR_ARCHIVE_ND, "1: the chat box can't be moved or sized by the mouse (its gear)" );
 	Cmd_AddCommand( "chatboxclear", CB_Clear_f, "Empties the chat box" );
 }

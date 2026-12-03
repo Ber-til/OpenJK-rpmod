@@ -840,6 +840,7 @@ void CL_Telepathy_Frame( void );
 void CL_Telepathy_Draw( void );
 void CL_Telepathy_Disconnect( void );
 void CL_Telepathy_Hook( char **argv, int argc, const char *message );	// cmd:mind/...
+void CL_Telepathy_Say( const char *text );		// the chat box's Telepathy tab
 
 // cl_vision.cpp: visions (Force Sight, night, thermal, colour blindness), and the screen filter's owners
 enum { SF_VISION, SF_CINEMATIC, SF_PHOTO, SF_NUM_OWNERS };		// lowest to highest: the highest with one is drawn

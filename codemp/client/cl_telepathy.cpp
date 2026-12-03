@@ -50,7 +50,7 @@ static struct {
 	qboolean	active;
 	qboolean	forced;				// they forced their way in (or we did)
 	int			other;				// their client number, -1 not known
-	char		otherName[64];
+	char		otherName[256];			// colour codes and all
 	int			sense;				// the link's: the caller's Sense, its reach
 	int			since;
 	int			outSince;			// when they went out of reach, 0 in reach
@@ -233,6 +233,16 @@ static void TP_Say( const char *text ) {
 		Q_strncpyz( tpSaid, text, sizeof( tpSaid ) );
 }
 
+// the chat box's Telepathy tab: what's typed there, thought to the one you're linked with; with no
+// link, the tab says so
+void CL_Telepathy_Say( const char *text ) {
+	if ( !tp.active ) {
+		TP_Line( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "Telepathy\x19: " S_COLOR_GREY "your mind isn't linked to anyone: /telepathy <player> first" );
+		return;
+	}
+	TP_Say( text );
+}
+
 // "name|sense" of a hook's message
 static void TP_ReadWho( const char *message ) {
 	const char *bar = strchr( message, '|' );
@@ -291,7 +301,7 @@ void CL_Telepathy_Hook( char **argv, int argc, const char *message ) {
 	} else if ( !Q_stricmp( kind, "say" ) ) {
 		const char *bar = strchr( message, '|' );
 
-		TP_Line( va( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "%s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, bar ? bar + 1 : message ) );
+		TP_Line( va( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "%s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, bar ? bar + 1 : message ) );
 	}
 }
 
@@ -342,9 +352,9 @@ void CL_Telepathy_Frame( void ) {
 				*got++ = '\0';
 			if ( garbled )
 				*garbled++ = '\0';
-			TP_Line( va( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "You to %s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, tpSaid ) );
+			TP_Line( va( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "You to %s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, tpSaid ) );
 			if ( got && garbled && atoi( garbled ) )
-				Com_Printf( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "they caught: %s\n", got );
+				Com_Printf( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "they caught: %s\n", got );
 		} else {
 			Com_Printf( "Telepathy: %s", tpSayReq.answer[0] ? tpSayReq.answer : "C1B3R didn't answer\n" );
 		}
