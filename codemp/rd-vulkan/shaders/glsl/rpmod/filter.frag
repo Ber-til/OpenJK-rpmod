@@ -75,9 +75,11 @@ void main()
 		const float gx = dot( Sample( at + vec2( d, 0.0 ), size, lo, hi ).rgb, lw ) - dot( Sample( at - vec2( d, 0.0 ), size, lo, hi ).rgb, lw );
 		const float gy = dot( Sample( at + vec2( 0.0, d ), size, lo, hi ).rgb, lw ) - dot( Sample( at - vec2( 0.0, d ), size, lo, hi ).rgb, lw );
 		const float e = clamp( ( abs( gx ) + abs( gy ) - 0.03 ) * 6.0, 0.0, 1.0 );
-		const float bright = clamp( ( dot( o.rgb, lw ) - 0.55 ) * 3.0, 0.0, 1.0 );
+		// bright: its brightness, or a strong colour (a being's red glow is bright, though red alone weighs little)
+		const float bright = clamp( ( max( dot( o.rgb, lw ), max( o.r, max( o.g, o.b ) ) * 0.8 ) - 0.55 ) * 3.0, 0.0, 1.0 );
 
-		t = mix( t, vec3( 0.62, 0.74, 0.95 ) * e + o.rgb * bright, pc.nz.w );
+		// what's kept, in its own colour: no edge's blue-white over it (an aura's outline is an edge too)
+		t = mix( t, vec3( 0.62, 0.74, 0.95 ) * e * ( 1.0 - bright ) + o.rgb * bright, pc.nz.w );
 	}
 
 	// grain: a random value for each cell, a new one each frame
