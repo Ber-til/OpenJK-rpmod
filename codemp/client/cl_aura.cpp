@@ -1066,6 +1066,11 @@ void CL_Aura_Init( void ) {
 	au.selfAlign = -1;
 }
 
+// the minimap's: their Mind Trick is on you (the server's tricked bits)
+qboolean CL_Aura_TricksMe( const entityState_t *es ) {
+	return AU_TricksMe( es );
+}
+
 // the minimap's: someone your Sense finds now, through walls too (as their aura is drawn)
 qboolean CL_Aura_Senses( const entityState_t *es ) {
 	const int sense = AU_SenseOn();
