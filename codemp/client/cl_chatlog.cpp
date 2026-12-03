@@ -377,16 +377,64 @@ void CL_ChatLog_ServerCommand( void ) {
 	CL_WriteLine( kind, line );
 }
 
-// a command going to the server: a tell's target, to say whom it went to when it comes back
+// a tell's target as typed, a client number or (part of) a name: its client number, -1 none or more
+// than one. A name by itself first (colours and case aside), else the only one it's part of
+static int CL_TellTarget( const char *who ) {
+	char want[MAX_INFO_VALUE], plain[MAX_INFO_VALUE];
+	int found = -1, count = 0;
+
+	if ( !who[0] )
+		return -1;
+	if ( Q_isanumber( who ) ) {
+		const int n = atoi( who );
+
+		return n >= 0 && n < MAX_CLIENTS && CL_PlayerName( n )[0] ? n : -1;
+	}
+	CL_Plain( who, want, sizeof( want ) );
+	Q_strlwr( want );
+	if ( !want[0] )
+		return -1;
+	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
+		const char *name = CL_PlayerName( i );
+
+		if ( !name[0] )
+			continue;
+		CL_Plain( name, plain, sizeof( plain ) );
+		Q_strlwr( plain );
+		if ( !strcmp( plain, want ) )
+			return i;
+		if ( strstr( plain, want ) ) {
+			found = i;
+			count++;
+		}
+	}
+	return count == 1 ? found : -1;
+}
+
+// a command going to the server: a tell's target, to say whom it went to when it comes back. "tell
+// <number or name> <text>", the name in quotes when it has spaces; one not known for sure: no name said
 void CL_ChatLog_OutgoingCommand( const char *cmd ) {
-	const char *name;
+	char who[MAX_INFO_VALUE];
+	int len = 0, target;
 
 	if ( Q_stricmpn( cmd, "tell ", 5 ) )
 		return;
-	name = CL_PlayerName( atoi( cmd + 5 ) );
-	if ( !name[0] )
+	lg.tellTo[0] = '\0';
+	cmd += 5;
+	while ( *cmd == ' ' )
+		cmd++;
+	if ( *cmd == '"' ) {
+		for ( cmd++; *cmd && *cmd != '"' && len < (int)sizeof( who ) - 1; cmd++ )
+			who[len++] = *cmd;
+	} else {
+		for ( ; *cmd && *cmd != ' ' && len < (int)sizeof( who ) - 1; cmd++ )
+			who[len++] = *cmd;
+	}
+	who[len] = '\0';
+	target = CL_TellTarget( who );
+	if ( target < 0 )
 		return;
-	Q_strncpyz( lg.tellTo, name, sizeof( lg.tellTo ) );
+	Q_strncpyz( lg.tellTo, CL_PlayerName( target ), sizeof( lg.tellTo ) );
 	lg.tellTime = cls.realtime;
 }
 
