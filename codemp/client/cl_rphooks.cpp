@@ -754,8 +754,8 @@ void CL_RpHooks_DrawText( float x, float y, const char *text, const float *color
 }
 
 // how RPMod's chat box shows chat from this far away (its rpc_chatRange_* cvars): qfalse
-// if it leaves it out, else how solid
-static qboolean RH_ChatRange( float distance, float *alpha ) {
+// if it leaves it out, else how solid. The chat box (cl_chatBox) goes by it too
+qboolean CL_RpHooks_ChatRange( float distance, float *alpha ) {
 	const int mode = Cvar_VariableIntegerValue( "rpc_chatRange_mode" );
 	const float min = Cvar_VariableValue( "rpc_chatRange_min" );
 	const float max = Cvar_VariableValue( "rpc_chatRange_max" );
@@ -807,7 +807,7 @@ void CL_RpHooks_ChatSubtitle( void ) {
 		return;
 	}
 
-	if ( !Q_stricmp( FS_GetCurrentGameDir(), "rpmod" ) && isdigit( (unsigned char)num[0] ) && !RH_ChatRange( (float)atoi( num ), &alpha ) )
+	if ( !Q_stricmp( FS_GetCurrentGameDir(), "rpmod" ) && isdigit( (unsigned char)num[0] ) && !CL_RpHooks_ChatRange( (float)atoi( num ), &alpha ) )
 		return;
 	// green as the chat is, unless it has colour codes of its own, which come after and win
 	if ( name[0] )

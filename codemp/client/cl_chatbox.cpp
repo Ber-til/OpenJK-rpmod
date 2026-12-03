@@ -53,7 +53,7 @@ static const char *cbTabNames[CB_NUM_TABS] = { "All", "Local", "OOC", "Whispers"
 typedef struct {
 	int		time;
 	int		kind;
-	float	alpha;				// chat range's fade: dimmer from far away
+	float	alpha;				// RPMod's chat range (rpc_chatRange_*): dimmer from far away
 	char	text[MAX_STRING_CHARS / 2];
 } cbLine_t;
 
@@ -165,19 +165,25 @@ void CL_ChatBox_ServerCommand( void ) {
 	char line[MAX_STRING_CHARS];
 	int kind, fade;
 	qboolean hide;
+	float distance, alpha = 1.0f;
 	cbLine_t *l;
 
 	if ( !CL_ChatBox_On() || !CL_ChatLog_Classify( line, sizeof( line ), &kind ) )
 		return;
 	fade = CL_ChatRange_Take( &hide );
 	Cmd_TokenizeString( "print \"\"" );
-	if ( hide )
+	// the console has it as the cgame would have printed it, faded or left out by its own ranges
+	// (rpc_chatRangeConsole_*); the console's, not its lines at the top: they're the game's chat
+	// lines the box takes the place of
+	if ( !hide ) {
+		Con_SetPrintFade( fade );
+		Com_Printf( "[skipnotify]%s\n", line );
+		Con_SetPrintFade( 0 );
+	}
+	// the box as RPMod's own chat box has it (rpc_chatRange_*): dimmer from farther, or left out
+	if ( CL_ChatRange_TakeDistance( &distance ) && !CL_RpHooks_ChatRange( distance, &alpha ) )
 		return;
-	// the console has it as the cgame would have printed it, the chat sound with it
-	Con_SetPrintFade( fade );
-	// the console's, not its lines at the top: they're the game's chat lines the box takes the place of
-	Com_Printf( "[skipnotify]%s\n", line );
-	Con_SetPrintFade( 0 );
+	// the chat sound with it
 	if ( !cb.talk )
 		cb.talk = S_RegisterSound( "sound/player/talk.wav" );
 	if ( cb.talk )
@@ -188,7 +194,7 @@ void CL_ChatBox_ServerCommand( void ) {
 	cb.count = Q_min( cb.count + 1, CB_LINES );
 	l->time = cls.realtime;
 	l->kind = kind;
-	l->alpha = fade > 0 ? 0.55f : 1.0f;
+	l->alpha = alpha;
 	if ( cl_chatBoxTime->integer ) {
 		qtime_t t;
 
