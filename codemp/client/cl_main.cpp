@@ -2654,12 +2654,18 @@ static IHeapAllocator *GetG2VertSpaceServer( void ) {
 // OpenJK's in the same folder without either overwriting the other. cl_renderer keeps the usual
 // names (a config shared with vanilla OpenJK works in both): rd-vanilla, rd-vulkan and rd-rend2 load
 // ours; any other name loads as it is
+// The release candidate's are rd-rpmod-rc-*, so it sits beside the stable build too
+#ifdef OPENJK_RPMOD_RC
+#define CL_RENDERER_PREFIX "rd-rpmod-rc-"
+#else
+#define CL_RENDERER_PREFIX "rd-rpmod-"
+#endif
 static const char *CL_RendererFile( const char *renderer ) {
 	static const char *ours[] = { "rd-vanilla", "rd-vulkan", "rd-rend2" };
 
 	for ( size_t i = 0; i < ARRAY_LEN( ours ); i++ ) {
 		if ( !Q_stricmp( renderer, ours[i] ) )
-			return va( "rd-rpmod-%s", renderer + 3 );
+			return va( CL_RENDERER_PREFIX "%s", renderer + 3 );
 	}
 	return renderer;
 }
@@ -2687,7 +2693,7 @@ void CL_InitRef( void ) {
 
 	// never vanilla OpenJK's own renderer: it hasn't what this client's features need
 	if ( !rendererLib ) {
-		Com_Error( ERR_FATAL, "Failed to load renderer %s: install OpenJK-rpmod's renderers (rd-rpmod-*) beside the game\n", dllName );
+		Com_Error( ERR_FATAL, "Failed to load renderer %s: install OpenJK-rpmod's renderers (" CL_RENDERER_PREFIX "*) beside the game\n", dllName );
 	}
 
 	memset( &ri, 0, sizeof( ri ) );

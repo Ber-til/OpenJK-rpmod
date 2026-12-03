@@ -359,6 +359,9 @@ if(BuildMPEngine)
 	set(MPEngineIncludeDirectories ${MPEngineAndDedIncludeDirectories})
 	set(MPEngineFiles ${MPEngineAndDedFiles})
 	set(MPEngineDefines ${MPSharedDefines} "OPENJK_RPMOD_ICON")	# OpenJK-rpmod's window icon
+	if(RPModRC)
+		set(MPEngineDefines ${MPEngineDefines} "OPENJK_RPMOD_RC")	# loads the rd-rpmod-rc-* renderers
+	endif()
 
 	#    Dependencies
 
