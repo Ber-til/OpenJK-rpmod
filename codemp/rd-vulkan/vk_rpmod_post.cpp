@@ -120,6 +120,11 @@ static struct {
 	VkFramebuffer		shadowFb;
 	VkDescriptorSet		shadowSet;
 	qboolean			shadowSized;	// the shadow pass draws the shadow map now, not the shiny surfaces
+	// the format has stencil: each caster writes its reach and strength there (RP_ShadowRef), read
+	// through its own view; the framebuffers take views of depth and stencil both
+	qboolean			shadowStencil;
+	VkImageView			shadowAttachView, shadowStencilView, maskAttachView, waterAttachView;
+	VkDescriptorSet		shadowIdSet;
 
 	// reflections: the depth of the shiny surfaces alone, from the camera, the window's size (drawn
 	// with the shadow map's render pass), to know which pixels show one
@@ -210,7 +215,7 @@ static struct {
 	VkRect2D			prevRect;
 } rp;
 
-#define RP_NUM_SETS 18	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet
+#define RP_NUM_SETS 19	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet, shadowIdSet
 #if RP_NUM_SETS > VK_RPMOD_SETS
 #error the descriptor pool has to have room for these sets
 #endif
@@ -300,7 +305,7 @@ void vk_rpmod_register_cvars( void ) {
 	ri.Cvar_CheckRange( r_shadowStrength, 0, 1, qfalse );
 	r_shadowSoftness = ri.Cvar_Get( "r_shadowSoftness", "2", CVAR_ARCHIVE_ND, "Real shadows: how soft their edges are, 0 hard" );
 	ri.Cvar_CheckRange( r_shadowSoftness, 0, 8, qfalse );
-	r_shadowSun = ri.Cvar_Get( "r_shadowSun", "0", CVAR_ARCHIVE_ND, "Real shadows: 0 cast nearly straight down, which suits indoors; 1 from the map's sun, on maps whose sky has one (a sky composer's sun is followed either way)" );
+	r_shadowSun = ri.Cvar_Get( "r_shadowSun", "0", CVAR_ARCHIVE_ND, "Real shadows: 0 from the sun (the sky composer's or the map's) under an open sky, and the way the map's own lights come under a roof; 1 from the sun everywhere" );
 	ri.Cvar_CheckRange( r_shadowSun, 0, 1, qtrue );
 	r_sharpen = ri.Cvar_Get( "r_sharpen", "0", CVAR_ARCHIVE_ND, va( "Sharpening, from 0 (off) to 1%s", fbo ) );
 	ri.Cvar_CheckRange( r_sharpen, 0, 1, qfalse );
@@ -692,7 +697,7 @@ the renderer points its own (vk_update_attachment_descriptors: new window size, 
 void vk_rpmod_init_descriptors( void ) {
 	VkDescriptorSetAllocateInfo alloc;
 	VkDescriptorSet *sets[RP_NUM_SETS] = { &rp.sceneSet, &rp.postSet[0], &rp.postSet[1], &rp.distSet, &rp.depthSet, &rp.aoSet[0], &rp.aoSet[1], &rp.shadowSet, &rp.maskSet,
-		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet };
+		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet, &rp.shadowIdSet };
 
 	Com_Memset( &alloc, 0, sizeof( alloc ) );
 	alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -709,7 +714,7 @@ void vk_rpmod_init_descriptors( void ) {
 void vk_rpmod_forget_descriptors( void ) {
 	rp.setsAllocated = qfalse;
 	rp.sceneSet = rp.postSet[0] = rp.postSet[1] = rp.distSet = rp.depthSet = rp.aoSet[0] = rp.aoSet[1] = rp.shadowSet = rp.maskSet = VK_NULL_HANDLE;
-	rp.smaaSet[0] = rp.smaaSet[1] = rp.smaaTableSet[0] = rp.smaaTableSet[1] = rp.fsrSet[0] = rp.fsrSet[1] = rp.waterSet = rp.skySet = rp.sunSet = VK_NULL_HANDLE;
+	rp.smaaSet[0] = rp.smaaSet[1] = rp.smaaTableSet[0] = rp.smaaTableSet[1] = rp.fsrSet[0] = rp.fsrSet[1] = rp.waterSet = rp.skySet = rp.sunSet = rp.shadowIdSet = VK_NULL_HANDLE;
 	rp.haveDistance = rp.softOn = qfalse;
 }
 
@@ -726,6 +731,10 @@ void vk_rpmod_update_descriptors( void ) {
 		RP_SetImage( rp.depthSet, rp.depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, GL_NEAREST );
 	if ( rp.shadowView != VK_NULL_HANDLE )
 		RP_SetImage( rp.shadowSet, rp.shadowView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
+	// the casters' stencil; without it the depth again (never read then: the shader's told)
+	if ( rp.shadowStencilView != VK_NULL_HANDLE || rp.shadowView != VK_NULL_HANDLE )
+		RP_SetImage( rp.shadowIdSet, rp.shadowStencilView != VK_NULL_HANDLE ? rp.shadowStencilView : rp.shadowView,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
 	if ( rp.maskView != VK_NULL_HANDLE )
 		RP_SetImage( rp.maskSet, rp.maskView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
 	// SMAA reads the edges and the area table between pixels, the search table on them
@@ -842,7 +851,8 @@ the renderer's own, which draw colour too
 ===============
 */
 static VkFormat RP_ShadowFormat( void ) {
-	const VkFormat formats[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM };
+	// with stencil first, for the casters' reach (RP_ShadowRef)
+	const VkFormat formats[] = { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM };
 	const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
 
 	for ( size_t i = 0; i < ARRAY_LEN( formats ); i++ ) {
@@ -899,6 +909,29 @@ static void RP_CreateShadowImage( VkFormat format, VkImageUsageFlags usage, VkIm
 
 	VK_SET_OBJECT_NAME( *image, name, VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_EXT );
 	VK_SET_OBJECT_NAME( *view, name, VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_VIEW_EXT );
+}
+
+// another view of an image: its depth and stencil both (a framebuffer's), or its stencil alone (read)
+static VkImageView RP_ExtraView( VkImage image, VkFormat format, VkImageAspectFlags aspect, const char *name ) {
+	VkImageViewCreateInfo vdesc;
+	VkImageView view;
+
+	Com_Memset( &vdesc, 0, sizeof( vdesc ) );
+	vdesc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	vdesc.image = image;
+	vdesc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	vdesc.format = format;
+	vdesc.components.r = vdesc.components.g = vdesc.components.b = vdesc.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+	vdesc.subresourceRange.aspectMask = aspect;
+	vdesc.subresourceRange.levelCount = 1;
+	vdesc.subresourceRange.layerCount = 1;
+	VK_CHECK( qvkCreateImageView( vk.device, &vdesc, NULL, &view ) );
+	VK_SET_OBJECT_NAME( view, name, VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_VIEW_EXT );
+	return view;
+}
+
+static VkImageAspectFlags RP_ShadowAspects( void ) {
+	return VK_IMAGE_ASPECT_DEPTH_BIT | ( rp.shadowStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0 );
 }
 
 VkRenderPass vk_rpmod_shadow_pass( void ) {
@@ -964,6 +997,7 @@ void vk_rpmod_create_attachments( void ) {
 				&rp.fsrDepth, &rp.fsrDepthView, &rp.fsrDepthMemory, "rpmod fsr window depth", gls.windowWidth, gls.windowHeight );
 	}
 	rp.shadowFormat = RP_ShadowFormat();
+	rp.shadowStencil = (qboolean)( rp.shadowFormat == VK_FORMAT_D32_SFLOAT_S8_UINT || rp.shadowFormat == VK_FORMAT_D24_UNORM_S8_UINT );
 	if ( rp.shadowFormat != VK_FORMAT_UNDEFINED ) {
 		RP_CreateShadowImage( rp.shadowFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
 			&rp.shadowImage, &rp.shadowView, &rp.shadowMemory, "rpmod shadow map" );
@@ -977,6 +1011,12 @@ void vk_rpmod_create_attachments( void ) {
 			&rp.waterImage, &rp.waterView, &rp.waterMemory, "rpmod water surfaces", glConfig.vidWidth, glConfig.vidHeight );
 		RP_CreateShadowImage( VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
 			&rp.waterColor, &rp.waterColorView, &rp.waterColorMemory, "rpmod water surfaces colour", glConfig.vidWidth, glConfig.vidHeight );
+		// the framebuffers' views, depth and stencil both; the casters' stencil, read
+		rp.shadowAttachView = RP_ExtraView( rp.shadowImage, rp.shadowFormat, RP_ShadowAspects(), "rpmod shadow map attachment" );
+		rp.maskAttachView = RP_ExtraView( rp.maskImage, rp.shadowFormat, RP_ShadowAspects(), "rpmod shiny surfaces attachment" );
+		rp.waterAttachView = RP_ExtraView( rp.waterImage, rp.shadowFormat, RP_ShadowAspects(), "rpmod water surfaces attachment" );
+		if ( rp.shadowStencil )
+			rp.shadowStencilView = RP_ExtraView( rp.shadowImage, rp.shadowFormat, VK_IMAGE_ASPECT_STENCIL_BIT, "rpmod shadow map casters" );
 	}
 
 	// as the render passes have them before and after
@@ -986,11 +1026,11 @@ void vk_rpmod_create_attachments( void ) {
 			vk_record_image_layout_transition( cmd, *images[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 	}
 	if ( rp.shadowImage != VK_NULL_HANDLE )
-		vk_record_image_layout_transition( cmd, rp.shadowImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		vk_record_image_layout_transition( cmd, rp.shadowImage, RP_ShadowAspects(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 	if ( rp.maskImage != VK_NULL_HANDLE )
-		vk_record_image_layout_transition( cmd, rp.maskImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		vk_record_image_layout_transition( cmd, rp.maskImage, RP_ShadowAspects(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 	if ( rp.waterImage != VK_NULL_HANDLE )
-		vk_record_image_layout_transition( cmd, rp.waterImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		vk_record_image_layout_transition( cmd, rp.waterImage, RP_ShadowAspects(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 	vk_end_command_buffer( cmd, __func__ );
 
 	// the depth buffer's depth, without its stencil
@@ -1026,6 +1066,15 @@ void vk_rpmod_destroy_attachments( void ) {
 		RP_DestroyImage( &rp.fsrImage[i], &rp.fsrView[i], &rp.fsrMemory[i] );
 	}
 	RP_DestroyImage( &rp.fsrDepth, &rp.fsrDepthView, &rp.fsrDepthMemory );
+	{
+		VkImageView *views[] = { &rp.shadowAttachView, &rp.shadowStencilView, &rp.maskAttachView, &rp.waterAttachView };
+
+		for ( size_t i = 0; i < ARRAY_LEN( views ); i++ ) {
+			if ( *views[i] != VK_NULL_HANDLE )
+				qvkDestroyImageView( vk.device, *views[i], NULL );
+			*views[i] = VK_NULL_HANDLE;
+		}
+	}
 	RP_DestroyImage( &rp.shadowImage, &rp.shadowView, &rp.shadowMemory );
 	RP_DestroyImage( &rp.shadowColor, &rp.shadowColorView, &rp.shadowColorMemory );
 	RP_DestroyImage( &rp.maskImage, &rp.maskView, &rp.maskMemory );
@@ -1105,8 +1154,8 @@ static VkRenderPass RP_CreateShadowPass( void ) {
 	att[1].samples = VK_SAMPLE_COUNT_1_BIT;
 	att[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	att[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	att[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	att[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;		// the casters' reach, read after
+	att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
 	att[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	att[1].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -1287,7 +1336,7 @@ void vk_rpmod_create_framebuffers( void ) {
 		}
 	}
 	if ( rp.shadowPass != VK_NULL_HANDLE ) {
-		VkImageView views[2] = { rp.shadowColorView, rp.shadowView };
+		VkImageView views[2] = { rp.shadowColorView, rp.shadowAttachView };
 		VkFramebufferCreateInfo desc;
 
 		Com_Memset( &desc, 0, sizeof( desc ) );
@@ -1301,7 +1350,7 @@ void vk_rpmod_create_framebuffers( void ) {
 		VK_SET_OBJECT_NAME( rp.shadowFb, "framebuffer - rpmod shadow map", VK_DEBUG_REPORT_OBJECT_TYPE_FRAMEBUFFER_EXT );
 		if ( rp.maskImage != VK_NULL_HANDLE ) {
 			views[0] = rp.maskColorView;
-			views[1] = rp.maskView;
+			views[1] = rp.maskAttachView;
 			desc.width = glConfig.vidWidth;
 			desc.height = glConfig.vidHeight;
 			VK_CHECK( qvkCreateFramebuffer( vk.device, &desc, NULL, &rp.maskFb ) );
@@ -1309,7 +1358,7 @@ void vk_rpmod_create_framebuffers( void ) {
 		}
 		if ( rp.waterImage != VK_NULL_HANDLE ) {
 			views[0] = rp.waterColorView;
-			views[1] = rp.waterView;
+			views[1] = rp.waterAttachView;
 			desc.width = glConfig.vidWidth;
 			desc.height = glConfig.vidHeight;
 			VK_CHECK( qvkCreateFramebuffer( vk.device, &desc, NULL, &rp.waterFb ) );
@@ -1866,37 +1915,238 @@ static const float rpFlip[16] = {	// our coordinate system (looking down X) to O
 	0, 0, 0, 1
 };
 
-static void RP_ShadowLight( viewParms_t *lp, float *toLight, float *bias ) {
-	const float R = r_shadowDistance->value;
-	const float texel = 2.0f * R / RP_SHADOW_SIZE;
-	const float *org = backEnd.viewParms.ori.origin, *axis0 = backEnd.viewParms.ori.axis[0];
-	const float *axis1 = backEnd.viewParms.ori.axis[1], *axis2 = backEnd.viewParms.ori.axis[2];
-	vec3_t L, f, up, left, hint, fwd, C, sunColor;
-	float viewer[16], proj[16], lightMvp[16], A[16], a, b;
+/*
+===============
+real shadows, the front end's part (vk_rpmod_shadow_front, from R_RenderView for the main view): the
+light and the square round you it covers, the models that cast into it that the view culled (drawn
+for their shadow alone: R_AddShadowCasterSurfaces), and each caster's stencil: how far past it its
+shadow reaches (to the ground it stands on, or the wall in the way, so not through floors and walls)
+and how strong it is (the share of the light there that comes from one way, so faint in the shade)
+===============
+*/
+#define RP_REACH_STEP		32.0f		// a caster's reach: how deep along the light, in steps this long (5 bits of
+										// its stencil) from 16 steps before the square's middle; 31: no end
+#define RP_REACH_MARGIN		24.0f		// past the ground or wall it meets: a step, a slope
 
-	// toward the light: the sky composer's sun when it has one (an admin's, outdoors), the map's
-	// with r_shadowSun, else nearly straight down; a sun too low casts down too
-	if ( !( ( rp.skyHasSun || rp.skyHasMoon || rp.skyTime >= 0.0f || r_shadowSun->integer ) && RP_LightSun( L, sunColor ) && L[2] > 0.25f ) )
+static struct {
+	int			frameCount, sceneNum;	// the main view it's for
+	qboolean	active;
+	vec3_t		L, f, left, up, C;		// toward the light, along it, across it; the square's middle
+	float		R;						// half its side
+	vec3_t		smoothL;				// the light's way, eased: the map's lights change as you walk
+	int			lastTime;
+	drawSurf_t	*surfs;					// the casters the view culled
+	int			numSurfs;
+	byte		ref[MAX_REFENTITIES];	// each entity's stencil: strength << 5 | reach steps; 0 none
+} rpShadow;
+
+// a model that casts: solid, not the view weapon, nor what says it casts none
+static qboolean RP_CasterEntity( const trRefEntity_t *ent ) {
+	return (qboolean)( ent->e.reType == RT_MODEL
+		&& !( ent->e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_DISTORTION | RF_SKYMODEL ) ) );
+}
+
+// where you are: your own body (the model drawn for you, first or third person), else the camera
+static void RP_ShadowSelf( vec3_t out ) {
+	for ( int i = 0; i < tr.refdef.num_entities; i++ ) {
+		const trRefEntity_t *ent = &tr.refdef.entities[i];
+
+		if ( ent->e.reType == RT_MODEL && ( ent->e.renderfx & RF_THIRD_PERSON ) && !( ent->e.renderfx & RF_FIRST_PERSON ) ) {
+			VectorCopy( ent->e.origin, out );
+			out[2] += 32.0f;
+			return;
+		}
+	}
+	VectorCopy( tr.refdef.vieworg, out );
+}
+
+// the sky open above that point: nothing solid up to it, or only the sky's brush
+static qboolean RP_UnderSky( const vec3_t at ) {
+	vec3_t end;
+	trace_t t;
+
+	VectorCopy( at, end );
+	end[2] += 16384.0f;
+	ri.CM_BoxTrace( &t, at, end, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+	return (qboolean)( !t.startsolid && ( t.fraction >= 1.0f || ( t.surfaceFlags & SURF_SKY ) ) );
+}
+
+// toward the light, from where you are: under an open sky the sun (the sky composer's, an admin's,
+// or the map's), the moon at night; under a roof the way the map's own lights come there (its light
+// grid). r_shadowSun 1 takes the sun under a roof too. Kept steep enough that shadows stay short; a
+// sun too low counts as none
+static void RP_ShadowDirection( vec3_t L ) {
+	vec3_t self, sunColor, amb, dir, ldir;
+
+	RP_ShadowSelf( self );
+	if ( ( r_shadowSun->integer || RP_UnderSky( self ) ) && RP_LightSun( L, sunColor ) && L[2] > 0.25f ) {
+		VectorNormalize( L );
+		return;
+	}
+	if ( tr.world && R_LightForPoint( self, amb, dir, ldir ) && VectorLength( dir ) > 8.0f && VectorLength( ldir ) > 0.5f )
+		VectorCopy( ldir, L );
+	else
 		VectorSet( L, 0.4f, 0.25f, 1.0f );
 	VectorNormalize( L );
-	VectorScale( L, -1.0f, f );
-	if ( fabsf( f[2] ) > 0.99f )
+	if ( L[2] < 0.6f ) {
+		const float h = sqrtf( L[0] * L[0] + L[1] * L[1] );
+		const float k = h > 0.001f ? 0.8f / h : 0.0f;		// sqrt( 1 - 0.6² )
+
+		L[0] *= k;
+		L[1] *= k;
+		L[2] = 0.6f;
+		if ( k == 0.0f )
+			VectorSet( L, 0.0f, 0.0f, 1.0f );
+	}
+}
+
+static float RP_Luma( const vec3_t c ) {
+	return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+}
+
+// a caster's stencil: how far past it its shadow may fall, and how strong
+static byte RP_ShadowRef( const trRefEntity_t *ent ) {
+	vec3_t start, end, at, amb, dir, ldir;
+	float rel, strength = 1.0f;
+	trace_t t;
+	int steps, level;
+
+	VectorMA( ent->e.origin, 8.0f, rpShadow.L, start );
+	VectorMA( ent->e.origin, RP_SHADOW_RANGE, rpShadow.f, end );
+	ri.CM_BoxTrace( &t, start, end, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+	if ( t.allsolid )
+		VectorCopy( end, t.endpos );
+	// how deep it reaches, from the square's middle, in steps; nothing in the way, or too far: no end
+	rel = DotProduct( t.endpos, rpShadow.f ) + RP_REACH_MARGIN - DotProduct( rpShadow.C, rpShadow.f );
+	// begun inside something solid (a map object with its own clip): its own reach unknown, no end
+	steps = ( t.fraction >= 1.0f || t.allsolid || t.startsolid ) ? 31 : (int)ceilf( rel / RP_REACH_STEP ) + 16;
+	steps = Com_Clampi( 1, 31, steps );
+
+	// the share of the light that comes one way, where its shadow falls: little in the shade
+	VectorMA( t.endpos, 16.0f, rpShadow.L, at );
+	if ( R_LightForPoint( at, amb, dir, ldir ) ) {
+		const float a = RP_Luma( amb ), d = RP_Luma( dir );
+
+		strength = Com_Clamp( 0.2f, 1.0f, 1.6f * d / ( a + d + 0.001f ) );
+	}
+	level = Com_Clampi( 0, 7, (int)( strength * 7.0f + 0.5f ) );
+	return (byte)( ( level << 5 ) | steps );
+}
+
+void vk_rpmod_shadow_front( const byte *drawnInView ) {
+	const float R = r_shadowDistance ? r_shadowDistance->value : 768.0f;
+	const float texel = 2.0f * R / RP_SHADOW_SIZE;
+	vec3_t L, hint, fwd, C;
+	cplane_t saved[4];
+	float a, b, k;
+	int first;
+
+	// a second world view this frame (one cgame draws besides): the first keeps them
+	if ( rpShadow.active && rpShadow.frameCount == tr.viewParms.frameCount )
+		return;
+	rpShadow.active = qfalse;
+	rpShadow.numSurfs = 0;
+	if ( !r_shadowMaps || !r_shadowMaps->integer || r_shadowStrength->value <= 0.0f || !tr.world || !rp.usable
+		|| tr.viewParms.portalView != PV_NONE || ( tr.refdef.rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) )
+		return;
+	rpShadow.frameCount = tr.viewParms.frameCount;
+	rpShadow.sceneNum = tr.viewParms.frameSceneNum;
+
+	// the light's way, eased over about half a second
+	RP_ShadowDirection( L );
+	k = ( rpShadow.lastTime && tr.refdef.time > rpShadow.lastTime ) ? 1.0f - expf( -( tr.refdef.time - rpShadow.lastTime ) / 400.0f ) : 1.0f;
+	if ( VectorLength( rpShadow.smoothL ) < 0.5f || tr.refdef.time < rpShadow.lastTime || tr.refdef.time - rpShadow.lastTime > 2000 )
+		k = 1.0f;
+	rpShadow.lastTime = tr.refdef.time;
+	for ( int i = 0; i < 3; i++ )
+		rpShadow.smoothL[i] += ( L[i] - rpShadow.smoothL[i] ) * k;
+	VectorNormalize( rpShadow.smoothL );
+	VectorCopy( rpShadow.smoothL, rpShadow.L );
+	VectorScale( rpShadow.L, -1.0f, rpShadow.f );
+	if ( fabsf( rpShadow.f[2] ) > 0.99f )
 		VectorSet( hint, 1.0f, 0.0f, 0.0f );
 	else
 		VectorSet( hint, 0.0f, 0.0f, 1.0f );
-	VectorMA( hint, -DotProduct( hint, f ), f, up );
-	VectorNormalize( up );
-	CrossProduct( up, f, left );
+	VectorMA( hint, -DotProduct( hint, rpShadow.f ), rpShadow.f, rpShadow.up );
+	VectorNormalize( rpShadow.up );
+	CrossProduct( rpShadow.up, rpShadow.f, rpShadow.left );
 
 	// round you, more ahead than behind; whole texels across the light, so it doesn't shimmer as you move
-	VectorSet( fwd, axis0[0], axis0[1], 0.0f );
+	VectorSet( fwd, tr.refdef.viewaxis[0][0], tr.refdef.viewaxis[0][1], 0.0f );
 	if ( VectorNormalize( fwd ) < 0.01f )
 		VectorClear( fwd );
-	VectorMA( org, R * 0.4f, fwd, C );
-	a = DotProduct( C, left );
-	b = DotProduct( C, up );
-	VectorMA( C, floorf( a / texel ) * texel - a, left, C );
-	VectorMA( C, floorf( b / texel ) * texel - b, up, C );
+	RP_ShadowSelf( C );
+	VectorMA( C, R * 0.4f, fwd, C );
+	a = DotProduct( C, rpShadow.left );
+	b = DotProduct( C, rpShadow.up );
+	VectorMA( C, floorf( a / texel ) * texel - a, rpShadow.left, C );
+	VectorMA( C, floorf( b / texel ) * texel - b, rpShadow.up, C );
+	VectorCopy( C, rpShadow.C );
+	rpShadow.R = R;
+
+	// the casters the view culled, culled by the square instead: its four sides as the frustum's
+	Com_Memcpy( saved, tr.viewParms.frustum, sizeof( saved ) );
+	for ( int i = 0; i < 4; i++ ) {
+		cplane_t *p = &tr.viewParms.frustum[i];
+		const float *axis = i < 2 ? rpShadow.left : rpShadow.up;
+		const float sign = ( i & 1 ) ? -1.0f : 1.0f;
+
+		VectorScale( axis, sign, p->normal );
+		p->dist = DotProduct( C, p->normal ) - R;
+		p->type = PLANE_NON_AXIAL;
+		SetPlaneSignbits( p );
+	}
+	first = tr.refdef.numDrawSurfs;
+	rpShadow.numSurfs = R_AddShadowCasterSurfaces( drawnInView );
+	rpShadow.surfs = tr.refdef.drawSurfs + first;
+	Com_Memcpy( tr.viewParms.frustum, saved, sizeof( saved ) );
+
+	// each caster's stencil
+	Com_Memset( rpShadow.ref, 0, sizeof( rpShadow.ref ) );
+	for ( int i = 0; i < tr.refdef.num_entities && i < MAX_REFENTITIES; i++ ) {
+		const trRefEntity_t *ent = &tr.refdef.entities[i];
+		vec3_t d;
+		float rad;
+
+		if ( !RP_CasterEntity( ent ) )
+			continue;
+		rad = ent->e.radius > 0.0f ? ent->e.radius : 64.0f;
+		VectorSubtract( ent->e.origin, C, d );
+		if ( fabsf( DotProduct( d, rpShadow.left ) ) > R + rad || fabsf( DotProduct( d, rpShadow.up ) ) > R + rad )
+			continue;
+		rpShadow.ref[i] = RP_ShadowRef( ent );
+	}
+	rpShadow.active = qtrue;
+}
+
+// the shadow map's pass: the stencil the entity's surfaces leave (in the other passes drawn with its
+// pipelines, nothing that's read)
+void vk_rpmod_shadow_entity( int entityNum ) {
+	byte ref = 0;
+
+	if ( !qvkCmdSetStencilReference )
+		return;
+	if ( rp.shadowSized && rpShadow.active && entityNum >= 0 && entityNum < MAX_REFENTITIES )
+		ref = rpShadow.ref[entityNum];
+	qvkCmdSetStencilReference( vk.cmd->command_buffer, VK_STENCIL_FACE_FRONT_AND_BACK, ref );
+}
+
+static qboolean RP_ShadowLight( viewParms_t *lp, float *toLight, float *bias ) {
+	const float R = rpShadow.R;
+	const float texel = 2.0f * R / RP_SHADOW_SIZE;
+	const float *org = backEnd.viewParms.ori.origin, *axis0 = backEnd.viewParms.ori.axis[0];
+	const float *axis1 = backEnd.viewParms.ori.axis[1], *axis2 = backEnd.viewParms.ori.axis[2];
+	vec3_t L, f, up, left, C;
+	float viewer[16], proj[16], lightMvp[16], A[16];
+
+	// worked out by the front end for this view
+	if ( !rpShadow.active || rpShadow.frameCount != backEnd.viewParms.frameCount || rpShadow.sceneNum != backEnd.viewParms.frameSceneNum )
+		return qfalse;
+	VectorCopy( rpShadow.L, L );
+	VectorCopy( rpShadow.f, f );
+	VectorCopy( rpShadow.up, up );
+	VectorCopy( rpShadow.left, left );
+	VectorCopy( rpShadow.C, C );
 
 	*lp = backEnd.viewParms;
 	VectorMA( C, RP_SHADOW_RANGE * 0.5f, L, lp->ori.origin );
@@ -1950,12 +2200,12 @@ static void RP_ShadowLight( viewParms_t *lp, float *toLight, float *bias ) {
 
 	// against a surface shadowing itself: a couple of texels and a bit, along the light
 	*bias = ( 2.0f * texel + 2.0f ) / RP_SHADOW_RANGE;
+	return qtrue;
 }
 
-// the models that cast shadows: solid ones, not the view weapon or what says it casts none
-static int RP_Casters( drawSurf_t *drawSurfs, int numDrawSurfs, drawSurf_t *out ) {
-	int n = 0;
-
+// the models that cast shadows: solid ones, not the view weapon or what says it casts none; the
+// view's, then those it culled that the front end found in the light's square
+static int RP_CastersOf( drawSurf_t *drawSurfs, int numDrawSurfs, drawSurf_t *out, int n ) {
 	for ( int i = 0; i < numDrawSurfs && n < RP_MAX_CASTERS; i++ ) {
 		int entityNum, fogNum, dlighted;
 		shader_t *shader;
@@ -1965,11 +2215,17 @@ static int RP_Casters( drawSurf_t *drawSurfs, int numDrawSurfs, drawSurf_t *out 
 		if ( entityNum == REFENTITYNUM_WORLD || shader->sort > SS_OPAQUE || shader->isSky || shader->useDistortion )
 			continue;
 		ent = &backEnd.refdef.entities[entityNum];
-		if ( ent->e.reType != RT_MODEL || ( ent->e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_DISTORTION ) ) )
+		if ( !RP_CasterEntity( ent ) )
 			continue;
 		out[n++] = drawSurfs[i];
 	}
 	return n;
+}
+
+static int RP_Casters( drawSurf_t *drawSurfs, int numDrawSurfs, drawSurf_t *out ) {
+	const int n = RP_CastersOf( drawSurfs, numDrawSurfs, out, 0 );
+
+	return rpShadow.numSurfs > 0 ? RP_CastersOf( rpShadow.surfs, rpShadow.numSurfs, out, n ) : n;
 }
 
 // the casters drawn from the light into the shadow map by the renderer's own drawing, as it draws them
@@ -1979,11 +2235,13 @@ static qboolean RP_ShadowMap( drawSurf_t *drawSurfs, int numDrawSurfs, float *to
 	static viewParms_t saved;
 	viewParms_t light;
 	orientationr_t savedOri;
-	const int n = RP_Casters( drawSurfs, numDrawSurfs, casters );
+	int n;
 
-	if ( !n )
+	if ( !rpShadow.active || rpShadow.frameCount != backEnd.viewParms.frameCount || rpShadow.sceneNum != backEnd.viewParms.frameSceneNum )
 		return qfalse;
-	RP_ShadowLight( &light, toLight, bias );
+	n = RP_Casters( drawSurfs, numDrawSurfs, casters );
+	if ( !n || !RP_ShadowLight( &light, toLight, bias ) )
+		return qfalse;
 
 	saved = backEnd.viewParms;
 	savedOri = backEnd.ori;
@@ -2403,9 +2661,9 @@ void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll 
 		p.b[0] = 1.0f / RP_SHADOW_SIZE;
 		p.b[1] = r_shadowSoftness->value;
 		p.b[2] = shadowBias;
-		p.b[3] = 0.0f;
+		p.b[3] = rp.shadowStencil ? RP_REACH_STEP / RP_SHADOW_RANGE : 0.0f;	// a reach step, in the map's depth; 0 no stencil
 		Com_Memcpy( p.m, toLight, sizeof( p.m ) );
-		RP_Quad( rp.shadowPipe, rp.distSet, rp.shadowSet, &p, sizeof( p ), &r );
+		RP_Quad3( rp.shadowPipe, rp.distSet, rp.shadowSet, rp.shadowIdSet, &p, sizeof( p ), &r );
 	}
 	// the lights' glow in the air, added, three lights a quad
 	{

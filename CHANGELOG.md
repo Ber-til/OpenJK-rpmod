@@ -4,6 +4,10 @@ What changed in OpenJK-rpmod from version to version, newest first. What each fe
 
 OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the changes OpenJK itself made, see [its changelog](https://github.com/JACoders/OpenJK/blob/master/CHANGELOG.md).
 
+## 0.10.6 - in progress
+
+- [Changed] `Vulkan: real shadows`. Shadows (`r_shadowMaps 1`) no longer go through floors and walls: each stops at the ground under what casts it, or the wall in its way. Models out of view cast theirs too (someone behind you, beside the screen), and so does your own body in first person. They fall from the sun under an open sky (the sky composer's or the map's, without `r_shadowSun`) and, under a roof, from the way the map's own lights come where you stand, eased as you walk, instead of nearly straight down; and they're fainter in the shade, where little light comes one way. Cheaper to draw: only one layer of each model, and less detail for those out of view. Needs the release's renderer DLLs.
+
 ## 0.10.5 - Dec 3rd 2026
 
 - [Added] `Telepathy`. Reach into another player's mind with Force Sense, on the same server: `/telepathy <player>` rings them with Sense's sound, and they `/telepathy accept` or `decline`. Then `/telepathy say <text>` thinks a line that only they read, as `[Mind]` in the chat box, the console and the chat log. Your Sense sets how far you reach (600 units at 1, up to the whole map at 5) and how much gets through, both ways: a few words at Sense 1, short sentences at 2, everything from 3. With a Mind Trick stronger than their Sense, `/telepathy <player> force` links you at once, and they can't break free for 10 seconds. Through C1B3R 1.1.5, your game linked (for your RPMod Force levels). An idea from players.

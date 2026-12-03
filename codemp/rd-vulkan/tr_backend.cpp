@@ -361,6 +361,10 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 			vk_set_depthrange( depthRange );
 
+			// OpenJK-rpmod: real shadows: the stencil this caster leaves in the shadow map
+			if ( vk.renderPassIndex == RENDER_PASS_SHADOW )
+				vk_rpmod_shadow_entity( entityNum );
+
 			if ( push_constant ) {
 				Com_Memcpy(vk_world.modelview_transform, backEnd.ori.modelViewMatrix, 64);
 				vk_update_mvp(NULL);

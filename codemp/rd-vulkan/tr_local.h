@@ -1780,6 +1780,7 @@ typedef struct trGlobals_s {
 	int						needScreenMap;
 	int						numDrawSurfCmds;
 	drawSurfsCommand_t		*drawSurfCmd;
+	qboolean				rpShadowPass;		// OpenJK-rpmod: adding the models the view culled, for their shadow (R_AddShadowCasterSurfaces)
 	int						lastRenderCommand;
 	int						numFogs; // read before parsing shaders
 
@@ -2453,6 +2454,10 @@ CRenderableSurface():
 };
 
 void	R_AddGhoulSurfaces( trRefEntity_t *ent );
+// OpenJK-rpmod: real shadows (vk_rpmod_post.cpp): the casters the view culled, and the stencil each leaves
+int		R_AddShadowCasterSurfaces( const byte *drawnInView );
+void	vk_rpmod_shadow_front( const byte *drawnInView );
+void	vk_rpmod_shadow_entity( int entityNum );
 void	RB_SurfaceGhoul( CRenderableSurface *surface );
 /*
 Ghoul2 Insert End
