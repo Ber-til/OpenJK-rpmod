@@ -77,6 +77,20 @@ static qboolean TP_InReach( int client, int sense ) {
 	return (qboolean)( reach == 0.0f || Distance( cl.snap.ps.origin, at ) <= reach );
 }
 
+// a name without its colour codes, RPMod's ^a-^z and ^A-^Z too (Q_StripColor knows only ^0-^9)
+static void TP_Plain( char *text ) {
+	char *out = text;
+
+	for ( const char *in = text; *in; in++ ) {
+		if ( in[0] == Q_COLOR_ESCAPE && in[1] && isalnum( (unsigned char)in[1] ) ) {
+			in++;
+			continue;
+		}
+		*out++ = *in;
+	}
+	*out = '\0';
+}
+
 static void TP_Line( const char *text ) {
 	char line[MAX_STRING_CHARS];
 
@@ -133,7 +147,7 @@ static qboolean TP_Post( httpRequest_t *req, const char *verb, const std::string
 
 // a player on this server by client number, or by their name (a part of it, colours aside, if only one has it)
 static int TP_Find( const char *who ) {
-	char want[MAX_NAME_LENGTH * 2], name[MAX_NAME_LENGTH * 2];
+	char want[256], name[256];		// coloured names run long
 	int found = -1, count = 0;
 
 	if ( !who[0] )
@@ -144,7 +158,7 @@ static int TP_Find( const char *who ) {
 		return n >= 0 && n < MAX_CLIENTS && cl.gameState.stringOffsets[CS_PLAYERS + n] ? n : -1;
 	}
 	Q_strncpyz( want, who, sizeof( want ) );
-	Q_StripColor( want );
+	TP_Plain( want );
 	Q_strlwr( want );
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		const int ofs = cl.gameState.stringOffsets[CS_PLAYERS + i];
@@ -152,7 +166,7 @@ static int TP_Find( const char *who ) {
 		if ( !ofs || i == cl.snap.ps.clientNum )
 			continue;
 		Q_strncpyz( name, Info_ValueForKey( cl.gameState.stringData + ofs, "n" ), sizeof( name ) );
-		Q_StripColor( name );
+		TP_Plain( name );
 		Q_strlwr( name );
 		if ( !strcmp( name, want ) )
 			return i;
@@ -383,7 +397,7 @@ void CL_Telepathy_Frame( void ) {
 
 void CL_Telepathy_Draw( void ) {
 	static const float color[4] = { 0.85f, 0.55f, 1.0f, 0.9f };
-	char name[64];
+	char name[256];
 	const char *text;
 	int font;
 	float w;
@@ -394,7 +408,7 @@ void CL_Telepathy_Draw( void ) {
 		tp.font = re->RegisterFont( "arialnb" );
 	font = tp.font ? tp.font : cls.menuFont;
 	Q_strncpyz( name, tp.otherName, sizeof( name ) );
-	Q_StripColor( name );
+	TP_Plain( name );
 	text = tp.active ? va( "Mind linked: %s (/telepathy say)", name ) : tp.ringing ? va( "%s reaches your mind: /telepathy accept", name )
 		: va( "Reaching for %s's mind...", name );
 	w = re->Font_StrLenPixels( text, font, 0.5f );
