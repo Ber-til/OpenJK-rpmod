@@ -777,10 +777,9 @@ static void AU_Draw( const refEntity_t *body, const vec3_t center, int who, cons
 	}
 }
 
-// from where you look (the last main view's camera, else your eyes): can you see their middle, the
-// map's walls and its doors, lifts and other brush entities in the way
+// from where you look (the last main view's camera, else your eyes): can you see any part of them (the
+// minimap's sight, CL_Sight_Body: walls and closed doors hide them, glass doesn't)
 static qboolean AU_InSight( const vec3_t at ) {
-	trace_t tr;
 	vec3_t eye;
 
 	if ( au.cameraKnown ) {
@@ -789,20 +788,7 @@ static qboolean AU_InSight( const vec3_t at ) {
 		VectorCopy( cl.snap.ps.origin, eye );
 		eye[2] += cl.snap.ps.viewheight;
 	}
-	CM_BoxTrace( &tr, eye, at, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
-	if ( tr.fraction < 1.0f )
-		return qfalse;
-	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
-		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
-
-		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 )
-			continue;
-		CM_TransformedBoxTrace( &tr, eye, at, vec3_origin, vec3_origin, CM_InlineModel( es->modelindex ), CONTENTS_SOLID,
-			es->pos.trBase, es->apos.trBase, qfalse );
-		if ( tr.fraction < 1.0f )
-			return qfalse;
-	}
-	return qtrue;
+	return CL_Sight_Body( eye, at );
 }
 
 // a view of the world drawn: where it's seen from, for next frame's outlines. Every one the renderer

@@ -14,7 +14,8 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Fixed] `Chat Box: telepathy in Tells`. Telepathy's lines landed in the Tells tab, since `[Mind] name:` looks like a tell.
 - [Fixed] `Chat: whom your tell went to`. A tell sent by name (`/tell Amani`) was shown going to whoever was client 0; it names the one you typed now (part of a name works, if only one player has it), and in full, not cut off when their colours made it long. From players' reports.
 - [Fixed] `Telepathy: names in RPMod's colours`. RPMod's colour codes (`^a`-`^z`, `^A`-`^Z`) showed as text in the "Mind linked" label, and `/telepathy <name>` couldn't find someone whose name had them. From a player's report.
-- [Fixed] `Minimap: who you see`. Someone cloaked, Mind Tricking you or behind a closed door showed as seen; now only a Sense that finds them shows them (through a Mind Trick, one as strong as it). People and NPCs behind glass show as seen, where they only did to Sense. From players' reports.
+- [Fixed] `Minimap: who you see`. Someone cloaked, Mind Tricking you or behind a closed door showed as seen; now only a Sense that finds them shows them (through a Mind Trick, one as strong as it). People and NPCs behind glass show as seen, and so does someone half hidden (behind a crate, at a door frame), where they only did to Sense. From players' reports.
+- [Fixed] `Force Sense: the outline behind glass and half hidden`. Someone behind glass, or only partly in view, got the cloud as if behind a wall; they get the outline now, as anyone in sight. A closed door hides them as a wall does. From a player's report.
 - [Fixed] `Force Sense auras in photo mode`. An aura's outline slid off the body in photo mode (and the cinematics' and editors' cameras); it stays on it now. From a player's report.
 
 ## 0.10.5 - Dec 3rd 2026
