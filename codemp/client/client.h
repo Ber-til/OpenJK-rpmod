@@ -859,7 +859,8 @@ void CL_Aura_Frame( void );						// before the cgame draws: C1B3R asked, no aura
 const refEntity_t *CL_Aura_Entity( const refEntity_t *ent );	// a model drawn: a body's aura, Sense's shell and yellow undone; NULL dropped
 void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
-void CL_Aura_View( const refdef_t *fd );			// the main view rendered: where it's seen from
+void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
+void CL_Aura_Camera( const refdef_t *fd );			// a world view the renderer draws: where it's seen from
 qboolean CL_Aura_Fits( const char *alignment, int r, int g, int b );	// an aura's colour suits the alignment
 void CL_Aura_OwnColor( const char *alignment, float rgb[3] );		// the alignment's own aura colour
 qboolean CL_Aura_BodyColor( const refEntity_t *ent, float rgb[3], qboolean *dark );	// a body's aura colour (Force Sight's glow); qfalse none
