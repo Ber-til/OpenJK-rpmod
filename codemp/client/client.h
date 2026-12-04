@@ -834,11 +834,13 @@ qboolean CL_ChatBox_Key( int key );					// typing in it: qtrue taken
 void CL_ChatBox_MouseEvent( int dx, int dy );
 qboolean CL_ChatLog_Classify( char *line, int size, int *kind );	// a chat line as the console shows it, its kind
 int CL_ChatRange_Take( qboolean *hide );			// chat range's word on the line: left out, or how faded
+qboolean CL_ChatRange_TakeDistance( float *distance );	// how far its sender is, when it's known
 void CL_Telepathy_Init( void );
 void CL_Telepathy_Frame( void );
 void CL_Telepathy_Draw( void );
 void CL_Telepathy_Disconnect( void );
 void CL_Telepathy_Hook( char **argv, int argc, const char *message );	// cmd:mind/...
+void CL_Telepathy_Say( const char *text );		// the chat box's Telepathy tab
 
 // cl_vision.cpp: visions (Force Sight, night, thermal, colour blindness), and the screen filter's owners
 enum { SF_VISION, SF_CINEMATIC, SF_PHOTO, SF_NUM_OWNERS };		// lowest to highest: the highest with one is drawn
@@ -857,7 +859,8 @@ void CL_Aura_Frame( void );						// before the cgame draws: C1B3R asked, no aura
 const refEntity_t *CL_Aura_Entity( const refEntity_t *ent );	// a model drawn: a body's aura, Sense's shell and yellow undone; NULL dropped
 void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
-void CL_Aura_View( const refdef_t *fd );			// the main view rendered: where it's seen from
+void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
+void CL_Aura_Camera( const refdef_t *fd );			// a world view the renderer draws: where it's seen from
 qboolean CL_Aura_Fits( const char *alignment, int r, int g, int b );	// an aura's colour suits the alignment
 void CL_Aura_OwnColor( const char *alignment, float rgb[3] );		// the alignment's own aura colour
 qboolean CL_Aura_BodyColor( const refEntity_t *ent, float rgb[3], qboolean *dark );	// a body's aura colour (Force Sight's glow); qfalse none
@@ -1089,6 +1092,7 @@ void CL_RpHooks_DrawSubtitles( void );
 int CL_RpHooks_Font( void );
 int CL_RpHooks_TextWidth( const char *text, int font, float scale );
 void CL_RpHooks_DrawText( float x, float y, const char *text, const float *color, int font, float scale );
+qboolean CL_RpHooks_ChatRange( float distance, float *alpha );	// RPMod's rpc_chatRange_*: qfalse left out, else how solid
 void CL_RpHooks_ChatSubtitle( void );
 void CL_MapEditor_Hook( char **argv, int argc, const char *message );
 void CL_RpHooks_Unescape( char *s );

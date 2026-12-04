@@ -2670,6 +2670,16 @@ static const char *CL_RendererFile( const char *renderer ) {
 	return renderer;
 }
 
+// the renderer's own RenderScene, which CL_RenderScene stands in front of
+static void ( *clRendererRenderScene )( const refdef_t *fd );
+
+// every scene drawn, whoever draws it (the cgame, or a tool's camera of its own): the auras learn
+// where the world is seen from, then the renderer draws it
+static void CL_RenderScene( const refdef_t *fd ) {
+	CL_Aura_Camera( fd );
+	clRendererRenderScene( fd );
+}
+
 void CL_InitRef( void ) {
 	static refimport_t ri;
 	refexport_t	*ret;
@@ -2801,6 +2811,11 @@ void CL_InitRef( void ) {
 	}
 
 	re = ret;
+	// every scene drawn goes past the client first (CL_RenderScene)
+	if ( re->RenderScene != CL_RenderScene ) {
+		clRendererRenderScene = re->RenderScene;
+		re->RenderScene = CL_RenderScene;
+	}
 
 	// unpause so the cgame definately gets a snapshot and renders a frame
 	Cvar_Set( "cl_paused", "0" );

@@ -65,6 +65,9 @@ static struct {
 	int			fade;						// 1-255 when not hidden
 	int			ownMeTime;					// cls.realtime your last /me went
 	int			ownMePending;				// how many of yours are still to come back
+	qboolean	hasDistance;				// the chat line's sender's distance, for the chat box
+	float		distance;
+	int			distanceFrame;
 } cr;
 
 static cvar_t *rpc_chatRangeConsole_mode;
@@ -346,7 +349,8 @@ void CL_ChatRange_ServerCommand( void ) {
 	int fade;
 
 	cr.text[0] = '\0';
-	if ( rpc_chatRangeConsole_mode->integer == CR_MODE_OFF || Q_stricmp( FS_GetCurrentGameDir(), "rpmod" ) )
+	cr.hasDistance = qfalse;
+	if ( Q_stricmp( FS_GetCurrentGameDir(), "rpmod" ) )
 		return;
 
 	// "chat" "name: message" <distance>; "lchat" "name" "location" "color" "message" <distance>
@@ -374,6 +378,13 @@ void CL_ChatRange_ServerCommand( void ) {
 	else if ( !CL_ChatSenderDistance( text, &distance ) )
 		return;
 
+	// the chat box goes by RPMod's own ranges (rpc_chatRange_*), the console by its own
+	cr.hasDistance = qtrue;
+	cr.distance = distance;
+	cr.distanceFrame = cls.framecount;
+	if ( rpc_chatRangeConsole_mode->integer == CR_MODE_OFF )
+		return;
+
 	cr.hide = (qboolean)!CR_Range( distance, &fade );
 	cr.fade = fade;
 	if ( !cr.hide && !cr.fade )
@@ -391,6 +402,16 @@ int CL_ChatRange_Take( qboolean *hide ) {
 	*hide = (qboolean)( mine && cr.hide );
 	cr.text[0] = '\0';
 	return fade;
+}
+
+// the chat box takes the line's sender's distance: qfalse when it's not known (yours, a comm, or
+// not on RPMod), and the line is then as it comes
+qboolean CL_ChatRange_TakeDistance( float *distance ) {
+	const qboolean has = (qboolean)( cr.hasDistance && cr.distanceFrame == cls.framecount );
+
+	cr.hasDistance = qfalse;
+	*distance = has ? cr.distance : 0.0f;
+	return has;
 }
 
 // what the cgame prints goes to the console, the line of a chat from far away faded or left out

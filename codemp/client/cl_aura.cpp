@@ -805,7 +805,17 @@ static qboolean AU_InSight( const vec3_t at ) {
 	return qtrue;
 }
 
-// the main view about to be rendered: where it's seen from, for next frame's; and, from Sense 2, those
+// a view of the world drawn: where it's seen from, for next frame's outlines. Every one the renderer
+// draws, so a camera of the client's own (photo mode, a cinematic's, an editor's) counts, not only the
+// cgame's; the sky portal's isn't a camera
+void CL_Aura_Camera( const refdef_t *fd ) {
+	if ( !fd || ( fd->rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) )
+		return;
+	VectorCopy( fd->vieworg, au.camera );
+	au.cameraKnown = qtrue;
+}
+
+// the main view about to be rendered: from Sense 2, those
 // the snapshot has whose body didn't come this frame (the game skips a body it thinks hidden) get
 // their aura where they stand: the cloud and the light (an outline needs the body). Someone mind
 // tricking you only when your Sense is as high as their Mind Trick (then from Sense 1)
@@ -816,8 +826,6 @@ void CL_Aura_View( const refdef_t *fd ) {
 	if ( !fd || ( fd->rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) || au.viewDone )
 		return;
 	au.viewDone = qtrue;
-	VectorCopy( fd->vieworg, au.camera );
-	au.cameraKnown = qtrue;
 	if ( sense < 1 || !cl_senseAura || !cl_senseAura->integer )
 		return;
 	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
@@ -1064,6 +1072,11 @@ void CL_Aura_Init( void ) {
 		"as their level) in place of the game's shell; 0 keeps the shell" );
 	Cmd_AddCommand( "aura", AU_Aura_f, "Force Sense's auras: /aura self shows yours on you, /aura off hides it" );
 	au.selfAlign = -1;
+}
+
+// the minimap's: their Mind Trick is on you (the server's tricked bits)
+qboolean CL_Aura_TricksMe( const entityState_t *es ) {
+	return AU_TricksMe( es );
 }
 
 // the minimap's: someone your Sense finds now, through walls too (as their aura is drawn)

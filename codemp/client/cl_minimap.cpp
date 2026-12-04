@@ -24,8 +24,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // nothing goes through C1B3R. It's cut at the floor you stand on, so climbing stairs to another floor
 // shows that one, and going down the one below; a few steps up or down keep the floor shown. North up
 // (or turning with you: cl_minimapRotate), you in the middle as an arrow, and the people you see now
-// (nothing in the way) or sense (Force Sense, as their auras: from Sense 2 through walls) as dots:
-// players blue, NPCs yellow, sensed ones dimmer.
+// (nothing in the way but glass: walls and closed doors hide them) or sense (Force Sense, as their auras: from Sense 2 through walls) as
+// dots: players blue, NPCs yellow, sensed ones dimmer. A Mind Trick on you or a cloak hides them from
+// sight: only Sense finds them then (through a Mind Trick, a Sense as strong as it).
 
 #include "client.h"
 #include "cl_holomap.h"
@@ -37,6 +38,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define MM_SEE_RANGE	4096.0f
 
 qboolean CL_Aura_Senses( const entityState_t *es );
+qboolean CL_Aura_TricksMe( const entityState_t *es );
 
 static cvar_t *cl_drawMinimap, *cl_minimapSize, *cl_minimapRange, *cl_minimapRotate, *cl_minimapX, *cl_minimapY, *cl_minimapAlpha;
 
@@ -45,6 +47,7 @@ static struct {
 	qboolean	haveFloor;
 	char		map[MAX_QPATH];
 	int			serverId;
+	int			opaqueFlag;		// the map marks its walls opaque (JA's CONTENTS_OPAQUE): -1 not known yet, 0 no, 1 yes
 } mm;
 
 void CL_Minimap_Init( void ) {
@@ -73,15 +76,89 @@ static void MM_Line( float x0, float y0, float x1, float y1, float thick, const 
 	re->SetColor( NULL );
 }
 
-// someone in sight: nothing solid between your eye and their chest
-static qboolean MM_InSight( const vec3_t eye, const vec3_t at ) {
+// whether the map marks its walls opaque, as JA's maps do: glass and other "nonopaque" surfaces are
+// solid without it. Found from the floor under you, once a map
+static qboolean MM_OpaqueFlag( const vec3_t feet ) {
+	if ( mm.opaqueFlag < 0 ) {
+		trace_t tr;
+		vec3_t down;
+
+		VectorCopy( feet, down );
+		down[2] -= 256.0f;
+		CM_BoxTrace( &tr, feet, down, vec3_origin, vec3_origin, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+		if ( tr.fraction < 1.0f && !tr.startsolid )
+			mm.opaqueFlag = ( tr.contents & CONTENTS_OPAQUE ) ? 1 : 0;
+	}
+	return (qboolean)( mm.opaqueFlag == 1 );
+}
+
+// where a door, lift or other mover is now along its way (as the snapshot's time has it)
+static void MM_Along( const trajectory_t *tr, vec3_t out ) {
+	int time = cl.snap.serverTime;
+
+	switch ( tr->trType ) {
+	case TR_LINEAR_STOP:
+		if ( time > tr->trTime + tr->trDuration )
+			time = tr->trTime + tr->trDuration;
+		// fall through
+	case TR_LINEAR:
+		if ( time < tr->trTime )
+			time = tr->trTime;
+		VectorMA( tr->trBase, ( time - tr->trTime ) * 0.001f, tr->trDelta, out );
+		break;
+	default:
+		VectorCopy( tr->trBase, out );
+		break;
+	}
+}
+
+// a door, lift or other brush entity between your eye and them, where it is now: an open door's out of
+// the way. One that can be seen through (a glass door, on a map that marks its walls opaque) isn't
+static qboolean MM_MoverInWay( const vec3_t eye, const vec3_t chest, qboolean opaqueFlag ) {
+	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
+		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+		trace_t tr;
+		vec3_t origin, angles;
+
+		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || ( es->eFlags & EF_NODRAW ) )
+			continue;
+		MM_Along( &es->pos, origin );
+		MM_Along( &es->apos, angles );
+		CM_TransformedBoxTrace( &tr, eye, chest, vec3_origin, vec3_origin, CM_InlineModel( es->modelindex ), CONTENTS_SOLID,
+			origin, angles, qfalse );
+		if ( tr.fraction < 1.0f && ( !opaqueFlag || ( tr.contents & CONTENTS_OPAQUE ) ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+// someone in sight: nothing solid between your eye and their chest that can't be seen through (glass
+// can, on a map that marks its walls opaque), the map's own or a door's
+static qboolean MM_InSight( const vec3_t eye, const vec3_t at, qboolean opaqueFlag ) {
 	trace_t tr;
-	vec3_t chest;
+	vec3_t from, chest, dir;
 
 	VectorCopy( at, chest );
 	chest[2] += 16.0f;
-	CM_BoxTrace( &tr, eye, chest, vec3_origin, vec3_origin, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
-	return (qboolean)( tr.fraction >= 1.0f );
+	if ( MM_MoverInWay( eye, chest, opaqueFlag ) )
+		return qfalse;
+	VectorSubtract( chest, eye, dir );
+	VectorNormalize( dir );
+	VectorCopy( eye, from );
+	for ( int pane = 0; pane < 4; pane++ ) {
+		CM_BoxTrace( &tr, from, chest, vec3_origin, vec3_origin, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+		if ( tr.fraction >= 1.0f )
+			return qtrue;
+		if ( !opaqueFlag || ( tr.contents & CONTENTS_OPAQUE ) )
+			return qfalse;
+		// through the pane: on past it
+		VectorMA( tr.endpos, 1.0f, dir, from );
+		for ( int step = 0; step < 16 && ( CM_PointContents( from, 0 ) & CONTENTS_SOLID ); step++ )
+			VectorMA( from, 4.0f, dir, from );
+		if ( DotProduct( dir, chest ) - DotProduct( dir, from ) <= 0.0f )
+			return qtrue;
+	}
+	return qfalse;
 }
 
 void CL_Minimap_Draw( void ) {
@@ -89,6 +166,7 @@ void CL_Minimap_Draw( void ) {
 	const playerState_t *ps = &cl.snap.ps;
 	const float wr = cls.widthRatioCoef > 0.0f ? cls.widthRatioCoef : 1.0f;
 	float size, range, x, y, h, w, upp, rot, cs, sn, alpha;
+	qboolean opaqueFlag;
 	float back[4] = { 0.02f, 0.03f, 0.05f, 0.7f };
 	holoMapView_t view;
 	vec3_t eye;
@@ -105,6 +183,7 @@ void CL_Minimap_Draw( void ) {
 		COM_StripExtension( mm.map, mm.map, sizeof( mm.map ) );
 		mm.serverId = cl.serverId;
 		mm.haveFloor = qfalse;
+		mm.opaqueFlag = -1;
 	}
 	// the floor: kept till the feet are well above or below it (stairs climbed, not a jump)
 	feet = ps->origin[2] - 24.0f;
@@ -183,11 +262,12 @@ void CL_Minimap_Draw( void ) {
 	}
 
 	// who you see or sense
+	opaqueFlag = MM_OpaqueFlag( ps->origin );
 	VectorCopy( ps->origin, eye );
 	eye[2] += ps->viewheight;
 	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
 		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
-		qboolean seen, sensed;
+		qboolean seen, sensed, hidden;
 		vec3_t at;
 		float dx, dy, sx, sy;
 		float c[4];
@@ -198,7 +278,10 @@ void CL_Minimap_Draw( void ) {
 			VectorCopy( es->pos.trBase, at );
 		if ( Distance( at, ps->origin ) > MM_SEE_RANGE )
 			continue;
-		seen = (qboolean)( !( es->eFlags & EF_NODRAW ) && MM_InSight( eye, at ) );
+		// a Mind Trick on you or a cloak hides them from your eyes: only Sense finds them (as their
+		// aura shows: through a Mind Trick only with a Sense as strong as it)
+		hidden = (qboolean)( CL_Aura_TricksMe( es ) || ( es->powerups & ( 1 << PW_CLOAKED ) ) );
+		seen = (qboolean)( !hidden && !( es->eFlags & EF_NODRAW ) && MM_InSight( eye, at, opaqueFlag ) );
 		sensed = seen ? qfalse : CL_Aura_Senses( es );
 		if ( !seen && !sensed )
 			continue;

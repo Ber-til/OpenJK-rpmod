@@ -4,6 +4,19 @@ What changed in OpenJK-rpmod from version to version, newest first. What each fe
 
 OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the changes OpenJK itself made, see [its changelog](https://github.com/JACoders/OpenJK/blob/master/CHANGELOG.md).
 
+## 0.10.6 - in progress
+
+- [Added] `Chat Box: Telepathy tab`. Telepathy has a tab of its own after Tells (with all tabs shown, it's there by itself; else turn it on in the gear), and what you type there is thought to the mind you're linked with, as `/telepathy say` does (with no link, the tab says so). The chat log keeps telepathy apart too, with its own toggle. From players' feedback.
+- [Changed] `Vulkan: real shadows`. Shadows (`r_shadowMaps 1`) no longer go through floors and walls: each stops at the ground under what casts it, or the wall in its way. Models out of view cast theirs too (someone behind you, beside the screen), and so does your own body in first person. They fall from the sun under an open sky (the sky composer's or the map's, without `r_shadowSun`) and, under a roof, from the way the map's own lights come where you stand, eased as you walk, instead of nearly straight down; and they're fainter in the shade, where little light comes one way. Cheaper to draw: only one layer of each model, and less detail for those out of view. Needs the release's renderer DLLs.
+- [Changed] `Chat Box: Whispers and Admin tabs`. Typing in the **Whispers** tab whispers (in RPMod's `^k`), and in the **Admin** tab sends to the admins (`say_admin`), as Team and OOC already did. From a player's report.
+- [Changed] `Telepathy: [Mind] in cyan`. The `[Mind]` before telepathy's lines is `^5` now.
+- [Fixed] `Chat Box: chat from far away`. The box dims chat by its distance, or leaves it out, as RPMod's own chat range settings have it (`rpc_chatRange_*`), like the old chat box. It dimmed every far line the same, and only by the console's settings. From a player's report.
+- [Fixed] `Chat Box: telepathy in Tells`. Telepathy's lines landed in the Tells tab, since `[Mind] name:` looks like a tell.
+- [Fixed] `Chat: whom your tell went to`. A tell sent by name (`/tell Amani`) was shown going to whoever was client 0; it names the one you typed now (part of a name works, if only one player has it), and in full, not cut off when their colours made it long. From players' reports.
+- [Fixed] `Telepathy: names in RPMod's colours`. RPMod's colour codes (`^a`-`^z`, `^A`-`^Z`) showed as text in the "Mind linked" label, and `/telepathy <name>` couldn't find someone whose name had them. From a player's report.
+- [Fixed] `Minimap: who you see`. Someone cloaked, Mind Tricking you or behind a closed door showed as seen; now only a Sense that finds them shows them (through a Mind Trick, one as strong as it). People and NPCs behind glass show as seen, where they only did to Sense. From players' reports.
+- [Fixed] `Force Sense auras in photo mode`. An aura's outline slid off the body in photo mode (and the cinematics' and editors' cameras); it stays on it now. From a player's report.
+
 ## 0.10.5 - Dec 3rd 2026
 
 - [Added] `Telepathy`. Reach into another player's mind with Force Sense, on the same server: `/telepathy <player>` rings them with Sense's sound, and they `/telepathy accept` or `decline`. Then `/telepathy say <text>` thinks a line that only they read, as `[Mind]` in the chat box, the console and the chat log. Your Sense sets how far you reach (600 units at 1, up to the whole map at 5) and how much gets through, both ways: a few words at Sense 1, short sentences at 2, everything from 3. With a Mind Trick stronger than their Sense, `/telepathy <player> force` links you at once, and they can't break free for 10 seconds. Through C1B3R 1.1.5, your game linked (for your RPMod Force levels). An idea from players.

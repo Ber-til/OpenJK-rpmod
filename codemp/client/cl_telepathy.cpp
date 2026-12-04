@@ -50,7 +50,7 @@ static struct {
 	qboolean	active;
 	qboolean	forced;				// they forced their way in (or we did)
 	int			other;				// their client number, -1 not known
-	char		otherName[64];
+	char		otherName[256];			// colour codes and all
 	int			sense;				// the link's: the caller's Sense, its reach
 	int			since;
 	int			outSince;			// when they went out of reach, 0 in reach
@@ -75,6 +75,20 @@ static qboolean TP_InReach( int client, int sense ) {
 	if ( client < 0 || !RC_EntityOrigin( client, at ) )
 		return (qboolean)( reach == 0.0f );		// not seen: only the whole map's reach finds them
 	return (qboolean)( reach == 0.0f || Distance( cl.snap.ps.origin, at ) <= reach );
+}
+
+// a name without its colour codes, RPMod's ^a-^z and ^A-^Z too (Q_StripColor knows only ^0-^9)
+static void TP_Plain( char *text ) {
+	char *out = text;
+
+	for ( const char *in = text; *in; in++ ) {
+		if ( in[0] == Q_COLOR_ESCAPE && in[1] && isalnum( (unsigned char)in[1] ) ) {
+			in++;
+			continue;
+		}
+		*out++ = *in;
+	}
+	*out = '\0';
 }
 
 static void TP_Line( const char *text ) {
@@ -133,7 +147,7 @@ static qboolean TP_Post( httpRequest_t *req, const char *verb, const std::string
 
 // a player on this server by client number, or by their name (a part of it, colours aside, if only one has it)
 static int TP_Find( const char *who ) {
-	char want[MAX_NAME_LENGTH * 2], name[MAX_NAME_LENGTH * 2];
+	char want[256], name[256];		// coloured names run long
 	int found = -1, count = 0;
 
 	if ( !who[0] )
@@ -144,7 +158,7 @@ static int TP_Find( const char *who ) {
 		return n >= 0 && n < MAX_CLIENTS && cl.gameState.stringOffsets[CS_PLAYERS + n] ? n : -1;
 	}
 	Q_strncpyz( want, who, sizeof( want ) );
-	Q_StripColor( want );
+	TP_Plain( want );
 	Q_strlwr( want );
 	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
 		const int ofs = cl.gameState.stringOffsets[CS_PLAYERS + i];
@@ -152,7 +166,7 @@ static int TP_Find( const char *who ) {
 		if ( !ofs || i == cl.snap.ps.clientNum )
 			continue;
 		Q_strncpyz( name, Info_ValueForKey( cl.gameState.stringData + ofs, "n" ), sizeof( name ) );
-		Q_StripColor( name );
+		TP_Plain( name );
 		Q_strlwr( name );
 		if ( !strcmp( name, want ) )
 			return i;
@@ -233,6 +247,16 @@ static void TP_Say( const char *text ) {
 		Q_strncpyz( tpSaid, text, sizeof( tpSaid ) );
 }
 
+// the chat box's Telepathy tab: what's typed there, thought to the one you're linked with; with no
+// link, the tab says so
+void CL_Telepathy_Say( const char *text ) {
+	if ( !tp.active ) {
+		TP_Line( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "Telepathy\x19: " S_COLOR_GREY "your mind isn't linked to anyone: /telepathy <player> first" );
+		return;
+	}
+	TP_Say( text );
+}
+
 // "name|sense" of a hook's message
 static void TP_ReadWho( const char *message ) {
 	const char *bar = strchr( message, '|' );
@@ -291,7 +315,7 @@ void CL_Telepathy_Hook( char **argv, int argc, const char *message ) {
 	} else if ( !Q_stricmp( kind, "say" ) ) {
 		const char *bar = strchr( message, '|' );
 
-		TP_Line( va( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "%s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, bar ? bar + 1 : message ) );
+		TP_Line( va( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "%s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, bar ? bar + 1 : message ) );
 	}
 }
 
@@ -342,9 +366,9 @@ void CL_Telepathy_Frame( void ) {
 				*got++ = '\0';
 			if ( garbled )
 				*garbled++ = '\0';
-			TP_Line( va( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "You to %s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, tpSaid ) );
+			TP_Line( va( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "You to %s" S_COLOR_WHITE "\x19: " S_COLOR_CYAN "%s", tp.otherName, tpSaid ) );
 			if ( got && garbled && atoi( garbled ) )
-				Com_Printf( S_COLOR_MAGENTA "[Mind] " S_COLOR_WHITE "they caught: %s\n", got );
+				Com_Printf( S_COLOR_CYAN "[Mind] " S_COLOR_WHITE "they caught: %s\n", got );
 		} else {
 			Com_Printf( "Telepathy: %s", tpSayReq.answer[0] ? tpSayReq.answer : "C1B3R didn't answer\n" );
 		}
@@ -373,7 +397,7 @@ void CL_Telepathy_Frame( void ) {
 
 void CL_Telepathy_Draw( void ) {
 	static const float color[4] = { 0.85f, 0.55f, 1.0f, 0.9f };
-	char name[64];
+	char name[256];
 	const char *text;
 	int font;
 	float w;
@@ -384,7 +408,7 @@ void CL_Telepathy_Draw( void ) {
 		tp.font = re->RegisterFont( "arialnb" );
 	font = tp.font ? tp.font : cls.menuFont;
 	Q_strncpyz( name, tp.otherName, sizeof( name ) );
-	Q_StripColor( name );
+	TP_Plain( name );
 	text = tp.active ? va( "Mind linked: %s (/telepathy say)", name ) : tp.ringing ? va( "%s reaches your mind: /telepathy accept", name )
 		: va( "Reaching for %s's mind...", name );
 	w = re->Font_StrLenPixels( text, font, 0.5f );

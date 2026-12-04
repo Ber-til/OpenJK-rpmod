@@ -2862,6 +2862,14 @@ void RB_StageIteratorGeneric( void )
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap ) )
 			break;
 
+		// OpenJK-rpmod: the shadow map and the depth masks take depth alone: the first stage that's
+		// solid (no blending) or writes depth is all of it
+		if ( vk.renderPassIndex == RENDER_PASS_SHADOW
+			&& ( ( pStage->stateBits & GLS_DEPTHMASK_TRUE ) || !( pStage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) ) ) {
+			tess_flags = 0;
+			break;
+		}
+
 		tess_flags = 0;
 	}
 
@@ -2872,7 +2880,7 @@ void RB_StageIteratorGeneric( void )
 		vk_bind_geometry(tess_flags);
 
 	// now do fog
-	if (tr.world && r_drawfog->value && tess.fogNum && tess.shader->fogPass && !fogCollapse) {
+	if (tr.world && r_drawfog->value && tess.fogNum && tess.shader->fogPass && !fogCollapse && vk.renderPassIndex != RENDER_PASS_SHADOW) {
 		RB_FogPass();
 	}
 

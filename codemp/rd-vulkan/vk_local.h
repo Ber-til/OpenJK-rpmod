@@ -344,6 +344,7 @@ extern PFN_vkCmdEndRenderPass							qvkCmdEndRenderPass;
 extern PFN_vkCmdPipelineBarrier					    	qvkCmdPipelineBarrier;
 extern PFN_vkCmdPushConstants							qvkCmdPushConstants;
 extern PFN_vkCmdSetDepthBias							qvkCmdSetDepthBias;
+extern PFN_vkCmdSetStencilReference					qvkCmdSetStencilReference;	// OpenJK-rpmod: real shadows' casters
 extern PFN_vkCmdSetScissor								qvkCmdSetScissor;
 extern PFN_vkCmdSetViewport						    	qvkCmdSetViewport;
 extern PFN_vkCreateBuffer								qvkCreateBuffer;
@@ -1146,7 +1147,7 @@ void		vk_end_render_pass( void );
 
 // OpenJK-rpmod: vk_rpmod_post.cpp, the cinematic camera's depth of field and filter, ambient
 // occlusion, soft particles and the passes over the view
-#define VK_RPMOD_SETS 18	// its image sets, in the descriptor pool
+#define VK_RPMOD_SETS 19	// its image sets, in the descriptor pool
 void		vk_rpmod_register_cvars( void );
 void		vk_rpmod_light_modules( void );						// OpenJK-rpmod: surface relief (r_relief)
 void		vk_rpmod_sprite_modules( void );					// OpenJK-rpmod: surface sprites lit by dynamic lights (r_spriteLights)

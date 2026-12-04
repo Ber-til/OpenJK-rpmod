@@ -288,7 +288,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/holocall <account>` calls that player (their RPMod account, as the datapad's Chat lists them) on any server; `/holocall answer|decline` a call ringing; `/holocall add <account>` adds someone to the call (6 at most); `/holocall here` moves their hologram where you aim (a group call's arc, if you place it on your server); `/holocall say <text>` says it to the call only; `/holocall speaker [on|off]` lets what's said around you through too (only when you're on different servers; `cl_holocallSpeakerRange` how near, 512); `/holocall end` hangs up
 - `/datapad silent [on|off]` the datapad's Do not disturb: Chat's messages come without a notice, a ringtone or a sound (`cl_datapadSilent`); also in its Settings
 - `/datapad pos <x> <y>` moves where it opens on the 640x480 screen (its top left; `cl_datapadX`, `cl_datapadY`); `/datapad pos` puts it back above the HUD
-- `cl_chatLog 1` records by itself on joining a server; `cl_chatLogTells`, `cl_chatLogTeam`, `cl_chatLogWhispers`, `cl_chatLogOOC`, `cl_chatLogEmotes`, `cl_chatLogAdmin` (1 or 0) keep those kinds of chat or not
+- `cl_chatLog 1` records by itself on joining a server; `cl_chatLogTells`, `cl_chatLogTeam`, `cl_chatLogWhispers`, `cl_chatLogOOC`, `cl_chatLogEmotes`, `cl_chatLogAdmin`, `cl_chatLogMind` (telepathy) (1 or 0) keep those kinds of chat or not
 
 - `/toolaccess` shows whether the admin tools open for you on this server; `/toolaccess check` asks again
 - `/feedback` sends a bug report or an idea for the OpenJK-RPMod project, with your RPMod account, and shows the answers; `/feedback mine` opens on your reports, `/feedback close` closes it
