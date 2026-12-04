@@ -667,14 +667,15 @@ An MMO-style chat box in place of the game's chat lines. From a player's idea.
 - `cl_chatBox 1` turns it on (or **Chat Box** on the Setup menu's OPENJK-RPMOD page); off by default, and off the game's chat is as it was
 - **While you play:** no background, just its last lines at the bottom left, fading after `cl_chatBoxFade` seconds (15)
 - **While you type** (your usual chat key: it opens in the box): a background, tabs, a scrollbar and the line you type at its bottom
-  - **Tabs:** All, Local (what's said near and emotes), OOC, Whispers (and comms), Team, Admin, Tells; Tab and Shift+Tab go through them
-  - **Sending:** Enter sends on the tab's channel: Team as team chat, OOC in `(( ))`, the rest as you'd say it; your capitals and long lines in parts apply as ever. Up and Down bring back what you sent
+  - **Tabs:** All, Local (what's said near and emotes), OOC, Whispers (and comms), Team, Admin, Tells, Telepathy; Tab and Shift+Tab go through them
+  - **Sending:** Enter sends on the tab's channel: Team as team chat, OOC in `(( ))`, Whispers in RPMod's `^k`, Admin to the admins (`say_admin`), Telepathy to the mind you're linked with (`/telepathy say`), the rest as you'd say it; your capitals and long lines in parts apply as ever. Up and Down bring back what you sent
   - **Scrolling:** the mouse wheel, PgUp and PgDn, or the scrollbar; a line arriving while you're scrolled up says so
   - **Moving and sizing:** drag its tabs to move it (a click picks one), its bottom-right corner to size it; kept (`cl_chatBoxRect`)
 - **Its gear** (right of the tabs) opens its settings: its colour (blue, red, green, purple, gold, grey, black), text size, background while typing and while not, which tabs it has (All always), and **Locked in place**, so it can't be moved or sized by accident
 - **Your line** scrolls sideways when it gets long; Shift with the arrows, Ctrl+A or a drag of the mouse select in it (highlighted), Ctrl+C/X/V copy, cut and paste
 - `cl_chatBoxTime 1` puts each line's time before it; `/chatboxclear` empties it
-- The console still has every line, faded or left out by your chat range as before; the chat log keeps them too
+- **Far away:** chat is dimmed by its distance, or left out, as RPMod's chat range settings have it (`rpc_chatRange_*`), like the old chat box; your own and comms always solid
+- The console still has every line, faded or left out by its own chat range settings (`rpc_chatRangeConsole_*`) as before; the chat log keeps them too
 
 
 ## Minimap
@@ -683,7 +684,7 @@ A minimap in place of the game's radar, drawn on your own game from the map's fi
 
 - `cl_drawMinimap 1` turns it on (or **Minimap** on the Setup menu's OPENJK-RPMOD page); off by default
 - **The floor you're on:** the map from above, cut at your feet, as the Holo Table draws it. Climb stairs to another floor and it shows that one; go down and it shows the one below. A jump or a few steps don't change it
-- **You** in the middle, an arrow where you look; **others** as dots: those you can see now (nothing in the way), and those your Force Sense finds (as their auras: through walls from Sense 2), dimmer. Players blue, NPCs yellow; a smaller dot is a floor above or below
+- **You** in the middle, an arrow where you look; **others** as dots: those you can see now (no wall or closed door in the way; glass doesn't hide them), and those your Force Sense finds (as their auras: through walls from Sense 2), dimmer. Someone cloaked or Mind Tricking you isn't seen: only a Sense that finds them shows them (through a Mind Trick, one as strong as it). Players blue, NPCs yellow; a smaller dot is a floor above or below
 - `cl_minimapRotate 1` turns it with you, round, ahead up; 0 keeps north up, square
 - `cl_minimapSize` its side (120), `cl_minimapRange` how far it shows (1500 map units), `cl_minimapX` / `cl_minimapY` where (-1: at the right), `cl_minimapAlpha` its opacity
 - A floor is charted the first time it's shown (a few seconds), then kept on disk with the Holo Table's
@@ -783,7 +784,7 @@ A datapad on your screen, used like a phone. `/datapad`, or **TOOLS** in the in-
   - **Reaching:** `/telepathy <player>` (a name, part of one, or a client number). You need Sense (RPMod's: your game linked in Discord), and them within its reach: Sense 1 600 units, 2 1200, 3 2500, 4 5000, 5 the whole map
   - **Being reached:** Sense's sound, a notice and a line at the top right: `/telepathy accept` or `decline`; unanswered, it goes after 30 s. Your game closes your mind on its own to someone out of their reach
   - **Forcing in:** `/telepathy <player> force`, when your Mind Trick (RPMod's) is stronger than their Sense: linked at once, with Mind Trick's sound. They can't break free for 10 s, then `/telepathy end`. C1B3R logs every forced link, never what's thought
-  - **Thinking:** `/telepathy say <text>`: they read it as `[Mind] Name: ...` in the chat box, the console and the chat log, and you see what you sent. It comes through as clearly as the caller's Sense, both ways: at 1 a few words of each line, the rest lost (`...`), at 2 its first six words, from 3 all of it. You're told what they caught when it was less
+  - **Thinking:** `/telepathy say <text>`: they read it as `[Mind] Name: ...` in the chat box (its Telepathy tab, where typing thinks to them too), the console and the chat log, and you see what you sent. It comes through as clearly as the caller's Sense, both ways: at 1 a few words of each line, the rest lost (`...`), at 2 its first six words, from 3 all of it. You're told what they caught when it was less
   - **Ending:** `/telepathy end` from either side; also when one leaves, after 5 s out of reach, or after 10 minutes without a thought. One link at a time
   - Through C1B3R; both need the client, the one reached needn't be linked
 - **Holo Table:** a map to plan on together, any map, seen from above (**Holo Table** on the datapad's home screen, `/holotable`, or using a display in the world)

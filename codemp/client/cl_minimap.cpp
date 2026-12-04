@@ -24,7 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // nothing goes through C1B3R. It's cut at the floor you stand on, so climbing stairs to another floor
 // shows that one, and going down the one below; a few steps up or down keep the floor shown. North up
 // (or turning with you: cl_minimapRotate), you in the middle as an arrow, and the people you see now
-// (nothing in the way but glass) or sense (Force Sense, as their auras: from Sense 2 through walls) as
+// (nothing in the way but glass: walls and closed doors hide them) or sense (Force Sense, as their auras: from Sense 2 through walls) as
 // dots: players blue, NPCs yellow, sensed ones dimmer. A Mind Trick on you or a cloak hides them from
 // sight: only Sense finds them then (through a Mind Trick, a Sense as strong as it).
 
@@ -92,14 +92,56 @@ static qboolean MM_OpaqueFlag( const vec3_t feet ) {
 	return (qboolean)( mm.opaqueFlag == 1 );
 }
 
+// where a door, lift or other mover is now along its way (as the snapshot's time has it)
+static void MM_Along( const trajectory_t *tr, vec3_t out ) {
+	int time = cl.snap.serverTime;
+
+	switch ( tr->trType ) {
+	case TR_LINEAR_STOP:
+		if ( time > tr->trTime + tr->trDuration )
+			time = tr->trTime + tr->trDuration;
+		// fall through
+	case TR_LINEAR:
+		if ( time < tr->trTime )
+			time = tr->trTime;
+		VectorMA( tr->trBase, ( time - tr->trTime ) * 0.001f, tr->trDelta, out );
+		break;
+	default:
+		VectorCopy( tr->trBase, out );
+		break;
+	}
+}
+
+// a door, lift or other brush entity between your eye and them, where it is now: an open door's out of
+// the way. One that can be seen through (a glass door, on a map that marks its walls opaque) isn't
+static qboolean MM_MoverInWay( const vec3_t eye, const vec3_t chest, qboolean opaqueFlag ) {
+	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
+		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+		trace_t tr;
+		vec3_t origin, angles;
+
+		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || ( es->eFlags & EF_NODRAW ) )
+			continue;
+		MM_Along( &es->pos, origin );
+		MM_Along( &es->apos, angles );
+		CM_TransformedBoxTrace( &tr, eye, chest, vec3_origin, vec3_origin, CM_InlineModel( es->modelindex ), CONTENTS_SOLID,
+			origin, angles, qfalse );
+		if ( tr.fraction < 1.0f && ( !opaqueFlag || ( tr.contents & CONTENTS_OPAQUE ) ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
 // someone in sight: nothing solid between your eye and their chest that can't be seen through (glass
-// can, on a map that marks its walls opaque)
+// can, on a map that marks its walls opaque), the map's own or a door's
 static qboolean MM_InSight( const vec3_t eye, const vec3_t at, qboolean opaqueFlag ) {
 	trace_t tr;
 	vec3_t from, chest, dir;
 
 	VectorCopy( at, chest );
 	chest[2] += 16.0f;
+	if ( MM_MoverInWay( eye, chest, opaqueFlag ) )
+		return qfalse;
 	VectorSubtract( chest, eye, dir );
 	VectorNormalize( dir );
 	VectorCopy( eye, from );
