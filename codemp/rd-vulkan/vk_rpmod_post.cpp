@@ -305,7 +305,7 @@ void vk_rpmod_register_cvars( void ) {
 	ri.Cvar_CheckRange( r_shadowStrength, 0, 1, qfalse );
 	r_shadowSoftness = ri.Cvar_Get( "r_shadowSoftness", "2", CVAR_ARCHIVE_ND, "Real shadows: how soft their edges are, 0 hard" );
 	ri.Cvar_CheckRange( r_shadowSoftness, 0, 8, qfalse );
-	r_shadowSun = ri.Cvar_Get( "r_shadowSun", "0", CVAR_ARCHIVE_ND, "Real shadows: 0 from the sun (the sky composer's or the map's) under an open sky, and the way the map's own lights come under a roof; 1 from the sun everywhere" );
+	r_shadowSun = ri.Cvar_Get( "r_shadowSun", "0", CVAR_ARCHIVE_ND, "Real shadows: 0 cast nearly straight down, which suits indoors; 1 from the map's sun, on maps whose sky has one (a sky composer's sun is followed either way)" );
 	ri.Cvar_CheckRange( r_shadowSun, 0, 1, qtrue );
 	r_sharpen = ri.Cvar_Get( "r_sharpen", "0", CVAR_ARCHIVE_ND, va( "Sharpening, from 0 (off) to 1%s", fbo ) );
 	ri.Cvar_CheckRange( r_sharpen, 0, 1, qfalse );
@@ -1933,7 +1933,7 @@ static struct {
 	qboolean	active;
 	vec3_t		L, f, left, up, C;		// toward the light, along it, across it; the square's middle
 	float		R;						// half its side
-	vec3_t		smoothL;				// the light's way, eased: the map's lights change as you walk
+	vec3_t		smoothL;				// the light's way, eased: the sky composer's sun moves
 	int			lastTime;
 	drawSurf_t	*surfs;					// the casters the view culled
 	int			numSurfs;
@@ -1946,7 +1946,8 @@ static qboolean RP_CasterEntity( const trRefEntity_t *ent ) {
 		&& !( ent->e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_DISTORTION | RF_SKYMODEL ) ) );
 }
 
-// where you are: your own body (the model drawn for you, first or third person), else the camera
+// where you are, for the shadow map's square: your own body (the model drawn for you, first or third
+// person), else the camera
 static void RP_ShadowSelf( vec3_t out ) {
 	for ( int i = 0; i < tr.refdef.num_entities; i++ ) {
 		const trRefEntity_t *ent = &tr.refdef.entities[i];
@@ -1960,70 +1961,84 @@ static void RP_ShadowSelf( vec3_t out ) {
 	VectorCopy( tr.refdef.vieworg, out );
 }
 
-// the sky open above that point: nothing solid up to it, or only the sky's brush
-static qboolean RP_UnderSky( const vec3_t at ) {
-	vec3_t end;
-	trace_t t;
-
-	VectorCopy( at, end );
-	end[2] += 16384.0f;
-	ri.CM_BoxTrace( &t, at, end, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
-	return (qboolean)( !t.startsolid && ( t.fraction >= 1.0f || ( t.surfaceFlags & SURF_SKY ) ) );
-}
-
-// toward the light, from where you are: under an open sky the sun (the sky composer's, an admin's,
-// or the map's), the moon at night; under a roof the way the map's own lights come there (its light
-// grid). r_shadowSun 1 takes the sun under a roof too. Kept steep enough that shadows stay short; a
-// sun too low counts as none
+// toward the light, the same for every caster and wherever you are (one shadow map: one way), as
+// 0.10.5 had it: the sky composer's sun (an admin's; its moon at night) when it has one, the map's own
+// sun with r_shadowSun 1; else, or a sun too low, from above, a little slanted
 static void RP_ShadowDirection( vec3_t L ) {
-	vec3_t self, sunColor, amb, dir, ldir;
+	vec3_t sunColor;
 
-	RP_ShadowSelf( self );
-	if ( ( r_shadowSun->integer || RP_UnderSky( self ) ) && RP_LightSun( L, sunColor ) && L[2] > 0.25f ) {
+	if ( ( rp.skyHasSun || rp.skyHasMoon || rp.skyTime >= 0.0f || r_shadowSun->integer ) && RP_LightSun( L, sunColor ) ) {
 		VectorNormalize( L );
-		return;
+		if ( L[2] > 0.25f )
+			return;
 	}
-	if ( tr.world && R_LightForPoint( self, amb, dir, ldir ) && VectorLength( dir ) > 8.0f && VectorLength( ldir ) > 0.5f )
-		VectorCopy( ldir, L );
-	else
-		VectorSet( L, 0.4f, 0.25f, 1.0f );
+	VectorSet( L, 0.4f, 0.25f, 1.0f );
 	VectorNormalize( L );
-	if ( L[2] < 0.6f ) {
-		const float h = sqrtf( L[0] * L[0] + L[1] * L[1] );
-		const float k = h > 0.001f ? 0.8f / h : 0.0f;		// sqrt( 1 - 0.6² )
-
-		L[0] *= k;
-		L[1] *= k;
-		L[2] = 0.6f;
-		if ( k == 0.0f )
-			VectorSet( L, 0.0f, 0.0f, 1.0f );
-	}
 }
 
 static float RP_Luma( const vec3_t c ) {
 	return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
 }
 
-// a caster's stencil: how far past it its shadow may fall, and how strong
+#define RP_REACH_TOP		256.0f		// a caster's top, as far as its reach goes: up to this, or to the ceiling
+
+// where a line along the light from here meets the ground or a wall; qfalse if it doesn't (nothing in
+// the way, or it began inside something solid: a map object with its own clip)
+static qboolean RP_ReachFrom( const vec3_t from, vec3_t hit ) {
+	vec3_t start, end;
+	trace_t t;
+
+	VectorMA( from, 8.0f, rpShadow.L, start );
+	VectorMA( from, RP_SHADOW_RANGE, rpShadow.f, end );
+	ri.CM_BoxTrace( &t, start, end, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+	if ( t.fraction >= 1.0f || t.allsolid || t.startsolid )
+		return qfalse;
+	VectorCopy( t.endpos, hit );
+	return qtrue;
+}
+
+// a caster's stencil: how far past it its shadow may fall, and how strong. Its reach is from its top
+// as well as its origin: a lamp's origin is at its foot, and its head's shadow falls far past where
+// the foot's does (and someone upstairs still only reaches their own floor: the top's under its ceiling)
 static byte RP_ShadowRef( const trRefEntity_t *ent ) {
-	vec3_t start, end, at, amb, dir, ldir;
-	float rel, strength = 1.0f;
+	vec3_t top, up, hit, deepest, at, amb, dir, ldir;
+	float rel = -1.0e9f, strength = 1.0f;
+	qboolean reached = qfalse, endless = qfalse;
 	trace_t t;
 	int steps, level;
 
-	VectorMA( ent->e.origin, 8.0f, rpShadow.L, start );
-	VectorMA( ent->e.origin, RP_SHADOW_RANGE, rpShadow.f, end );
-	ri.CM_BoxTrace( &t, start, end, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
-	if ( t.allsolid )
-		VectorCopy( end, t.endpos );
-	// how deep it reaches, from the square's middle, in steps; nothing in the way, or too far: no end
-	rel = DotProduct( t.endpos, rpShadow.f ) + RP_REACH_MARGIN - DotProduct( rpShadow.C, rpShadow.f );
-	// begun inside something solid (a map object with its own clip): its own reach unknown, no end
-	steps = ( t.fraction >= 1.0f || t.allsolid || t.startsolid ) ? 31 : (int)ceilf( rel / RP_REACH_STEP ) + 16;
-	steps = Com_Clampi( 1, 31, steps );
+	// the top: as high as the caster could be, under the ceiling
+	VectorCopy( ent->e.origin, up );
+	up[2] += RP_REACH_TOP;
+	ri.CM_BoxTrace( &t, ent->e.origin, up, NULL, NULL, 0, CONTENTS_SOLID | CONTENTS_TERRAIN, qfalse );
+	VectorCopy( t.startsolid ? ent->e.origin : t.endpos, top );
+	top[2] -= 4.0f;
+	VectorCopy( ent->e.origin, deepest );
+	for ( int i = 0; i < 2; i++ ) {
+		const float *from = i ? top : ent->e.origin;
+
+		if ( RP_ReachFrom( from, hit ) ) {
+			const float d = DotProduct( hit, rpShadow.f );
+
+			if ( !reached || d > rel ) {
+				rel = d;
+				VectorCopy( hit, deepest );
+			}
+			reached = qtrue;
+		} else {
+			endless = qtrue;
+		}
+	}
+	// how deep it reaches, from the square's middle, in steps; a line meeting nothing: no end
+	if ( endless || !reached ) {
+		steps = 31;
+	} else {
+		rel += RP_REACH_MARGIN - DotProduct( rpShadow.C, rpShadow.f );
+		steps = Com_Clampi( 1, 31, (int)ceilf( rel / RP_REACH_STEP ) + 16 );
+	}
 
 	// the share of the light that comes one way, where its shadow falls: little in the shade
-	VectorMA( t.endpos, 16.0f, rpShadow.L, at );
+	VectorMA( deepest, 16.0f, rpShadow.L, at );
 	if ( R_LightForPoint( at, amb, dir, ldir ) ) {
 		const float a = RP_Luma( amb ), d = RP_Luma( dir );
 
@@ -2081,6 +2096,12 @@ void vk_rpmod_shadow_front( const byte *drawnInView ) {
 	b = DotProduct( C, rpShadow.up );
 	VectorMA( C, floorf( a / texel ) * texel - a, rpShadow.left, C );
 	VectorMA( C, floorf( b / texel ) * texel - b, rpShadow.up, C );
+	// and whole reach steps along it, so where a shadow ends stays put in the world as you move
+	{
+		const float c = DotProduct( C, rpShadow.f );
+
+		VectorMA( C, floorf( c / RP_REACH_STEP ) * RP_REACH_STEP - c, rpShadow.f, C );
+	}
 	VectorCopy( C, rpShadow.C );
 	rpShadow.R = R;
 
