@@ -818,18 +818,17 @@ static void AU_Draw( const refEntity_t *body, const vec3_t center, int who, cons
 	}
 }
 
-// from where you look (the last main view's camera, else your eyes): can you see any part of them (the
-// minimap's sight, CL_Sight_Body: walls and closed doors hide them, glass doesn't)
+// from your eyes or where you look (the last main view's camera): can you see any part of them (the
+// minimap's sight, CL_Sight_Seen: walls and closed doors hide them, glass doesn't)
 static qboolean AU_InSight( const vec3_t at ) {
-	vec3_t eye;
+	return CL_Sight_Seen( at );
+}
 
-	if ( au.cameraKnown ) {
-		VectorCopy( au.camera, eye );
-	} else {
-		VectorCopy( cl.snap.ps.origin, eye );
-		eye[2] += cl.snap.ps.viewheight;
-	}
-	return CL_Sight_Body( eye, at );
+qboolean CL_Aura_CameraOrigin( vec3_t out ) {
+	if ( !au.cameraKnown )
+		return qfalse;
+	VectorCopy( au.camera, out );
+	return qtrue;
 }
 
 // a view of the world drawn: where it's seen from, for next frame's outlines. Every one the renderer

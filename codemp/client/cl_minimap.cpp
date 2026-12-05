@@ -215,6 +215,18 @@ qboolean CL_Sight_Body( const vec3_t eye, const vec3_t origin ) {
 	return qfalse;
 }
 
+// someone standing here seen by you: from your character's eyes, or from the camera you look through
+// (third person's, above a railing you crouch behind: what's on your screen is seen)
+qboolean CL_Sight_Seen( const vec3_t origin ) {
+	vec3_t eye, camera;
+
+	VectorCopy( cl.snap.ps.origin, eye );
+	eye[2] += cl.snap.ps.viewheight;
+	if ( CL_Sight_Body( eye, origin ) )
+		return qtrue;
+	return (qboolean)( CL_Aura_CameraOrigin( camera ) && Distance( camera, eye ) > 1.0f && CL_Sight_Body( camera, origin ) );
+}
+
 void CL_Minimap_Draw( void ) {
 	static const float white[4] = { 1, 1, 1, 1 }, edge[4] = { 0.45f, 0.6f, 0.9f, 0.8f };
 	const playerState_t *ps = &cl.snap.ps;
@@ -222,7 +234,6 @@ void CL_Minimap_Draw( void ) {
 	float size, range, x, y, h, w, upp, rot, cs, sn, alpha;
 	float back[4] = { 0.02f, 0.03f, 0.05f, 0.7f };
 	holoMapView_t view;
-	vec3_t eye;
 	float feet;
 
 	if ( !cl_drawMinimap || !cl_drawMinimap->integer || cls.state != CA_ACTIVE || !cl.snap.valid || !cl.mapname[0]
@@ -314,8 +325,6 @@ void CL_Minimap_Draw( void ) {
 	}
 
 	// who you see or sense
-	VectorCopy( ps->origin, eye );
-	eye[2] += ps->viewheight;
 	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
 		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
 		qboolean seen, sensed, hidden;
@@ -332,7 +341,7 @@ void CL_Minimap_Draw( void ) {
 		// a Mind Trick on you or a cloak hides them from your eyes: only Sense finds them (as their
 		// aura shows: through a Mind Trick only with a Sense as strong as it)
 		hidden = (qboolean)( CL_Aura_TricksMe( es ) || ( es->powerups & ( 1 << PW_CLOAKED ) ) );
-		seen = (qboolean)( !hidden && !( es->eFlags & EF_NODRAW ) && CL_Sight_Body( eye, at ) );
+		seen = (qboolean)( !hidden && !( es->eFlags & EF_NODRAW ) && CL_Sight_Seen( at ) );
 		sensed = seen ? qfalse : CL_Aura_Senses( es );
 		if ( !seen && !sensed )
 			continue;

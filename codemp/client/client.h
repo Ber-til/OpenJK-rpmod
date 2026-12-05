@@ -861,6 +861,8 @@ void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
 void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
 qboolean CL_Sight_Body( const vec3_t eye, const vec3_t origin );	// any part of someone standing there in view (cl_minimap.cpp)
+qboolean CL_Sight_Seen( const vec3_t origin );	// and from your eyes or the camera
+qboolean CL_Aura_CameraOrigin( vec3_t out );	// where the last main view was seen from (cl_aura.cpp)
 void CL_Aura_Camera( const refdef_t *fd );			// a world view the renderer draws: where it's seen from
 qboolean CL_Aura_Fits( const char *alignment, int r, int g, int b );	// an aura's colour suits the alignment
 void CL_Aura_OwnColor( const char *alignment, float rgb[3] );		// the alignment's own aura colour
