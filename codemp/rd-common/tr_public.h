@@ -345,6 +345,11 @@ typedef struct refexport_s {
 		// a shader the client writes itself (Force Sense's auras): text is its name and then its braced
 		// body, as in a .shader file; until the shaders are loaded again. NULL on renderers without it
 		void				(*MakeShader)							( const char *text );
+		// the minimap's and Force Sense's sight: whether a shader of the map is drawn see-through
+		// (blended, as glass, or alpha tested, as a grate): 1 yes, 0 no, -1 not loaded. Many maps' glass
+		// is marked opaque for collision, its mapper having left out surfaceparm trans. NULL on renderers
+		// without it
+		int					(*ShaderSeeThrough)						( const char *name );
 	} ext;
 
 } refexport_t;

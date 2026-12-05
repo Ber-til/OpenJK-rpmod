@@ -125,8 +125,18 @@ static void MM_Along( const trajectory_t *tr, vec3_t out ) {
 	}
 }
 
-// whether the face the last trace hit hides what's behind it
+// whether the face the last trace hit hides what's behind it: as the renderer draws its shader (glass
+// blended, a grate alpha tested), since many maps' glass is marked opaque, its mapper having left out
+// surfaceparm trans; a shader it hasn't loaded (caulk, nodraw) by the map's marks
 static qboolean SI_Blocks( qboolean opaqueFlag ) {
+	const char *shader = CM_LastTraceFaceShader();
+
+	if ( shader && re && re->ext.ShaderSeeThrough ) {
+		const int see = re->ext.ShaderSeeThrough( shader );
+
+		if ( see >= 0 )
+			return (qboolean)!see;
+	}
 	return (qboolean)( !opaqueFlag || ( CM_LastTraceFaceContents() & CONTENTS_OPAQUE ) );
 }
 

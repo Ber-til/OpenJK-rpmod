@@ -1462,6 +1462,7 @@ qhandle_t	RE_BrushModel( qhandle_t reuse, const brushFace_t *faces, int numFaces
 void		RE_FreeBrushModel( qhandle_t h );
 qboolean	RE_ModelFlatNormals( const char *name );	// OpenJK-rpmod
 void		RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int count );
+int RE_ShaderSeeThrough( const char *name );	// OpenJK-rpmod
 void		RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void		RE_MakeShader( const char *text );
 

@@ -24,11 +24,17 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cm_local.h"
 
 // OpenJK-rpmod: the content flags of the face the last trace hit, its own shader's (a brush's contents
-// are one shader's, for all its faces: a glass pane with caulked edges is opaque by them). 0 nothing hit
+// are one shader's, for all its faces: a glass pane with caulked edges is opaque by them). 0 nothing hit;
+// and that shader's name, NULL nothing hit
 int cm_lastTraceFaceContents;
+const char *cm_lastTraceFaceShader;
 
 int CM_LastTraceFaceContents( void ) {
 	return cm_lastTraceFaceContents;
+}
+
+const char *CM_LastTraceFaceShader( void ) {
+	return cm_lastTraceFaceShader;
 }
 
 // always use bbox vs. bbox collision and never capsule vs. bbox or vice versa
@@ -451,6 +457,7 @@ void CM_TraceThroughPatch( traceWork_t *tw, trace_t &trace, cPatch_t *patch ) {
 		trace.surfaceFlags = patch->surfaceFlags;
 		trace.contents = patch->contents;
 		cm_lastTraceFaceContents = patch->contents;
+		cm_lastTraceFaceShader = patch->shader;
 	}
 }
 
@@ -623,6 +630,7 @@ void CM_TraceThroughBrush( traceWork_t *tw, trace_t &trace, cbrush_t *brush, boo
 				trace.surfaceFlags = cmg.shaders[tw->leadside->shaderNum].surfaceFlags;
 				trace.contents = brush->contents;
 				cm_lastTraceFaceContents = cmg.shaders[tw->leadside->shaderNum].contentFlags;
+				cm_lastTraceFaceShader = cmg.shaders[tw->leadside->shaderNum].shader;
 			}
 		}
 	}
@@ -1239,6 +1247,7 @@ void CM_Trace( trace_t *trace, const vec3_t start, const vec3_t end,
 
 	c_traces++;				// for statistics, may be zeroed
 	cm_lastTraceFaceContents = 0;
+	cm_lastTraceFaceShader = NULL;
 
 	// fill in a default trace
 	Com_Memset( &tw, 0, sizeof(tw) );
