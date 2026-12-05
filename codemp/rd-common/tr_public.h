@@ -350,6 +350,10 @@ typedef struct refexport_s {
 		// is marked opaque for collision, its mapper having left out surfaceparm trans. NULL on renderers
 		// without it
 		int					(*ShaderSeeThrough)						( const char *name );
+		// a 2D picture drawn on any four corners (xy: virtual screen x y each, clockwise from the top left),
+		// each with its own texture coordinates (st): the round minimap turned, unsheared on a wide screen.
+		// NULL on renderers without it
+		void				(*DrawQuadPic)							( const float xy[4][2], const float st[4][2], qhandle_t hShader );
 	} ext;
 
 } refexport_t;

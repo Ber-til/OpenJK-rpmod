@@ -2574,6 +2574,14 @@ typedef struct rotatePicCommand_s {
 	float		a;
 } rotatePicCommand_t;
 
+// OpenJK-rpmod: re.ext.DrawQuadPic
+typedef struct quadPicCommand_s {
+	int			commandId;
+	shader_t	*shader;
+	float		xy[4][2];
+	float		st[4][2];
+} quadPicCommand_t;
+
 typedef struct drawSurfsCommand_s {
 	int			commandId;
 	trRefdef_t	refdef;
@@ -2600,7 +2608,8 @@ typedef enum {
 	RC_WORLD_EFFECTS,
 	RC_AUTO_MAP,
 	RC_VIDEOFRAME,
-	RC_CLEARCOLOR
+	RC_CLEARCOLOR,
+	RC_QUAD_PIC		// OpenJK-rpmod
 } renderCommand_t;
 
 // all of the information needed by the back end must be
@@ -2635,6 +2644,7 @@ void RE_RotatePic( float x, float y, float w, float h,
 					  float s1, float t1, float s2, float t2,float a, qhandle_t hShader );
 void RE_RotatePic2( float x, float y, float w, float h,
 					  float s1, float t1, float s2, float t2,float a, qhandle_t hShader );
+void RE_QuadPic( const float xy[4][2], const float st[4][2], qhandle_t hShader );	// OpenJK-rpmod
 void RE_BeginFrame( stereoFrame_t stereoFrame );
 void RE_EndFrame( int *frontEndMsec, int *backEndMsec );
 void RE_TakeVideoFrame( int width, int height, byte *captureBuffer, byte *encodeBuffer, qboolean motionJpeg );

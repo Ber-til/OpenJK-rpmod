@@ -2220,6 +2220,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetFog							= RE_SetFog;
 	re.ext.AddFog							= RE_AddFog;
 	re.ext.ShaderSeeThrough				= RE_ShaderSeeThrough;	// OpenJK-rpmod
+	re.ext.DrawQuadPic						= RE_QuadPic;			// OpenJK-rpmod
 	re.ext.ClearAddedFogs					= RE_ClearAddedFogs;
 	re.ext.SetSkyLook						= RE_SetSkyLook;
 	re.ext.SetSkyPortal						= RE_SetSkyPortal;

@@ -511,3 +511,20 @@ void RE_TakeVideoFrame( int width, int height, byte *captureBuffer, byte *encode
 	cmd->encodeBuffer = encodeBuffer;
 	cmd->motionJpeg = motionJpeg;
 }
+
+// OpenJK-rpmod: re.ext.DrawQuadPic, a picture on any four corners
+void RE_QuadPic( const float xy[4][2], const float st[4][2], qhandle_t hShader ) {
+	quadPicCommand_t *cmd;
+
+	if ( !tr.registered ) {
+		return;
+	}
+	cmd = (quadPicCommand_t *)R_GetCommandBuffer( sizeof( *cmd ) );
+	if ( !cmd ) {
+		return;
+	}
+	cmd->commandId = RC_QUAD_PIC;
+	cmd->shader = R_GetShaderByHandle( hShader );
+	memcpy( cmd->xy, xy, sizeof( cmd->xy ) );
+	memcpy( cmd->st, st, sizeof( cmd->st ) );
+}

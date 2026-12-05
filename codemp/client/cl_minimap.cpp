@@ -227,6 +227,33 @@ qboolean CL_Sight_Seen( const vec3_t origin ) {
 	return (qboolean)( CL_Aura_CameraOrigin( camera ) && Distance( camera, eye ) > 1.0f && CL_Sight_Body( camera, origin ) );
 }
 
+// the round minimap, turned: a disc of thin slices drawn on their own corners (re.ext.DrawQuadPic), the
+// picture turned inside it. Turned squares (DrawRotatePic2) turn in the 640x480 screen, which a wide
+// screen then stretches: they shear apart into stripes
+#define MM_DISC_SLICES	64
+static void MM_Disc( float x, float y, float w, float h, float cs, float sn, float s0, float t0, float scale, qhandle_t shader ) {
+	const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+	float xy[4][2], st[4][2];
+
+	for ( int k = 0; k < MM_DISC_SLICES; k++ ) {
+		xy[0][0] = xy[3][0] = cx;
+		xy[0][1] = xy[3][1] = cy;
+		st[0][0] = st[3][0] = s0;
+		st[0][1] = st[3][1] = t0;
+		for ( int e = 0; e < 2; e++ ) {
+			const float a = ( k + e ) * ( 2.0f * M_PI / MM_DISC_SLICES );
+			const float su = 0.5f * cosf( a ), sv = 0.5f * sinf( a );
+
+			xy[1 + e][0] = cx + su * w;
+			xy[1 + e][1] = cy + sv * h;
+			// back to the map's own way round
+			st[1 + e][0] = s0 + ( su * cs - sv * sn ) * scale;
+			st[1 + e][1] = t0 + ( su * sn + sv * cs ) * scale;
+		}
+		re->ext.DrawQuadPic( xy, st, shader );
+	}
+}
+
 void CL_Minimap_Draw( void ) {
 	static const float white[4] = { 1, 1, 1, 1 }, edge[4] = { 0.45f, 0.6f, 0.9f, 0.8f };
 	const playerState_t *ps = &cl.snap.ps;
@@ -269,6 +296,7 @@ void CL_Minimap_Draw( void ) {
 	back[3] *= alpha;
 
 	const qboolean round = (qboolean)( cl_minimapRotate->integer != 0 );
+	const qboolean disc = (qboolean)( round && re->ext.DrawQuadPic );
 	const int tiles = 28;
 
 	// turning, it's round: drawn in squares laid along the map, each turned with it, those in the circle
@@ -276,7 +304,7 @@ void CL_Minimap_Draw( void ) {
 	int numTiles = 0;
 	const float tw = w / tiles * 1.06f, th = h / tiles * 1.06f;
 
-	for ( int i = 0; round && i < tiles; i++ ) {
+	for ( int i = 0; round && !disc && i < tiles; i++ ) {
 		for ( int j = 0; j < tiles; j++ ) {
 			const float mu = ( i + 0.5f ) / tiles - 0.5f, mv = ( j + 0.5f ) / tiles - 0.5f;
 			const float su = mu * cs + mv * sn, sv = -mu * sn + mv * cs;
@@ -294,6 +322,8 @@ void CL_Minimap_Draw( void ) {
 		MM_Box( x, y, w, h, back );
 	} else {
 		re->SetColor( back );
+		if ( disc )
+			MM_Disc( x, y, w, h, cs, sn, 0.5f, 0.5f, 0.0f, cls.whiteShader );
 		for ( int k = 0; k < numTiles; k++ )
 			re->DrawRotatePic2( tile[k].tx, tile[k].ty, tw, th, 0, 0, 1, 1, RAD2DEG( -rot ), cls.whiteShader );
 		re->SetColor( NULL );
@@ -308,6 +338,8 @@ void CL_Minimap_Draw( void ) {
 		re->SetColor( c );
 		if ( !cl_minimapRotate->integer ) {
 			re->DrawStretchPic( x, y, w, h, cs0 - half, ct0 - half, cs0 + half, ct0 + half, view.picture );
+		} else if ( disc ) {
+			MM_Disc( x, y, w, h, cs, sn, cs0, ct0, half * 2.0f, view.picture );
 		} else {
 			const float d = half / tiles * 1.06f;
 
