@@ -1501,6 +1501,46 @@ const void *RB_RotatePic ( const void *data )
 RB_DrawRotatePic2
 =============
 */
+// OpenJK-rpmod: re.ext.DrawQuadPic
+const void *RB_QuadPic( const void *data ) {
+	const quadPicCommand_t *cmd = (const quadPicCommand_t *)data;
+	shader_t *shader = cmd->shader;
+
+	if ( !shader->numUnfoggedPasses )
+		return (const void *)( cmd + 1 );
+	if ( !backEnd.projection2D ) {
+		RB_SetGL2D();
+	}
+	if ( shader != tess.shader ) {
+		if ( tess.numIndexes ) {
+			RB_EndSurface();
+		}
+		backEnd.currentEntity = &backEnd.entity2D;
+		RB_BeginSurface( shader, 0 );
+	}
+	RB_CHECKOVERFLOW( 4, 6 );
+	const int numVerts = tess.numVertexes, numIndexes = tess.numIndexes;
+	const byteAlias_t *baSource = (const byteAlias_t *)&backEnd.color2D;
+
+	tess.numVertexes += 4;
+	tess.numIndexes += 6;
+	tess.indexes[numIndexes + 0] = numVerts + 3;
+	tess.indexes[numIndexes + 1] = numVerts + 0;
+	tess.indexes[numIndexes + 2] = numVerts + 2;
+	tess.indexes[numIndexes + 3] = numVerts + 2;
+	tess.indexes[numIndexes + 4] = numVerts + 0;
+	tess.indexes[numIndexes + 5] = numVerts + 1;
+	for ( int i = 0; i < 4; i++ ) {
+		( (byteAlias_t *)&tess.vertexColors[numVerts + i] )->ui = baSource->ui;
+		tess.xyz[numVerts + i][0] = cmd->xy[i][0];
+		tess.xyz[numVerts + i][1] = cmd->xy[i][1];
+		tess.xyz[numVerts + i][2] = 0;
+		tess.texCoords[numVerts + i][0][0] = cmd->st[i][0];
+		tess.texCoords[numVerts + i][0][1] = cmd->st[i][1];
+	}
+	return (const void *)( cmd + 1 );
+}
+
 const void *RB_RotatePic2 ( const void *data )
 {
 	const rotatePicCommand_t	*cmd;
@@ -2136,6 +2176,9 @@ void RB_ExecuteRenderCommands( const void *data ) {
 			break;
 		case RC_ROTATE_PIC2:
 			data = RB_RotatePic2( data );
+			break;
+		case RC_QUAD_PIC:
+			data = RB_QuadPic( data );
 			break;
 		case RC_DRAW_SURFS:
 			data = RB_DrawSurfs( data );

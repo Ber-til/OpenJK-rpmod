@@ -5352,3 +5352,24 @@ void RE_MakeShader( const char *text ) {
 	memcpy( copy, text, len );
 	s_madeShaderText[s_numMadeShaderText++] = copy;
 }
+
+// OpenJK-rpmod: re.ext.ShaderSeeThrough. Its first stage blended over what's behind (glass) or alpha
+// tested (a grate, leaves), or sorted after the opaque: what's behind shows
+int RE_ShaderSeeThrough( const char *name ) {
+	const shader_t *sh = R_FindShaderByName( name );
+	const shaderStage_t *stage;
+
+	if ( !sh || sh == tr.defaultShader || sh->defaultShader )
+		return -1;
+	if ( sh->sort > SS_OPAQUE )
+		return 1;
+	stage = sh->stages[0];
+	if ( !stage || !stage->active )
+		return 0;
+	if ( stage->stateBits & GLS_ATEST_BITS )
+		return 1;
+	if ( ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
+		&& ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO ) )
+		return 1;
+	return 0;
+}

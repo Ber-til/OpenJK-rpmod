@@ -90,6 +90,7 @@ typedef struct cPatch_s {
 	int			checkcount;				// to avoid repeated testings
 	int			surfaceFlags;
 	int			contents;
+	const char	*shader;				// OpenJK-rpmod: its shader's name (the minimap's sight)
 	struct patchCollide_s	*pc;
 } cPatch_t;
 
