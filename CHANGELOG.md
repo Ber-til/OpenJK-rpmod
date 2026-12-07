@@ -4,7 +4,7 @@ What changed in OpenJK-rpmod from version to version, newest first. What each fe
 
 OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the changes OpenJK itself made, see [its changelog](https://github.com/JACoders/OpenJK/blob/master/CHANGELOG.md).
 
-## 0.10.6 - in progress
+## 0.10.6 - Dec 7th 2026
 
 - [Added] `Chat Box: Telepathy tab`. Telepathy has a tab of its own after Tells (with all tabs shown, it's there by itself; else turn it on in the gear), and what you type there is thought to the mind you're linked with, as `/telepathy say` does (with no link, the tab says so). The chat log keeps telepathy apart too, with its own toggle. From players' feedback.
 - [Changed] `Vulkan: real shadows`. Shadows (`r_shadowMaps 1`) no longer go through floors and walls: each stops at the ground under what casts it, or the wall in its way. Models out of view cast theirs too (someone behind you, beside the screen), and so does your own body in first person. They're fainter in the shade, where little light comes one way. Cheaper to draw: only one layer of each model, and less detail for those out of view. Needs the release's renderer DLLs.
