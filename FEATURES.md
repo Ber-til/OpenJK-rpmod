@@ -433,9 +433,9 @@ Edit the map on your own screen: move or hide any part of it, place models, ligh
 - Keep several sets of edits per map, by name, and load the one you want; Save keeps them in the one loaded. Edits saved before this show as the *old-saved-edits* layout
 - `Clear` takes away the edits shown
 - **Share** sends your edits to everyone on the map who uses this client; **Unshare** takes them back
-- Shared edits show in place of the receiver's own without touching their files, until they're unshared or the map changes; `rpc_mapShare 0` opts out
+- Shared edits show in place of the receiver's own without touching their files, until they're unshared; `rpc_mapShare 0` opts out. C1B3R keeps them for the server and that map: a server restart, or another map and back, shows them again, until someone unshares them, clears the server's shared state or loads an `rpdump` without any
 - Only the look of the map changes for the server: hidden walls still block and moved props have no collision, since it knows nothing of them. Triggers are the world editor's now (`/world`: zones used or walked into, kept by C1B3R)
-- Players who join later get what's shared too (C1B3R keeps it until the map changes)
+- Players who join later get what's shared too (C1B3R keeps it)
 
 ## Sound and Music Managers
 
