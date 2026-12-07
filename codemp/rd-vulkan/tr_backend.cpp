@@ -361,6 +361,10 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 			vk_set_depthrange( depthRange );
 
+			// OpenJK-rpmod: real shadows: the stencil this caster leaves in the shadow map
+			if ( vk.renderPassIndex == RENDER_PASS_SHADOW )
+				vk_rpmod_shadow_entity( entityNum );
+
 			if ( push_constant ) {
 				Com_Memcpy(vk_world.modelview_transform, backEnd.ori.modelViewMatrix, 64);
 				vk_update_mvp(NULL);
@@ -739,6 +743,43 @@ const void *RB_RotatePic ( const void *data )
 RB_DrawRotatePic2
 =============
 */
+// OpenJK-rpmod: re.ext.DrawQuadPic
+const void *RB_QuadPic( const void *data ) {
+	const quadPicCommand_t *cmd = (const quadPicCommand_t *)data;
+	shader_t *shader = cmd->shader;
+
+	if ( !shader->numUnfoggedPasses )
+		return (const void *)( cmd + 1 );
+	if ( shader != tess.shader ) {
+		RB_EndSurface();
+		backEnd.currentEntity = &backEnd.entity2D;
+		vk_set_2d();
+		RB_BeginSurface( shader, 0 );
+	}
+	vk_set_2d();
+	RB_CHECKOVERFLOW( 4, 6 );
+	const int numVerts = tess.numVertexes, numIndexes = tess.numIndexes;
+	const byteAlias_t *baSource = (const byteAlias_t *)&backEnd.color2D;
+
+	tess.numVertexes += 4;
+	tess.numIndexes += 6;
+	tess.indexes[numIndexes + 0] = numVerts + 3;
+	tess.indexes[numIndexes + 1] = numVerts + 0;
+	tess.indexes[numIndexes + 2] = numVerts + 2;
+	tess.indexes[numIndexes + 3] = numVerts + 2;
+	tess.indexes[numIndexes + 4] = numVerts + 0;
+	tess.indexes[numIndexes + 5] = numVerts + 1;
+	for ( int i = 0; i < 4; i++ ) {
+		( (byteAlias_t *)&tess.vertexColors[numVerts + i] )->ui = baSource->ui;
+		tess.xyz[numVerts + i][0] = cmd->xy[i][0];
+		tess.xyz[numVerts + i][1] = cmd->xy[i][1];
+		tess.xyz[numVerts + i][2] = 0;
+		tess.texCoords[0][numVerts + i][0] = cmd->st[i][0];
+		tess.texCoords[0][numVerts + i][1] = cmd->st[i][1];
+	}
+	return (const void *)( cmd + 1 );
+}
+
 const void *RB_RotatePic2 ( const void *data )
 {
 	const rotatePicCommand_t	*cmd;
@@ -1074,6 +1115,15 @@ const void	*RB_DrawSurfs( const void *data ) {
 	// draw main system development information (surface outlines, etc)
 	R_DebugGraphics();
 
+	// OpenJK-rpmod: the weather (rain, snow...) here, in the main pass, against the world's depth: after the
+	// post passes, where TaystJK drew it, it had none, and drops outside showed through walls near them
+	if ( !( backEnd.refdef.rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) && !vk_rpmod_fsr_drawing_window() ) {
+		if ( tess.shader && tess.numIndexes )
+			RB_EndSurface();
+		RB_RenderWorldEffects();
+		backEnd.rpWeatherDrawn = qtrue;
+	}
+
 	if ( cmd->refdef.switchRenderPass ) {
 		vk_end_render_pass();
 		vk_begin_main_render_pass();
@@ -1235,6 +1285,11 @@ const void	*RB_WorldEffects( const void *data )
 	if ( tess.shader && tess.numIndexes )
 		RB_EndSurface();
 
+	// OpenJK-rpmod: drawn already, in the view's main pass
+	if ( backEnd.rpWeatherDrawn ) {
+		backEnd.rpWeatherDrawn = qfalse;
+		return (const void *)(cmd + 1);
+	}
 	RB_RenderWorldEffects();
 
 	if ( tess.shader )
@@ -1290,6 +1345,9 @@ void RB_ExecuteRenderCommands( const void *data ) {
 			break;
 		case RC_ROTATE_PIC2:
 			data = RB_RotatePic2( data );
+			break;
+		case RC_QUAD_PIC:
+			data = RB_QuadPic( data );
 			break;
 		case RC_DRAW_SURFS:
 			data = RB_DrawSurfs( data );

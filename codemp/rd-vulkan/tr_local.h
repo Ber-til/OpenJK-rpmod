@@ -1604,6 +1604,7 @@ typedef struct backEndState_s {
 	qboolean doneSurfaces;						// done any 3d surfaces already
 	qboolean screenMapDone;
 	qboolean doneBloom;
+	qboolean rpWeatherDrawn;					// OpenJK-rpmod: the weather drawn in the view's main pass, not again after it
 	int rpWorldViews;							// OpenJK-rpmod: world views queued this frame and not yet drawn (FSR draws the 2D after the last at the window's size)
 
 	qboolean hasGlowSurfaces;					// renderdoc shows empty dglow pass, or passes with 2 or 3 surfaces. maybe use a min surf count instead?
@@ -1782,6 +1783,7 @@ typedef struct trGlobals_s {
 	int						needScreenMap;
 	int						numDrawSurfCmds;
 	drawSurfsCommand_t		*drawSurfCmd;
+	qboolean				rpShadowPass;		// OpenJK-rpmod: adding the models the view culled, for their shadow (R_AddShadowCasterSurfaces)
 	int						lastRenderCommand;
 	int						numFogs; // read before parsing shaders
 
@@ -2367,6 +2369,7 @@ qhandle_t	RE_BrushModel( qhandle_t reuse, const brushFace_t *faces, int numFaces
 void		RE_FreeBrushModel( qhandle_t h );
 qboolean	RE_ModelFlatNormals( const char *name );	// OpenJK-rpmod
 void RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int count );
+int RE_ShaderSeeThrough( const char *name );	// OpenJK-rpmod
 void RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void RE_MakeShader( const char *text );
 void RE_SpaceLight( const float *ambient, const float *directed, const float *dir );	// OpenJK-rpmod
@@ -2459,6 +2462,10 @@ CRenderableSurface():
 };
 
 void	R_AddGhoulSurfaces( trRefEntity_t *ent );
+// OpenJK-rpmod: real shadows (vk_rpmod_post.cpp): the casters the view culled, and the stencil each leaves
+int		R_AddShadowCasterSurfaces( const byte *drawnInView );
+void	vk_rpmod_shadow_front( const byte *drawnInView );
+void	vk_rpmod_shadow_entity( int entityNum );
 void	RB_SurfaceGhoul( CRenderableSurface *surface );
 /*
 Ghoul2 Insert End
@@ -2574,6 +2581,14 @@ typedef struct rotatePicCommand_s {
 	float		a;
 } rotatePicCommand_t;
 
+// OpenJK-rpmod: re.ext.DrawQuadPic
+typedef struct quadPicCommand_s {
+	int			commandId;
+	shader_t	*shader;
+	float		xy[4][2];
+	float		st[4][2];
+} quadPicCommand_t;
+
 typedef struct drawSurfsCommand_s {
 	int			commandId;
 	trRefdef_t	refdef;
@@ -2600,7 +2615,8 @@ typedef enum {
 	RC_WORLD_EFFECTS,
 	RC_AUTO_MAP,
 	RC_VIDEOFRAME,
-	RC_CLEARCOLOR
+	RC_CLEARCOLOR,
+	RC_QUAD_PIC		// OpenJK-rpmod
 } renderCommand_t;
 
 // all of the information needed by the back end must be
@@ -2635,6 +2651,7 @@ void RE_RotatePic( float x, float y, float w, float h,
 					  float s1, float t1, float s2, float t2,float a, qhandle_t hShader );
 void RE_RotatePic2( float x, float y, float w, float h,
 					  float s1, float t1, float s2, float t2,float a, qhandle_t hShader );
+void RE_QuadPic( const float xy[4][2], const float st[4][2], qhandle_t hShader );	// OpenJK-rpmod
 void RE_BeginFrame( stereoFrame_t stereoFrame );
 void RE_EndFrame( int *frontEndMsec, int *backEndMsec );
 void RE_TakeVideoFrame( int width, int height, byte *captureBuffer, byte *encodeBuffer, qboolean motionJpeg );

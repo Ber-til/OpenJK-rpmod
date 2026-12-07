@@ -290,7 +290,8 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 #endif
 
 	// don't add third_person objects if not in a portal
-	personalModel = (qboolean)((ent->e.renderfx & RF_THIRD_PERSON) && (tr.viewParms.portalView == PV_NONE));
+	// OpenJK-rpmod: your own body in first person casts its shadow (R_AddShadowCasterSurfaces)
+	personalModel = (qboolean)((ent->e.renderfx & RF_THIRD_PERSON) && (tr.viewParms.portalView == PV_NONE) && !tr.rpShadowPass);
 
 	if ( ent->e.renderfx & RF_WRAP_FRAMES ) {
 		ent->e.frame %= tr.currentModel->data.mdv[0]->numFrames;
@@ -318,6 +319,9 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 	// compute LOD
 	//
 	lod = R_ComputeLOD( ent );
+	// OpenJK-rpmod: drawn for its shadow alone: less detail does
+	if ( tr.rpShadowPass && lod + 1 < tr.currentModel->numLods )
+		lod++;
 
 	model = tr.currentModel->data.mdv[lod];
 

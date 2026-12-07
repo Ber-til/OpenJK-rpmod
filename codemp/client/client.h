@@ -827,6 +827,24 @@ qboolean CL_HoloCall_Active( void );
 qboolean CL_HoloCall_Has( const char *account );	// in our call
 float CL_HoloCall_DrawBar( float x, float y, float w );	// on the datapad's Chat
 void CL_HoloCall_ServerChat( void );
+void CL_ChatBox_Init( void );
+void CL_Minimap_Init( void );					// cl_minimap.cpp: cl_drawMinimap
+void CL_Minimap_Draw( void );
+void CL_ChatBox_Shutdown( void );
+void CL_ChatBox_Draw( void );
+void CL_ChatBox_ServerCommand( void );					// a chat line: kept in the box, taken from the cgame
+qboolean CL_ChatBox_On( void );						// cl_chatBox, in game
+qboolean CL_ChatBox_Key( int key );					// typing in it: qtrue taken
+void CL_ChatBox_MouseEvent( int dx, int dy );
+qboolean CL_ChatLog_Classify( char *line, int size, int *kind );	// a chat line as the console shows it, its kind
+int CL_ChatRange_Take( qboolean *hide );			// chat range's word on the line: left out, or how faded
+qboolean CL_ChatRange_TakeDistance( float *distance );	// how far its sender is, when it's known
+void CL_Telepathy_Init( void );
+void CL_Telepathy_Frame( void );
+void CL_Telepathy_Draw( void );
+void CL_Telepathy_Disconnect( void );
+void CL_Telepathy_Hook( char **argv, int argc, const char *message );	// cmd:mind/...
+void CL_Telepathy_Say( const char *text );		// the chat box's Telepathy tab
 
 // cl_vision.cpp: visions (Force Sight, night, thermal, colour blindness), and the screen filter's owners
 enum { SF_VISION, SF_CINEMATIC, SF_PHOTO, SF_NUM_OWNERS };		// lowest to highest: the highest with one is drawn
@@ -845,9 +863,17 @@ void CL_Aura_Frame( void );						// before the cgame draws: C1B3R asked, no aura
 const refEntity_t *CL_Aura_Entity( const refEntity_t *ent );	// a model drawn: a body's aura, Sense's shell and yellow undone; NULL dropped
 void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
-void CL_Aura_View( const refdef_t *fd );			// the main view rendered: where it's seen from
+void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
+qboolean CL_Sight_Body( const vec3_t eye, const vec3_t origin );	// any part of someone standing there in view (cl_minimap.cpp)
+qboolean CL_Sight_Seen( const vec3_t origin );	// and from your eyes or the camera
+qboolean CL_Aura_CameraOrigin( vec3_t out );	// where the last main view was seen from (cl_aura.cpp)
+void CL_Aura_Camera( const refdef_t *fd );			// a world view the renderer draws: where it's seen from
 qboolean CL_Aura_Fits( const char *alignment, int r, int g, int b );	// an aura's colour suits the alignment
 void CL_Aura_OwnColor( const char *alignment, float rgb[3] );		// the alignment's own aura colour
+qboolean CL_Aura_BodyColor( const refEntity_t *ent, float rgb[3], qboolean *dark );	// a body's aura colour (Force Sight's glow); qfalse none
+qboolean CL_Aura_FlatNormals( const refEntity_t *body );
+qboolean CL_Aura_SightEntity( const refEntity_t *ent );	// Force Sight: a being's aura on it (Sense 3's look)
+int CL_Aura_SenseLevel( void );					// your Force Sense level (RPMod's), on or not	// a model without normals: a push along them does nothing
 
 // cl_holotable.cpp: the Holo Table, a map to plan on together, and displays in the world
 void CL_HoloTable_Init( void );
@@ -1074,6 +1100,7 @@ void CL_RpHooks_DrawSubtitles( void );
 int CL_RpHooks_Font( void );
 int CL_RpHooks_TextWidth( const char *text, int font, float scale );
 void CL_RpHooks_DrawText( float x, float y, const char *text, const float *color, int font, float scale );
+qboolean CL_RpHooks_ChatRange( float distance, float *alpha );	// RPMod's rpc_chatRange_*: qfalse left out, else how solid
 void CL_RpHooks_ChatSubtitle( void );
 void CL_MapEditor_Hook( char **argv, int argc, const char *message );
 void CL_RpHooks_Unescape( char *s );
@@ -1283,6 +1310,11 @@ qboolean CL_WorldItems_Admin( void );
 const char *CL_WorldItems_AimedStory( qboolean walk );	// the story name of the thing looked at (walk: the walk-in zone stood in): "" none, NULL nothing there
 qboolean CL_WorldItems_ZoneBox( const char *story, vec3_t mins, vec3_t maxs );	// a walk-in zone, by its story name
 int CL_WorldItems_Stories( char names[][48], int max, qboolean walkOnly );	// the map's story names, each once
+// the storyteller's "New in /world": the editor opened on a new zone, named; Picking while it's open,
+// then the story name it was saved under ("" none)
+void CL_WorldItems_NewForStory( const char *kind, const char *name );	// kind: walk-in zone, zone, object, container, body, body to search
+qboolean CL_WorldItems_StoryPicking( void );
+const char *CL_WorldItems_StoryPicked( void );
 void CL_WorldItems_Init( void );
 void CL_WorldItems_Shutdown( void );
 void CL_WorldItems_RendererRestarted( void );

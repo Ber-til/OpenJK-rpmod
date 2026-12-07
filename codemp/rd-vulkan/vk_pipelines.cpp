@@ -686,7 +686,8 @@ VkPipeline vk_create_pipeline( const Vk_Pipeline_Def *def, renderPass_t renderPa
     VkPipelineColorBlendAttachmentState attachment_blend_state = {};
     VkPipelineColorBlendStateCreateInfo blend_state;
     VkPipelineDynamicStateCreateInfo dynamic_state;
-    VkDynamicState dynamic_state_array[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
+    // OpenJK-rpmod: the shadow map's pass sets the stencil each caster writes (vk_rpmod_shadow_entity)
+    VkDynamicState dynamic_state_array[4] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_REFERENCE };
     VkGraphicsPipelineCreateInfo create_info;
 
 #ifdef USE_VBO_SS
@@ -1325,6 +1326,21 @@ VkPipeline vk_create_pipeline( const Vk_Pipeline_Def *def, renderPass_t renderPa
         Com_Memset(&depth_stencil_state.back, 0, sizeof(depth_stencil_state.back));
     }
 
+    // OpenJK-rpmod: in the shadow map's pass each caster leaves its stencil (its reach and strength,
+    // set per entity) where it's nearest the light
+    if ( renderPassIndex == RENDER_PASS_SHADOW )
+    {
+        depth_stencil_state.stencilTestEnable = VK_TRUE;
+        depth_stencil_state.front.failOp = VK_STENCIL_OP_KEEP;
+        depth_stencil_state.front.passOp = VK_STENCIL_OP_REPLACE;
+        depth_stencil_state.front.depthFailOp = VK_STENCIL_OP_KEEP;
+        depth_stencil_state.front.compareOp = VK_COMPARE_OP_ALWAYS;
+        depth_stencil_state.front.compareMask = 255;
+        depth_stencil_state.front.writeMask = 255;
+        depth_stencil_state.front.reference = 0;
+        depth_stencil_state.back = depth_stencil_state.front;
+    }
+
     // attachment color blending state
     Com_Memset(&attachment_blend_state, 0, sizeof(attachment_blend_state));
     attachment_blend_state.blendEnable = (def->state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS)) ? VK_TRUE : VK_FALSE;
@@ -1374,7 +1390,7 @@ VkPipeline vk_create_pipeline( const Vk_Pipeline_Def *def, renderPass_t renderPa
     dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamic_state.pNext = NULL;
     dynamic_state.flags = 0;
-    dynamic_state.dynamicStateCount = ARRAY_LEN( dynamic_state_array );
+    dynamic_state.dynamicStateCount = ( renderPassIndex == RENDER_PASS_SHADOW ) ? 4 : 3;
     dynamic_state.pDynamicStates = dynamic_state_array;
 
     // combine pipeline info

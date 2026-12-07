@@ -29,6 +29,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_updateCheck 0 never asks. A build between releases is named after the next one
 // ("v0.7.4-dev-g5cc1ce8", the build's CMake): it's out of date once that release is out.
 //
+// A release candidate (openjk-rpmod-rc.x86.exe, OPENJK_RPMOD_RC) never says a release is out:
+// it's ahead of them. Instead, each time it joins a server, the chat says it's a candidate.
+//
 // Windows asks through WinHTTP. Linux and macOS through libcurl, looked for as it asks rather
 // than linked: a computer without it (a 64-bit Linux without the 32-bit libcurl) still runs the
 // game, only without the check.
@@ -57,6 +60,15 @@ typedef enum {
 	UP_DONE,
 	UP_FAILED
 } upState_t;
+
+#ifdef OPENJK_RPMOD_RC
+#define UP_RC			qtrue
+#else
+#define UP_RC			qfalse
+#endif
+#define UP_RC_NOTICE	S_COLOR_YELLOW "This is an RC version (OpenJK-rpmod %s): be wary of bugs, and that its features may not be seen by those without this client"
+
+static qboolean upRcSaid;				// the candidate's notice said on this server (kept past CL_Update_Init)
 
 static cvar_t *cl_updateCheck;
 static cvar_t *cl_updateLast;			// "<time asked> <newest tag>", kept between runs
@@ -111,6 +123,10 @@ static int UP_Compare( void ) {
 }
 
 static void UP_Say( void ) {
+	if ( UP_RC ) {
+		Com_Printf( "OpenJK-rpmod %s, a release candidate (newest release %s)\n", GIT_TAG, up.latest[0] ? up.latest : "not known" );
+		return;
+	}
 	switch ( UP_Compare() ) {
 	case -1:
 		Com_Printf( S_COLOR_YELLOW "OpenJK-rpmod %s is out, you have %s: " UP_PAGE "\n", up.latest, GIT_TAG );
@@ -323,6 +339,15 @@ static void UP_Ask( qboolean show ) {
 void CL_Update_Frame( void ) {
 	char tag[64];
 
+	// a release candidate, once each time it's in a server's game (a new map on it isn't joining again)
+	if ( UP_RC ) {
+		if ( cls.state <= CA_DISCONNECTED ) {
+			upRcSaid = qfalse;
+		} else if ( cls.state == CA_ACTIVE && !upRcSaid && !clc.demoplaying ) {
+			upRcSaid = qtrue;
+			CL_QueueCgameCommand( va( "chat \"" UP_RC_NOTICE "\"", GIT_TAG ) );
+		}
+	}
 	if ( up.state != UP_ASKING )
 		return;
 #if defined(_WIN32)
@@ -336,7 +361,7 @@ void CL_Update_Frame( void ) {
 		Q_strncpyz( up.latest, tag, sizeof( up.latest ) );
 		Cvar_Set( "cl_updateLast", va( "%lld %s", (long long)time( NULL ), up.latest ) );
 		up.state = UP_DONE;
-		if ( up.show || UP_Compare() == -1 )
+		if ( up.show || ( UP_Compare() == -1 && !UP_RC ) )
 			UP_Say();
 	} else {
 		Com_sprintf( up.error, sizeof( up.error ), up.status ? "GitHub answered %i" : "GitHub couldn't be reached", up.status );
@@ -355,7 +380,7 @@ void CL_Update_Draw( void ) {
 	qhandle_t font;
 	float scale, w;
 
-	if ( cls.state != CA_DISCONNECTED || !( Key_GetCatcher() & KEYCATCH_UI ) || UP_Compare() != -1 )
+	if ( UP_RC || cls.state != CA_DISCONNECTED || !( Key_GetCatcher() & KEYCATCH_UI ) || UP_Compare() != -1 )
 		return;
 	font = re->RegisterFont( "arialnb" );
 	if ( !font )

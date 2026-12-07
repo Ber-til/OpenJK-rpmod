@@ -43,6 +43,10 @@ option(BuildMPCGame "Whether to create projects for the MP clientside gamecode (
 option(BuildMPUI "Whether to create projects for the MP UI code (uix86.dll)" ON)
 option(BuildMPRend2 "Whether to create projects for the EXPERIMENTAL MP rend2 renderer (rd-rpmod-rend2_x86.dll)" ON)
 option(BuildMPRdVulkan "Whether to create projects for the MP Vulkan renderer (rd-rpmod-vulkan_x86.dll)" ON)
+# a release candidate for testers: openjk-rpmod-rc.x86.exe and rd-rpmod-rc-* renderers, beside the
+# stable build in the same folder without either overwriting the other; its version "v0.10.6-rc3"
+option(RPModRC "Build the release candidate (openjk-rpmod-rc.x86.exe, rd-rpmod-rc-* renderers)" OFF)
+set(RPModRCNumber "" CACHE STRING "The release candidate's number: its version is then \"v0.10.6-rc3\"")
 
 option(BuildSPEngine "Whether to create projects for the SP engine (openjk_sp.exe)" ON)
 option(BuildSPGame "Whether to create projects for the SP gamecode (jagamex86.dll)" ON)
@@ -167,14 +171,19 @@ endif()
 set(SPEngine "openjk_sp.${Architecture}")
 set(SPGame "jagame${Architecture}")
 set(SPRDVanillaRenderer "rdsp-vanilla_${Architecture}")
-set(MPEngine "openjk-rpmod.${Architecture}")	# OpenJK-rpmod: its own names, beside vanilla OpenJK's
-set(MPVanillaRenderer "rd-rpmod-vanilla_${Architecture}")
+if(RPModRC)
+	set(RPModName "rpmod-rc")
+else()
+	set(RPModName "rpmod")
+endif()
+set(MPEngine "openjk-${RPModName}.${Architecture}")	# OpenJK-rpmod: its own names, beside vanilla OpenJK's
+set(MPVanillaRenderer "rd-${RPModName}-vanilla_${Architecture}")
 set(MPDed "openjkded.${Architecture}")
 set(MPGame "jampgame${Architecture}")
 set(MPCGame "cgame${Architecture}")
 set(MPUI "ui${Architecture}")
-set(MPRend2 "rd-rpmod-rend2_${Architecture}")
-set(MPVulkanRenderer "rd-rpmod-vulkan_${Architecture}")
+set(MPRend2 "rd-${RPModName}-rend2_${Architecture}")
+set(MPVulkanRenderer "rd-${RPModName}-vulkan_${Architecture}")
 set(JK2SPEngine "openjo_sp.${Architecture}")
 set(JK2SPGame "jospgame${Architecture}")
 set(JK2SPVanillaRenderer "rdjosp-vanilla_${Architecture}")
@@ -355,13 +364,20 @@ endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/VERSION")
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/VERSION")
 endif()
+# only a release's own tag (v0.10.6), never a release candidate's (0.10.6-rc3)
 execute_process(
-	COMMAND "git" "describe" "--tags" "--exact-match"
+	COMMAND "git" "describe" "--tags" "--exact-match" "--match" "v[0-9]*" "--exclude" "*-rc*"
 	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 	OUTPUT_VARIABLE GIT_TAG
 	RESULT_VARIABLE GIT_TAG_ERROR
 	OUTPUT_STRIP_TRAILING_WHITESPACE
 	ERROR_QUIET)
+# a release candidate is never a release's tag: the branch's version, "-rc" and the commit, or with
+# its number (RPModRCNumber, from the rc workflow) the branch's version and that: "v0.10.6-rc3"
+if(RPModRC)
+	set(GIT_TAG "")
+	set(GIT_TAG_ERROR 1)
+endif()
 if(GIT_TAG_ERROR AND NOT GIT_TAG_ERROR EQUAL 0)
 	execute_process(
 		COMMAND "git" "tag" "--list" "v*" "--sort=-v:refname"
@@ -405,6 +421,12 @@ if(GIT_TAG_ERROR AND NOT GIT_TAG_ERROR EQUAL 0)
 	endforeach()
 	if(GIT_TAG STREQUAL "vUNKNOWN")
 		message(WARNING "Unable to determine Git tag")
+	endif()
+endif()
+if(RPModRC)
+	string(REPLACE "-dev" "-rc" GIT_TAG "${GIT_TAG}")
+	if(RPModRCNumber AND BRANCH_VERSION)
+		set(GIT_TAG "v${BRANCH_VERSION}-rc${RPModRCNumber}")
 	endif()
 endif()
 message(STATUS "Git tag is ${GIT_TAG}")

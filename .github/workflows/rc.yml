@@ -1,0 +1,141 @@
+name: rc
+
+# A release candidate for testers, each time a pull request to master is opened or pushed to: the
+# Windows build only, with its own names (openjk-rpmod-rc.x86.exe, rd-rpmod-rc-* renderers) so it
+# sits beside the stable build. Numbered per version (0.10.6-rc1, -rc2, ...): a pre-release, never
+# the latest release, which is all the RPMod Launcher looks at, so players don't get it. Each one
+# replaces the one before; the old tags stay, so the count carries on
+# Or by hand: "Run workflow" on the Actions tab, on the branch to build (a pull request merged within
+# seconds of being opened never runs: GitHub hadn't made its test merge yet)
+on:
+  pull_request:
+    branches:
+      - master
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+# one candidate at a time: a newer push cancels the build still running
+concurrency:
+  group: rc
+  cancel-in-progress: true
+
+jobs:
+  number:
+    name: Number the candidate
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.n.outputs.version }}
+      number: ${{ steps.n.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # the branch's version (VERSION), and one more than its last candidate's tag (0.10.6-rc2 → 3)
+      - id: n
+        shell: bash
+        run: |
+          version=$(head -n1 VERSION | tr -d '\r[:space:]' | sed 's/^v//')
+          if [ -z "$version" ]; then echo "VERSION names no version" >&2; exit 1; fi
+          last=$(git tag --list "${version}-rc*" | sed -n "s/^${version//./\\.}-rc\([0-9][0-9]*\)$/\1/p" | sort -n | tail -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "number=$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+          echo "Release candidate ${version}-rc$(( ${last:-0} + 1 ))"
+
+  msvc:
+    name: Windows x86 Release Candidate
+    needs: [number]
+    runs-on: windows-2022
+    env:
+      RC_NAME: ${{ needs.number.outputs.version }}-rc${{ needs.number.outputs.number }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v1.3.2
+
+      - name: Create Build Environment
+        run: cmake -E make_directory ${{ github.workspace }}/build
+
+      # only the client and its renderers: the rest is the stable build's
+      - name: Configure CMake
+        shell: bash
+        working-directory: ${{ github.workspace }}/build
+        run: |
+          cmake $GITHUB_WORKSPACE -A Win32 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=bin -DBuildPortableVersion=OFF \
+            -DRPModRC=ON -DRPModRCNumber=${{ needs.number.outputs.number }} \
+            -DBuildMPDed=OFF -DBuildMPGame=OFF -DBuildMPCGame=OFF -DBuildMPUI=OFF \
+            -DBuildSPEngine=OFF -DBuildSPGame=OFF -DBuildSPRdVanilla=OFF -DBuildJK2SPEngine=OFF -DBuildJK2SPGame=OFF -DBuildJK2SPRdVanilla=OFF
+
+      - name: Build
+        working-directory: ${{ github.workspace }}/build
+        shell: bash
+        run: cmake --build . --config Release -j $NUMBER_OF_PROCESSORS
+
+      - name: Install
+        working-directory: ${{ github.workspace }}/build
+        shell: bash
+        run: cmake --install . --config Release
+
+      # the client, its renderers and the .bat that starts it; FFmpeg's DLLs are the stable build's
+      - name: Create the archive
+        working-directory: ${{ github.workspace }}/build/bin/JediAcademy
+        shell: bash
+        run: |
+          cp "$GITHUB_WORKSPACE/.github/rc/start-OpenJK-rpmod-RC.bat" .
+          cp "$GITHUB_WORKSPACE/shared/icons/OpenJK-rpmod-LICENSE.txt" OpenJK-rpmod-icon-LICENSE.txt
+          7z a "$GITHUB_WORKSPACE/OpenJK-rpmod-$RC_NAME-windows-x86.zip" openjk-rpmod-rc.x86.exe 'rd-rpmod-rc-*_x86.dll' start-OpenJK-rpmod-RC.bat OpenJK-rpmod-icon-LICENSE.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenJK-rpmod-RC-windows-x86
+          path: ${{ github.workspace }}/OpenJK-rpmod-${{ env.RC_NAME }}-windows-x86.zip
+          if-no-files-found: error
+
+  release:
+    needs: [number, msvc]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RC_NAME: ${{ needs.number.outputs.version }}-rc${{ needs.number.outputs.number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenJK-rpmod-RC-windows-x86
+
+      # the candidates before it, no longer valid; only pre-releases named *-rc*, never a release.
+      # Their tags stay, which is what the next number counts from
+      - name: Remove the previous candidates
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease and (.tagName | test("-rc[0-9]+$"))) | .tagName' |
+          while read -r tag; do
+            echo "Removing the pre-release $tag"
+            gh release delete "$tag" --yes
+          done
+
+      # a pre-release and never the latest: the RPMod Launcher, which takes the latest, doesn't see it.
+      # The tag (0.10.6-rc3) has no "v", so it doesn't start the release workflow (v* tags)
+      - name: Create the candidate
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title || 'built by hand' }}
+          PR_URL: ${{ github.event.pull_request.html_url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          PR_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          printf 'Release candidate for testers: not a release.\n\nFrom %s (branch %s, commit %s): %s\n\nUnzip into GameData beside the stable build and start it with start-OpenJK-rpmod-RC.bat. The stable build stays as it is.\n' \
+            "$PR_URL" "$PR_BRANCH" "${PR_SHA:0:7}" "$PR_TITLE" > notes.md
+          gh release create "$RC_NAME" "OpenJK-rpmod-$RC_NAME-windows-x86.zip" --prerelease --latest=false \
+            --target "$PR_SHA" --title "OpenJK-rpmod $RC_NAME" --notes-file notes.md
+          gh release view "$RC_NAME" --json isPrerelease,isDraft --jq 'if .isPrerelease and (.isDraft | not) then "Published as a pre-release" else error("not a pre-release") end'
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          echo "The latest release is still $latest"
+          case "$latest" in *-rc*) echo "the candidate became the latest release" >&2; exit 1;; esac

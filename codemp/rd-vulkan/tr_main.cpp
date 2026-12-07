@@ -1494,6 +1494,9 @@ static void R_PlaceSkyModel( trRefEntity_t *ent ) {
 	ent->lightingCalculated = qfalse;
 }
 
+// OpenJK-rpmod: the draw surface count as each entity began, to know after which the view drew (real shadows)
+static int rpEntSurfStart[MAX_REFENTITIES + 1];
+
 static void R_AddEntitySurfaces( void ) {
 	trRefEntity_t	*ent;
 	shader_t		*shader;
@@ -1506,6 +1509,7 @@ static void R_AddEntitySurfaces( void ) {
 		tr.currentEntityNum < tr.refdef.num_entities;
 		tr.currentEntityNum++) {
 		ent = tr.currentEntity = &tr.refdef.entities[tr.currentEntityNum];
+		rpEntSurfStart[tr.currentEntityNum] = tr.refdef.numDrawSurfs;
 
 		assert(ent->e.renderfx >= 0);
 		// preshift the value we are going to OR into the drawsurf sort
@@ -1611,7 +1615,62 @@ static void R_AddEntitySurfaces( void ) {
 			Com_Error(ERR_DROP, "R_AddEntitySurfaces: Bad reType");
 		}
 	}
+	rpEntSurfStart[tr.refdef.num_entities] = tr.refdef.numDrawSurfs;
+}
 
+/*
+====================
+R_AddShadowCasterSurfaces
+
+OpenJK-rpmod: real shadows. The models the view culled that cast into the light's square (its sides
+are tr.viewParms.frustum's now, vk_rpmod_shadow_front), and your own body in first person: their
+surfaces added after the view's, for the shadow map alone, at a lower detail; sorted. Their count
+====================
+*/
+int R_AddShadowCasterSurfaces( const byte *drawnInView ) {
+	const int first = tr.refdef.numDrawSurfs;
+	int n;
+
+	// the list wraps when it's full, over the view's own: only with room to spare
+	if ( !r_drawentities->integer || tr.refdef.numDrawSurfs > MAX_DRAWSURFS * 3 / 4 )
+		return 0;
+	tr.rpShadowPass = qtrue;
+	for ( tr.currentEntityNum = 0; tr.currentEntityNum < tr.refdef.num_entities; tr.currentEntityNum++ ) {
+		trRefEntity_t *ent = tr.currentEntity = &tr.refdef.entities[tr.currentEntityNum];
+
+		if ( drawnInView[tr.currentEntityNum] || ent->e.reType != RT_MODEL
+			|| ( ent->e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK | RF_NOSHADOW | RF_DISTORTION | RF_SKYMODEL ) ) )
+			continue;
+		tr.shiftedEntityNum = tr.currentEntityNum << QSORT_REFENTITYNUM_SHIFT;
+		R_RotateForEntity( ent, &tr.viewParms, &tr.ori );
+		tr.currentModel = R_GetModelByHandle( ent->e.hModel );
+		if ( !tr.currentModel )
+			continue;
+		switch ( tr.currentModel->type ) {
+		case MOD_MESH:
+			R_AddMD3Surfaces( ent );
+			break;
+		case MOD_MDXM:
+			if ( ent->e.ghoul2 )
+				R_AddGhoulSurfaces( ent );
+			break;
+		case MOD_BAD:
+			if ( ent->e.ghoul2 && G2API_HaveWeGhoul2Models( *( (CGhoul2Info_v *)ent->e.ghoul2 ) ) )
+				R_AddGhoulSurfaces( ent );
+			break;
+		default:		// brush models (doors) cast only while seen: their faces are culled from the eye
+			break;
+		}
+	}
+	tr.rpShadowPass = qfalse;
+	if ( tr.refdef.numDrawSurfs > MAX_DRAWSURFS ) {
+		tr.refdef.numDrawSurfs = first;		// no room: none
+		return 0;
+	}
+	n = tr.refdef.numDrawSurfs - first;
+	if ( n > 0 )
+		R_RadixSort( tr.refdef.drawSurfs + first, n );
+	return n;
 }
 
 
@@ -1684,13 +1743,33 @@ void R_RenderView( const viewParms_t *parms ) {
 	
 	R_GenerateDrawSurfs();
 
-	// if we overflowed MAX_DRAWSURFS, the drawsurfs
-	// wrapped around in the buffer and we will be missing
-	// the first surfaces, not the last ones
-	numDrawSurfs = tr.refdef.numDrawSurfs;
-	if ( numDrawSurfs > MAX_DRAWSURFS ) {
-		numDrawSurfs = MAX_DRAWSURFS;
-	}
+	// OpenJK-rpmod: real shadows: which entities the view drew, before a mirror's view does its own
+	{
+		static byte drawn[MAX_REFENTITIES];
+		const qboolean mainView = (qboolean)( tr.viewParms.portalView == PV_NONE && !( tr.refdef.rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) );
+		viewParms_t mainParms;
 
-	R_SortDrawSurfs( tr.refdef.drawSurfs + firstDrawSurf, numDrawSurfs - firstDrawSurf );
+		if ( mainView ) {
+			for ( int i = 0; i < tr.refdef.num_entities && i < MAX_REFENTITIES; i++ )
+				drawn[i] = (byte)( r_drawentities->integer && rpEntSurfStart[i + 1] != rpEntSurfStart[i] );
+			mainParms = tr.viewParms;
+		}
+
+		// if we overflowed MAX_DRAWSURFS, the drawsurfs
+		// wrapped around in the buffer and we will be missing
+		// the first surfaces, not the last ones
+		numDrawSurfs = tr.refdef.numDrawSurfs;
+		if ( numDrawSurfs > MAX_DRAWSURFS ) {
+			numDrawSurfs = MAX_DRAWSURFS;
+		}
+
+		R_SortDrawSurfs( tr.refdef.drawSurfs + firstDrawSurf, numDrawSurfs - firstDrawSurf );
+
+		// and the models it culled that cast into the light's square, after it (a mirror's view, drawn
+		// meanwhile, left tr.viewParms as it found it)
+		if ( mainView ) {
+			tr.viewParms = mainParms;
+			vk_rpmod_shadow_front( drawn );
+		}
+	}
 }

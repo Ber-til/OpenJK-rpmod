@@ -871,6 +871,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_SpaceNet_Shutdown();
 	CL_Instruments_Disconnect();
 	CL_HoloCall_Disconnect();
+	CL_Telepathy_Disconnect();
 	CL_SkyComposer_Disconnect();
 	CL_PhotoMode_Close();
 	CL_Inventory_Disconnect();
@@ -2439,6 +2440,7 @@ void CL_Frame ( int msec ) {
 	CL_Arcade_Frame();
 	CL_Instruments_Frame();
 	CL_HoloCall_Frame();
+	CL_Telepathy_Frame();
 	CL_HoloTable_Frame();
 	CL_Vision_Frame();
 	CL_Dice_Frame();
@@ -2663,14 +2665,30 @@ static IHeapAllocator *GetG2VertSpaceServer( void ) {
 // OpenJK's in the same folder without either overwriting the other. cl_renderer keeps the usual
 // names (a config shared with vanilla OpenJK works in both): rd-vanilla, rd-vulkan and rd-rend2 load
 // ours; any other name loads as it is
+// The release candidate's are rd-rpmod-rc-*, so it sits beside the stable build too
+#ifdef OPENJK_RPMOD_RC
+#define CL_RENDERER_PREFIX "rd-rpmod-rc-"
+#else
+#define CL_RENDERER_PREFIX "rd-rpmod-"
+#endif
 static const char *CL_RendererFile( const char *renderer ) {
 	static const char *ours[] = { "rd-vanilla", "rd-vulkan", "rd-rend2" };
 
 	for ( size_t i = 0; i < ARRAY_LEN( ours ); i++ ) {
 		if ( !Q_stricmp( renderer, ours[i] ) )
-			return va( "rd-rpmod-%s", renderer + 3 );
+			return va( CL_RENDERER_PREFIX "%s", renderer + 3 );
 	}
 	return renderer;
+}
+
+// the renderer's own RenderScene, which CL_RenderScene stands in front of
+static void ( *clRendererRenderScene )( const refdef_t *fd );
+
+// every scene drawn, whoever draws it (the cgame, or a tool's camera of its own): the auras learn
+// where the world is seen from, then the renderer draws it
+static void CL_RenderScene( const refdef_t *fd ) {
+	CL_Aura_Camera( fd );
+	clRendererRenderScene( fd );
 }
 
 void CL_InitRef( void ) {
@@ -2696,7 +2714,7 @@ void CL_InitRef( void ) {
 
 	// never vanilla OpenJK's own renderer: it hasn't what this client's features need
 	if ( !rendererLib ) {
-		Com_Error( ERR_FATAL, "Failed to load renderer %s: install OpenJK-rpmod's renderers (rd-rpmod-*) beside the game\n", dllName );
+		Com_Error( ERR_FATAL, "Failed to load renderer %s: install OpenJK-rpmod's renderers (" CL_RENDERER_PREFIX "*) beside the game\n", dllName );
 	}
 
 	memset( &ri, 0, sizeof( ri ) );
@@ -2804,6 +2822,11 @@ void CL_InitRef( void ) {
 	}
 
 	re = ret;
+	// every scene drawn goes past the client first (CL_RenderScene)
+	if ( re->RenderScene != CL_RenderScene ) {
+		clRendererRenderScene = re->RenderScene;
+		re->RenderScene = CL_RenderScene;
+	}
 
 	// unpause so the cgame definately gets a snapshot and renders a frame
 	Cvar_Set( "cl_paused", "0" );
@@ -3032,6 +3055,9 @@ void CL_Init( void ) {
 	CL_SpecialMoves_Init ();
 	CL_Instruments_Init();
 	CL_HoloCall_Init();
+	CL_Telepathy_Init();
+	CL_ChatBox_Init();
+	CL_Minimap_Init();
 	CL_HoloTable_Init();
 	CL_Vision_Init();
 	CL_Aura_Init();

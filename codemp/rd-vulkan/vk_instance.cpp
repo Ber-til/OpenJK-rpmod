@@ -89,6 +89,7 @@ PFN_vkCmdEndRenderPass							qvkCmdEndRenderPass;
 PFN_vkCmdPipelineBarrier						qvkCmdPipelineBarrier;
 PFN_vkCmdPushConstants							qvkCmdPushConstants;
 PFN_vkCmdSetDepthBias							qvkCmdSetDepthBias;
+PFN_vkCmdSetStencilReference					qvkCmdSetStencilReference;
 PFN_vkCmdSetScissor								qvkCmdSetScissor;
 PFN_vkCmdSetViewport							qvkCmdSetViewport;
 PFN_vkCreateBuffer								qvkCreateBuffer;
@@ -1002,6 +1003,7 @@ __initStart:
 	INIT_DEVICE_FUNCTION(vkCmdPipelineBarrier)
 	INIT_DEVICE_FUNCTION(vkCmdPushConstants)
 	INIT_DEVICE_FUNCTION(vkCmdSetDepthBias)
+	INIT_DEVICE_FUNCTION(vkCmdSetStencilReference)
 	INIT_DEVICE_FUNCTION(vkCmdSetScissor)
 	INIT_DEVICE_FUNCTION(vkCmdSetViewport)
 	INIT_DEVICE_FUNCTION(vkCreateBuffer)
@@ -1134,6 +1136,7 @@ void vk_deinit_library( void )
 	qvkCmdPipelineBarrier = NULL;
 	qvkCmdPushConstants = NULL;
 	qvkCmdSetDepthBias = NULL;
+	qvkCmdSetStencilReference = NULL;
 	qvkCmdSetScissor = NULL;
 	qvkCmdSetViewport = NULL;
 	qvkCreateBuffer = NULL;

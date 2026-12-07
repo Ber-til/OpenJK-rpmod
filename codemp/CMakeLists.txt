@@ -359,6 +359,9 @@ if(BuildMPEngine)
 	set(MPEngineIncludeDirectories ${MPEngineAndDedIncludeDirectories})
 	set(MPEngineFiles ${MPEngineAndDedFiles})
 	set(MPEngineDefines ${MPSharedDefines} "OPENJK_RPMOD_ICON")	# OpenJK-rpmod's window icon
+	if(RPModRC)
+		set(MPEngineDefines ${MPEngineDefines} "OPENJK_RPMOD_RC")	# loads the rd-rpmod-rc-* renderers
+	endif()
 
 	#    Dependencies
 
@@ -503,6 +506,8 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_specialmoves.cpp"
 		"${MPDir}/client/cl_burstfire.cpp"
 		"${MPDir}/client/cl_chatlog.cpp"
+		"${MPDir}/client/cl_chatbox.cpp"
+		"${MPDir}/client/cl_minimap.cpp"
 		"${MPDir}/client/cl_effectswap.cpp"
 		"${MPDir}/client/cl_datapad.cpp"
 		"${MPDir}/client/cl_pazaak.cpp"
@@ -511,6 +516,7 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_dice.cpp"
 		"${MPDir}/client/cl_instruments.cpp"
 		"${MPDir}/client/cl_holocall.cpp"
+		"${MPDir}/client/cl_telepathy.cpp"
 		"${MPDir}/client/cl_games.h"
 		"${MPDir}/client/cl_wanga.cpp"
 		"${MPDir}/client/cl_thepath.cpp"
