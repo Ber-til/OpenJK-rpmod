@@ -123,6 +123,7 @@ static auTint_t auTints[MAX_GENTITIES];
 
 static httpRequest_t auHttp;
 static cvar_t *cl_senseAura;
+static cvar_t *cl_senseDroids;
 
 /*
 ===============================================================================
@@ -458,7 +459,7 @@ void CL_Aura_OwnColor( const char *alignment, float rgb[3] ) {
 
 // an NPC's aura, as the crosshair colours it: on no team (yellow) Neutral, on the players' team (green)
 // the Light Side, any other team (red) the Dark Side; the alignment's own colour, level 1. Droids (R2
-// units, protocol droids) and vehicles (speeders, fighters, walkers) have none; an animal ridden
+// units, protocol droids, AU_DroidModel's) and vehicles (speeders, fighters, walkers) have none; an animal ridden
 // (VH_ANIMAL, a tauntaun) is a being, and has its own
 static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 	const char *model;
@@ -468,6 +469,45 @@ static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 	// vehicles send their .veh name as their model
 	model = cl.gameState.stringData + cl.gameState.stringOffsets[CS_MODELS + es->modelindex];
 	return (qboolean)( model[0] == '$' && !Q_stricmp( CL_VehicleType( model + 1 ), "VH_ANIMAL" ) );
+}
+
+// droids the game doesn't class as droids: NPC packs give some CLASS_PRISONER (a class living beings
+// have too), so they're known by their model's folder, as the server sends it ("models/players/du5t/
+// model.glm*main"): these of the JEDI pack, and any more cl_senseDroids names
+static qboolean AU_DroidModel( const entityState_t *es ) {
+	static const char *const known[] = { "du5t", "csd", "s7-4r" };
+	char folder[MAX_QPATH];
+	const char *model, *extra;
+	char *c;
+
+	if ( es->modelindex <= 0 || es->modelindex >= MAX_MODELS )
+		return qfalse;
+	model = cl.gameState.stringData + cl.gameState.stringOffsets[CS_MODELS + es->modelindex];
+	if ( Q_stricmpn( model, "models/players/", 15 ) )
+		return qfalse;
+	Q_strncpyz( folder, model + 15, sizeof( folder ) );
+	if ( ( c = strchr( folder, '/' ) ) != NULL )
+		*c = 0;
+	for ( size_t i = 0; i < ARRAY_LEN( known ); i++ ) {
+		if ( !Q_stricmp( folder, known[i] ) )
+			return qtrue;
+	}
+	for ( extra = cl_senseDroids ? cl_senseDroids->string : ""; *extra; ) {
+		char word[MAX_QPATH];
+		int n = 0;
+
+		while ( *extra == ' ' || *extra == ',' || *extra == ';' )
+			extra++;
+		while ( *extra && *extra != ' ' && *extra != ',' && *extra != ';' ) {
+			if ( n < (int)sizeof( word ) - 1 )
+				word[n++] = *extra;
+			extra++;
+		}
+		word[n] = 0;
+		if ( n && !Q_stricmp( folder, word ) )
+			return qtrue;
+	}
+	return qfalse;
 }
 
 static auBeing_t AU_NpcBeing( int num ) {
@@ -480,7 +520,8 @@ static auBeing_t AU_NpcBeing( int num ) {
 			continue;
 		if ( es->eType != ET_NPC )
 			break;
-		if ( es->NPC_class == CLASS_R2D2 || es->NPC_class == CLASS_PROTOCOL || ( es->NPC_class == CLASS_VEHICLE && !AU_RiddenAnimal( es ) ) )
+		if ( es->NPC_class == CLASS_R2D2 || es->NPC_class == CLASS_PROTOCOL || ( es->NPC_class == CLASS_VEHICLE && !AU_RiddenAnimal( es ) )
+			|| AU_DroidModel( es ) )
 			b.color = AU_COLOR_OFF;
 		else if ( es->teamowner )
 			b.align = es->teamowner == NPCTEAM_PLAYER ? AU_LIGHT : AU_DARK;
@@ -777,31 +818,16 @@ static void AU_Draw( const refEntity_t *body, const vec3_t center, int who, cons
 	}
 }
 
-// from where you look (the last main view's camera, else your eyes): can you see their middle, the
-// map's walls and its doors, lifts and other brush entities in the way
+// from your eyes or where you look (the last main view's camera): can you see any part of them (the
+// minimap's sight, CL_Sight_Seen: walls and closed doors hide them, glass doesn't)
 static qboolean AU_InSight( const vec3_t at ) {
-	trace_t tr;
-	vec3_t eye;
+	return CL_Sight_Seen( at );
+}
 
-	if ( au.cameraKnown ) {
-		VectorCopy( au.camera, eye );
-	} else {
-		VectorCopy( cl.snap.ps.origin, eye );
-		eye[2] += cl.snap.ps.viewheight;
-	}
-	CM_BoxTrace( &tr, eye, at, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
-	if ( tr.fraction < 1.0f )
+qboolean CL_Aura_CameraOrigin( vec3_t out ) {
+	if ( !au.cameraKnown )
 		return qfalse;
-	for ( int i = 0; i < cl.snap.numEntities; i++ ) {
-		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
-
-		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 )
-			continue;
-		CM_TransformedBoxTrace( &tr, eye, at, vec3_origin, vec3_origin, CM_InlineModel( es->modelindex ), CONTENTS_SOLID,
-			es->pos.trBase, es->apos.trBase, qfalse );
-		if ( tr.fraction < 1.0f )
-			return qfalse;
-	}
+	VectorCopy( au.camera, out );
 	return qtrue;
 }
 
@@ -1070,6 +1096,8 @@ static void AU_Aura_f( void ) {
 void CL_Aura_Init( void ) {
 	cl_senseAura = Cvar_Get( "cl_senseAura", "1", CVAR_ARCHIVE_ND, "Force Sense shows auras (alignment colours, a cloud or an outline, a light as big "
 		"as their level) in place of the game's shell; 0 keeps the shell" );
+	cl_senseDroids = Cvar_Get( "cl_senseDroids", "", CVAR_ARCHIVE_ND, "More NPC models (their folder under models/players, "
+		"space-separated) that are droids, with no aura for Force Sense, besides R2 units, protocol droids and the JEDI pack's" );
 	Cmd_AddCommand( "aura", AU_Aura_f, "Force Sense's auras: /aura self shows yours on you, /aura off hides it" );
 	au.selfAlign = -1;
 }
