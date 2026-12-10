@@ -185,6 +185,7 @@ static struct {
 	int			tab;			// CH_TAB_*
 	qboolean	skillsKnown;
 	int			xp, spent;
+	int			rpmodXp, bonusXp;	// what the XP is made of: the account's RPMod XP, and what the staff gave
 	std::vector<std::pair<std::string, std::string>>	trees;	// id, name
 	std::vector<chSkill_t>	skills;
 	int			tree;			// the one shown
@@ -314,7 +315,7 @@ static void CH_AskOffers( void ) {
 	CH_Post( &chOffersHttp, "/v2/chars/offers", "" );
 }
 
-// /v2/skills/list's answer: ok <xp> <spent>; tree <id> <name>; skill <id> <tree> <name> <cost> <owned> <needs|-> <text>
+// /v2/skills/list's answer: ok <xp> <spent> <RPMod's> <bonus>; tree <id> <name>; skill <id> <tree> <name> <cost> <owned> <needs|-> <text>
 static void CH_ReadSkills( const char *answer, const char *refusal ) {
 	if ( !answer ) {
 		ch.skillsKnown = qfalse;
@@ -328,6 +329,8 @@ static void CH_ReadSkills( const char *answer, const char *refusal ) {
 		if ( f[0] == "ok" && f.size() >= 3 ) {
 			ch.xp = atoi( f[1].c_str() );
 			ch.spent = atoi( f[2].c_str() );
+			ch.rpmodXp = f.size() >= 4 ? atoi( f[3].c_str() ) : ch.xp;
+			ch.bonusXp = f.size() >= 5 ? atoi( f[4].c_str() ) : 0;
 		} else if ( f[0] == "tree" && f.size() >= 3 ) {
 			ch.trees.push_back( std::make_pair( f[1], f[2] ) );
 		} else if ( f[0] == "skill" && f.size() >= 8 ) {
@@ -1421,8 +1424,9 @@ static void CH_DrawSkills( void ) {
 		CH_Text( CH_X, CH_Y + 190, CH_W, ch.skillsRefusal[0] ? ch.skillsRefusal : "Asking C1B3R...", chDim, CH_TEXT, qtrue );
 		return;
 	}
-	CH_Text( CH_A_X, top, 400, va( "%i XP free", ch.xp - ch.spent ), chOrange, 0.95f, qfalse );
-	CH_Text( CH_A_X + 120, top + 3, 420, va( "%i spent of %i. XP comes from the staff for now; skills are this character's", ch.spent, ch.xp ),
+	CH_Text( CH_A_X, top, 400, va( "%i XP free", ch.xp > ch.spent ? ch.xp - ch.spent : 0 ), chOrange, 0.95f, qfalse );
+	CH_Text( CH_A_X + 120, top + 3, 420, ch.bonusXp ? va( "%i spent of %i (RPMod's %i, the staff's %i); skills are this character's",
+		ch.spent, ch.xp, ch.rpmodXp, ch.bonusXp ) : va( "%i spent of your RPMod XP, %i; skills are this character's", ch.spent, ch.xp ),
 		chDim, CH_SMALL, qfalse );
 	// the trees
 	for ( size_t i = 0; i < ch.trees.size(); i++ ) {
