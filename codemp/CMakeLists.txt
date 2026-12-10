@@ -748,13 +748,13 @@ if(BuildMPEngine)
 		endif()
 	endif(MakeApplicationBundles)
 
-	# OpenJK-rpmod's own assets (assets/ in the repo: shaders, textures), packed as openjk-rpmod.pk3
+	# OpenJK-rpmod's own assets (assets/ in the repo: shaders, textures, models), packed as openjk-rpmod.pk3
 	# beside the engine, and installed into base/ so every server's game has them
 	file(GLOB_RECURSE RpmodAssetFiles CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/*")
 	set(RpmodAssetsPk3 "${CMAKE_BINARY_DIR}/openjk-rpmod.pk3")
 	add_custom_command(OUTPUT ${RpmodAssetsPk3}
 		COMMAND ${CMAKE_COMMAND} -E rm -f ${RpmodAssetsPk3}
-		COMMAND ${CMAKE_COMMAND} -E tar cf ${RpmodAssetsPk3} --format=zip shaders textures
+		COMMAND ${CMAKE_COMMAND} -E tar cf ${RpmodAssetsPk3} --format=zip shaders textures models
 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/assets"
 		DEPENDS ${RpmodAssetFiles}
 		COMMENT "Packing openjk-rpmod.pk3")

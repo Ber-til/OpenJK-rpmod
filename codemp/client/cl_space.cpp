@@ -432,11 +432,19 @@ static void SP_FieldRocks( spThing_t &t ) {
 void SPB_RegisterThing( spThing_t &t ) {
 	{
 		t.hModel = t.hShader = 0;
+		t.hParts.clear();
 		t.hRocks.clear();
 		switch ( t.kind ) {
-		case SPT_ASTEROID: case SPT_DEBRIS: case SPT_STATION:
+		case SPT_ASTEROID: case SPT_DEBRIS: case SPT_STATION: {
+			const spCatalog_t *c = SPB_CatalogEntry( t.asset );
+
 			t.hModel = re->RegisterModel( t.asset.c_str() );
+			if ( c ) {
+				for ( const std::string &part : c->parts )
+					t.hParts.push_back( re->RegisterModel( part.c_str() ) );
+			}
 			break;
+		}
 		case SPT_PLANET:
 			t.look.clear();		// its maps made when it's first drawn (cl_spaceplanet.cpp)
 			break;
@@ -732,6 +740,22 @@ static void SP_ReadContent( const char *answer, int what ) {
 				c.path = f[3];
 				c.size = (float)atof( f[4].c_str() );
 				c.extra.assign( f.begin() + 5, f.end() );	// a planet type's look: key=value
+				c.scale = 0.0f;
+				for ( const std::string &kv : c.extra ) {
+					if ( !Q_stricmpn( kv.c_str(), "scale=", 6 ) ) {
+						c.scale = (float)atof( kv.c_str() + 6 );
+					} else if ( !Q_stricmpn( kv.c_str(), "parts=", 6 ) ) {
+						for ( size_t at = 6; at < kv.size(); ) {
+							size_t comma = kv.find( ',', at );
+
+							if ( comma == std::string::npos )
+								comma = kv.size();
+							if ( comma > at )
+								c.parts.push_back( kv.substr( at, comma - at ) );
+							at = comma + 1;
+						}
+					}
+				}
 				sp.catalog.push_back( c );
 			}
 			continue;
@@ -3455,7 +3479,7 @@ static void SP_AddThings( const vec3_t cam ) {
 		return;
 	for ( const spThing_t &t : sp.sector->things ) {
 		if ( t.kind == SPT_ASTEROID || t.kind == SPT_DEBRIS || t.kind == SPT_STATION ) {
-			SP_AddModel( t.hModel, t.pos, t.ang, t.scale, cam );
+			SPB_AddThingModel( t, t.pos, t.ang, t.scale, cam, 255 );
 		} else if ( t.kind == SPT_FIELD && Distance( cam, t.pos ) - t.bound < SP_ROCKS_RANGE ) {
 			for ( const spRock_t &r : t.rocks ) {
 				const float d = Distance( cam, r.pos );
@@ -4166,6 +4190,21 @@ void SPB_HyperAsk( const char *sector ) {
 
 const std::vector<spCatalog_t> &SPB_Catalog( void ) {
 	return sp.catalog;
+}
+
+const spCatalog_t *SPB_CatalogEntry( const std::string &path ) {
+	for ( const spCatalog_t &c : sp.catalog ) {
+		if ( !Q_stricmp( c.path.c_str(), path.c_str() ) )
+			return &c;
+	}
+	return NULL;
+}
+
+// a station's, an asteroid's or debris' model, and its other parts when it's in several
+void SPB_AddThingModel( const spThing_t &t, const vec3_t pos, const vec3_t ang, float scale, const vec3_t cam, int alpha ) {
+	SP_AddModelA( t.hModel, pos, ang, scale, cam, alpha );
+	for ( qhandle_t h : t.hParts )
+		SP_AddModelA( h, pos, ang, scale, cam, alpha );
 }
 
 void SPB_Ships( std::vector<std::string> &ids, std::vector<std::string> &names ) {

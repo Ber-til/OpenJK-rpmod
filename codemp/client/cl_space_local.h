@@ -72,6 +72,7 @@ typedef struct {
 	std::string	look;				// the planet's maps made for this look (its key); "" not yet
 	qhandle_t	hSurface, hClouds, hLights, hRing, hAtmo;
 	qhandle_t	hModel, hShader;
+	std::vector<qhandle_t>	hParts;		// a model in parts (the catalog's): the others, drawn with hModel
 	std::vector<qhandle_t>	hRocks;
 	std::vector<spRock_t>	rocks;
 	float		bound;				// a field's rocks all within this of its middle
@@ -81,6 +82,8 @@ typedef struct {
 	std::string	kind, label, path;
 	float		size;				// a model's radius at scale 1, or a planet's or star's size to start from
 	std::vector<std::string>	extra;	// a planet type's look (key=value, as a thing's)
+	std::vector<std::string>	parts;	// a model too big for one md3: its other parts (parts=a,b), drawn with it
+	float		scale;				// the scale it's put at to start with (scale=n), 0 the usual
 } spCatalog_t;
 
 typedef struct {
@@ -136,6 +139,8 @@ typedef struct {
 // cl_space.cpp, for the build mode
 spSector_t	*SPB_Sector( void );						// the sector we fly in, NULL none
 const std::vector<spCatalog_t> &SPB_Catalog( void );
+const spCatalog_t	*SPB_CatalogEntry( const std::string &path );	// a model's entry, NULL none
+void		SPB_AddThingModel( const spThing_t &t, const vec3_t pos, const vec3_t ang, float scale, const vec3_t cam, int alpha );	// with its parts
 void		SPB_Ships( std::vector<std::string> &ids, std::vector<std::string> &names );	// ships an NPC can be
 qboolean	SPB_Pose( vec3_t pos, vec3_t ang, vec3_t axis[3] );	// the ship we fly (qfalse: not piloting)
 void		SPB_RegisterThing( spThing_t &t );			// its models or shader; a field's rocks made

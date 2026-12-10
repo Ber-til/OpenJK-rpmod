@@ -84,6 +84,8 @@ static struct {
 	float		distance, yaw, pitch;
 	unsigned	seed;
 	spThing_t	ghost;				// what's placed, as it would be (its models, a field's rocks)
+	std::string	scaledFor;			// the model the scale was last set for (its own, or the usual)
+	qboolean	ownScale;			// it was the model's own
 	std::string	ghostKey;			// its settings when it was made: changed, made again
 
 	// Things
@@ -280,7 +282,19 @@ static void SB_UpdateGhost( void ) {
 			g.models.push_back( entries[p - 1]->path );
 		}
 	} else if ( !entries.empty() ) {
-		g.asset = entries[Com_Clampi( 0, (int)entries.size() - 1, sb.pick[sb.kind] )]->path;
+		const spCatalog_t *c = entries[Com_Clampi( 0, (int)entries.size() - 1, sb.pick[sb.kind] )];
+
+		g.asset = c->path;
+		// another model picked: one with a scale of its own (the SWG stations, in metres) starts at it, and
+		// the next one without goes back to the usual
+		if ( kind != SPT_PLANET && kind != SPT_STAR && g.asset != sb.scaledFor ) {
+			if ( c->scale > 0.0f )
+				sb.scale = c->scale;
+			else if ( sb.ownScale )
+				sb.scale = 4.0f;
+			sb.ownScale = (qboolean)( c->scale > 0.0f );
+			sb.scaledFor = g.asset;
+		}
 	}
 	if ( kind == SPT_PLANET ) {
 		// its type's look (the catalog's), then what's set here
@@ -726,7 +740,7 @@ void SB_AddScene( const vec3_t cam ) {
 		if ( t->kind == SPT_PLANET || t->kind == SPT_STAR )
 			SPB_AddMarker( pos, 300.0f, cam, ghostMark );
 		else if ( t->hModel )
-			SPB_AddModel( t->hModel, pos, ang, t->scale, cam, 130 );
+			SPB_AddThingModel( *t, pos, ang, t->scale, cam, 130 );
 		else
 			SPB_AddMarker( pos, 300.0f, cam, ghostMark );
 		return;
@@ -736,7 +750,7 @@ void SB_AddScene( const vec3_t cam ) {
 
 	switch ( g.kind ) {
 	case SPT_ASTEROID: case SPT_DEBRIS: case SPT_STATION:
-		SPB_AddModel( g.hModel, pos, ang, sb.scale, cam, 130 );
+		SPB_AddThingModel( g, pos, ang, sb.scale, cam, 130 );
 		break;
 	case SPT_PLANET:
 		break;		// drawn as a planet (SB_GhostPlanet)
