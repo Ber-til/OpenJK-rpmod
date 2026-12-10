@@ -255,19 +255,18 @@ The console commands, keys and settings this client adds. What each feature does
 
 ## Space Travel
 
-- `/space launch [ship] [sector]` takes off (the public shuttle, from Coruscant orbit); `/space leave` lands you back on the ground
-- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull
+- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull. `/space launch` with no number opens the Inventory to pick one (there's no public shuttle); `/space leave` lands you back on the ground
 - `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
 - `/inventory fit <ship> [<slot> <component|none>]` shows a ship's fitting; with a slot (reactor, engine, booster, shield, armor, capacitor, weapon, droid) and a component's number, fits it (`none` takes it out)
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
 - `/space helm [ship]` on a ship's map takes its helm (launching that ship of yours when it isn't in space; Use at the helm spot does it too, and asks you to pick one if several of yours have this map); `/space land` aboard brings the ship back; `/space turret` at a turret spot aboard mans it, or lets it go (Use does it too)
 - `/space shipmap <item> [set|helm|turret [360|180|90]|clearturrets|clear]` (RPMod admins, standing on the map): this map as the ship item's inside, its helm or a turret where you stand and face, the turrets cleared, or no map; without an action, what it has
 - `/space move <juke|roll|break|cartwheel|koiogran|dive> [left|right]` flies a maneuver you have (Pilot skills), for a bind: `bind q "space move roll left"`
-- `/space fire` fires one shot of your ship's guns (Mouse1 holds them down), for a bind, as the guns' refire and heat allow
+- `/space fire [2]` fires one shot of your ship's weapon, or its second (`2`; Mouse1 and Mouse2 hold them down), for a bind, as its refire, the heat bar or its shots left allow
 - `/space dock` docks at the nearest station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the nearest station
 - `/space build` (RPMod admins) opens or closes the build panel, to build the sector you fly in (N)
 - `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off
-- `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the right mouse button, Backspace)
+- `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the middle mouse button, Backspace)
 - `/space npc spawn <ship> [passive|aggressive] [count] [name]` (RPMod admins) puts NPC ships ahead of you; `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
 - `/space say <text>` talks to everyone flying in the sector (Y); `/space say link <text>` to the ship linked with yours; `/space hail` hails the ship in your target box; `/space answer yes|no|end` answers a hail (F1, F2) or ends the link
 - `/space land` near a planet that's landed on lands there (F)

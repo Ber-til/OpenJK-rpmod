@@ -90,6 +90,18 @@ typedef struct {
 	float	yaw, arc;				// the way it faces on the map, and how far round it turns (360: all the way)
 } spTurret_t;
 
+// a weapon: one fitted (C1B3R's w1=, w2=: lasers, ions, proton torpedoes, concussion missiles), or a ship
+// file's guns (lasers: others' ships, NPCs). Its kind in C1B3R's order (spacecontent.WEAPON_KINDS)
+enum { SPW_LASER, SPW_ION, SPW_TORPEDO, SPW_MISSILE, SPW_KINDS };
+static const char *spWeaponNames[SPW_KINDS] = { "laser", "ion", "torpedo", "missile" };
+static const char *spAmmoNames[SPW_KINDS] = { "", "", "Torpedoes", "Missiles" };
+
+typedef struct {
+	int			kind;
+	float		damage, speed, refire, homing;	// homing: degrees a second it turns toward its target
+	int			ammo;				// shots from full (torpedoes, missiles); 0: fired off the heat bar
+} spWeapon_t;
+
 typedef struct {
 	std::string	id, name, model;
 	float		scale, radius, maxSpeed, boost, accel, turnRate, rollRate, hull, shield;
@@ -97,7 +109,9 @@ typedef struct {
 	std::string	map;				// a ship map: walked, flown from its helm
 	vec3_t		helmOrg;			// the helm on the map, the yaw its nose points along, how near to take it
 	float		helmYaw, helmRadius;
-	float		weaponDamage, weaponSpeed, weaponRefire;	// no damage: unarmed
+	float		weaponDamage, weaponSpeed, weaponRefire;	// its file's guns (no damage: none)
+	spWeapon_t	weapons[2];			// what it fires: Mouse1's, Mouse2's (ours: what's fitted, C1B3R says)
+	int			numWeapons;
 	float		heatShots, heatSeconds, heatDelay;	// the weapons' bar: shots from full, seconds back to full, ms before it starts
 	float		boostTime, boostRecharge;	// seconds of boost from full, and back to full
 	std::vector<spTurret_t>	turrets;	// a ship map's turret spots
@@ -147,16 +161,19 @@ typedef struct spOther_s {
 } spOther_t;
 
 typedef struct {
-	vec3_t	pos, dir;
+	vec3_t	pos, dir;				// where its head is now, the way it flies
 	float	speed;
-	int		born;
+	int		born, last;				// last: when it was moved
 	int		owner;
+	int		kind;					// SPW_*
+	int		target;					// a torpedo's or missile's: the ship it turns toward, -1 none
 } spBolt_t;
 
 typedef struct {
 	vec3_t	pos;
 	int		born;
 	qboolean	blast;				// a ship blown up, else a hit's flash
+	int		kind;					// the weapon that hit (SPW_*)
 } spFlash_t;
 
 // a bit of smoke, fire, a fireball or a spark: drawn from born (it may be later) for life ms
@@ -202,7 +219,12 @@ static struct {
 
 	// combat
 	float		hull, shield;			// our own ship's, 0 to 1, as C1B3R says
-	int			lastShot;
+	int			lastShot;				// a shot off the heat bar
+	int			lastShots[2];			// each weapon's last shot
+	int			ammo[2];				// each weapon's shots left (C1B3R's, run on here), -1 not one with shots
+	int			ionizedUntil;			// an ion bolt hit us: sluggish till then (half the turn, no boost)
+	int			shakeUntil;				// a torpedo or missile hit us: the view shakes till then
+	int			noWeaponSaid;			// when "no weapon fitted" was last said
 	spShip_t	own;					// the ship we fly: its file's, by the numbers its fitted components make (C1B3R's)
 	int			ownItem, ownLook;		// the ship item we fly, and its look's version
 	float		boostLeft;				// the boost bar, 0 to 1; at 0 no boost till it's back to a quarter
@@ -216,8 +238,8 @@ static struct {
 	qboolean	attackHeld;
 	int			target;					// the ship nearest the nose, -1 none
 	float		fovX, fovY;				// the last view's, for the target box
-	qhandle_t	hBoltCore, hBoltGlow, hFlash;
-	sfxHandle_t	sFire, sHit, sBlast, sDebris;
+	qhandle_t	hBoltCore, hBoltGlow, hFlash, hIonCore, hIonGlow;
+	sfxHandle_t	sFire, sHit, sBlast, sDebris, sIon, sTorpedo, sMissile;
 
 	// the look of it: engines, smoke, fireballs, sparks, the dust we fly through
 	std::vector<spPuff_t>	puffs;
@@ -503,7 +525,12 @@ static void SP_Register( void ) {
 	sp.hBoltCore = re->RegisterShader( "gfx/effects/sabers/red_line" );
 	sp.hBoltGlow = re->RegisterShader( "gfx/effects/sabers/red_glow" );
 	sp.hFlash = re->RegisterShader( "gfx/effects/sabers/orange_glow" );
+	sp.hIonCore = re->RegisterShader( "gfx/effects/sabers/blue_line" );
+	sp.hIonGlow = re->RegisterShader( "gfx/effects/sabers/blue_glow" );
 	sp.sFire = S_RegisterSound( "sound/weapons/blaster/fire.mp3" );
+	sp.sIon = S_RegisterSound( "sound/weapons/demp2/fire.mp3" );
+	sp.sTorpedo = S_RegisterSound( "sound/weapons/rocket/fire.mp3" );
+	sp.sMissile = S_RegisterSound( "sound/weapons/concussion/fire.mp3" );
 	sp.sHit = S_RegisterSound( "sound/weapons/blaster/hit_wall.mp3" );
 	sp.sBlast = S_RegisterSound( "sound/weapons/explosions/explosion_huge1.mp3" );
 	sp.hHyper = re->RegisterShader( "gfx/effects/sabers/blue_line" );
@@ -774,6 +801,8 @@ static void SP_ReadContent( const char *answer, int what ) {
 				VectorClear( s.helmOrg );
 				s.helmYaw = s.helmRadius = 0.0f;
 				s.weaponDamage = s.weaponSpeed = s.weaponRefire = 0.0f;
+				s.numWeapons = 0;
+				memset( s.weapons, 0, sizeof( s.weapons ) );
 				s.engineSound.clear();
 				s.flybySound.clear();
 				s.hyperSound.clear();
@@ -808,6 +837,13 @@ static void SP_ReadContent( const char *answer, int what ) {
 				s.weaponDamage = (float)atof( f[3].c_str() );
 				s.weaponSpeed = (float)atof( f[4].c_str() );
 				s.weaponRefire = (float)atof( f[5].c_str() );
+				// its file's guns: lasers (what others' ships and NPCs fire)
+				memset( s.weapons, 0, sizeof( s.weapons ) );
+				s.weapons[0].kind = SPW_LASER;
+				s.weapons[0].damage = s.weaponDamage;
+				s.weapons[0].speed = s.weaponSpeed;
+				s.weapons[0].refire = s.weaponRefire;
+				s.numWeapons = s.weaponDamage > 0.0f ? 1 : 0;
 			} else if ( k == "skins" ) {
 				s.skins.clear();
 				for ( size_t i = 3; i < f.size(); i++ )
@@ -957,7 +993,13 @@ static void SP_Launch( const char *ship, const char *sector ) {
 		SP_Message( "join a server first: space is reached through C1B3R" );
 		return;
 	}
-	sp.wantShip = ship ? ship : "";
+	// only a ship of your own (or one you crew), picked in the Inventory: no public shuttle
+	if ( !ship || !ship[0] ) {
+		SP_Message( "pick a ship in your Inventory and Launch it (or take a ship map's helm)" );
+		Cbuf_AddText( "inventory\n" );
+		return;
+	}
+	sp.wantShip = ship;
 	sp.wantSector = sector ? sector : "";
 	if ( !sp.contentKnown ) {
 		sp.mode = SP_CONTENT;
@@ -1009,12 +1051,44 @@ static void SP_Leave( void ) {
 	SP_Message( "back on the ground" );
 }
 
-// the numbers C1B3R says the ship flies by, its components fitted: key=value, comma-separated
+// a weapon C1B3R says is fitted: kind/damage/speed/refire/ammo/homing/blast/life
+static void SP_ReadWeapon( spWeapon_t *w, const char *text ) {
+	char kind[16];
+	const char *slash = strchr( text, '/' );
+	float damage = 0.0f, speed = 0.0f, refire = 0.0f, homing = 0.0f;
+	int ammo = 0;
+
+	memset( w, 0, sizeof( *w ) );
+	Q_strncpyz( kind, text, Q_min( (int)sizeof( kind ), slash ? (int)( slash - text ) + 1 : (int)sizeof( kind ) ) );
+	for ( int k = 0; k < SPW_KINDS; k++ )
+		if ( !Q_stricmp( kind, spWeaponNames[k] ) )
+			w->kind = k;
+	if ( slash )
+		sscanf( slash + 1, "%f/%f/%f/%d/%f", &damage, &speed, &refire, &ammo, &homing );
+	w->damage = damage;
+	w->speed = speed;
+	w->refire = refire;
+	w->ammo = ammo;
+	w->homing = homing;
+}
+
+// fires anything off the heat bar (lasers, ions)
+static qboolean SP_HeatWeapon( const spShip_t *s ) {
+	for ( int i = 0; s && i < s->numWeapons; i++ )
+		if ( s->weapons[i].ammo <= 0 )
+			return qtrue;
+	return qfalse;
+}
+
+// the numbers C1B3R says the ship flies by, its components fitted: key=value, comma-separated. Its weapons
+// are only those it says (w1=, w2=): none, it fires nothing
 static void SP_ApplyStats( spShip_t *s, const char *stats ) {
 	char buf[1024], *p, *next;
 
 	if ( !stats || !*stats )
 		return;
+	s->numWeapons = 0;
+	memset( s->weapons, 0, sizeof( s->weapons ) );
 	Q_strncpyz( buf, stats, sizeof( buf ) );
 	for ( p = buf; p && *p; p = next ) {
 		char *eq;
@@ -1026,8 +1100,16 @@ static void SP_ApplyStats( spShip_t *s, const char *stats ) {
 		if ( !( eq = strchr( p, '=' ) ) )
 			continue;
 		*eq++ = '\0';
-		if ( !Q_stricmp( p, "weapon" ) && sscanf( eq, "%f/%f/%f", &a, &b, &c ) == 3 ) {
-			s->weaponDamage = a; s->weaponSpeed = b; s->weaponRefire = c;
+		if ( ( !Q_stricmp( p, "w1" ) || !Q_stricmp( p, "w2" ) ) ) {
+			const int i = p[1] - '1';
+
+			SP_ReadWeapon( &s->weapons[i], eq );
+			s->numWeapons = Q_max( s->numWeapons, i + 1 );
+		} else if ( !Q_stricmp( p, "weapon" ) && sscanf( eq, "%f/%f/%f", &a, &b, &c ) == 3 ) {
+			// an older C1B3R's: its one gun, a laser
+			s->weapons[0].kind = SPW_LASER;
+			s->weapons[0].damage = a; s->weapons[0].speed = b; s->weapons[0].refire = c;
+			s->numWeapons = Q_max( s->numWeapons, 1 );
 		} else if ( !Q_stricmp( p, "heat" ) && sscanf( eq, "%f/%f/%f", &a, &b, &c ) == 3 ) {
 			s->heatShots = a; s->heatSeconds = b; s->heatDelay = c;
 		} else {
@@ -1050,8 +1132,12 @@ static void SP_ApplyStats( spShip_t *s, const char *stats ) {
 void CL_Space_Refit( const char *stats ) {
 	if ( ( sp.mode == SP_FLYING || sp.mode == SP_ABOARD ) && sp.ship == &sp.own ) {
 		SP_ApplyStats( &sp.own, stats );
-		if ( sp.heat < 0.0f && sp.own.weaponDamage > 0.0f )
+		if ( sp.heat < 0.0f && SP_HeatWeapon( &sp.own ) )
 			sp.heat = 1.0f;
+		else if ( !SP_HeatWeapon( &sp.own ) )
+			sp.heat = -1.0f;
+		for ( int i = 0; i < 2; i++ )
+			sp.ammo[i] = i < sp.own.numWeapons && sp.own.weapons[i].ammo > 0 ? sp.own.weapons[i].ammo : -1;
 	}
 }
 
@@ -1090,7 +1176,12 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.smokeNext.clear();
 	sp.flybyAt.clear();
 	sp.hull = sp.shield = 1.0f;
-	sp.heat = sp.ship->weaponDamage > 0.0f ? 1.0f : -1.0f;
+	sp.heat = SP_HeatWeapon( sp.ship ) ? 1.0f : -1.0f;
+	for ( int i = 0; i < 2; i++ ) {
+		sp.ammo[i] = i < sp.ship->numWeapons && sp.ship->weapons[i].ammo > 0 ? sp.ship->weapons[i].ammo : -1;
+		sp.lastShots[i] = 0;
+	}
+	sp.ionizedUntil = sp.shakeUntil = 0;
 	sp.overheated = qfalse;
 	sp.turret = 0;
 	sp.target = -1;
@@ -1230,6 +1321,45 @@ static void SP_Cool( int ms ) {
 		sp.overheated = qfalse;
 }
 
+static sfxHandle_t SP_FireSound( int kind ) {
+	return kind == SPW_ION ? sp.sIon : kind == SPW_TORPEDO ? sp.sTorpedo : kind == SPW_MISSILE ? sp.sMissile : sp.sFire;
+}
+
+// a shot of ship's weapon i along dir, if it's ready: off the heat bar, or one of its shots; a torpedo or
+// missile homes in on our target
+static qboolean SP_TryFire( const spShip_t *ship, int i, const vec3_t dir ) {
+	if ( !ship || i < 0 || i >= ship->numWeapons || ship->weapons[i].damage <= 0.0f )
+		return qfalse;
+	const spWeapon_t &w = ship->weapons[i];
+
+	if ( cls.realtime - sp.lastShots[i] < (int)w.refire )
+		return qfalse;
+	if ( w.ammo > 0 ) {
+		if ( sp.ammo[i] == 0 )
+			return qfalse;
+		if ( sp.ammo[i] > 0 )
+			sp.ammo[i]--;
+	} else {
+		if ( !SP_CanFire() )
+			return qfalse;
+		SP_Shot( ship );
+	}
+	sp.lastShots[i] = cls.realtime;
+	CL_SpaceNet_Fire( dir, i, w.homing > 0.0f ? sp.target : -1 );
+	S_StartLocalSound( SP_FireSound( w.kind ), CHAN_AUTO );
+	return qtrue;
+}
+
+// Mouse1 or Mouse2 with nothing fitted there: said, now and then
+static void SP_NoWeapon( int i ) {
+	if ( cls.realtime - sp.noWeaponSaid < 3000 )
+		return;
+	sp.noWeaponSaid = cls.realtime;
+	SP_Message( i == 0 ? "no weapon fitted: Inventory, the ship, Fit..." : sp.ship && sp.ship->numWeapons == 1
+		? "nothing for the right mouse button: a second weapon slot's (Weapon 2) isn't filled, or this ship has none"
+		: "no weapon fitted: Inventory, the ship, Fit..." );
+}
+
 static int SP_NearTurret( void );
 static void SP_Sound( sfxHandle_t sfx, const vec3_t where, float range );
 
@@ -1291,13 +1421,14 @@ void CL_Space_Command( const char *what, const char *arg1, const char *arg2 ) {
 		SP_Launch( arg1, arg2 );
 	else if ( !Q_stricmp( what, "leave" ) )
 		SP_Leave();
-	else if ( !Q_stricmp( what, "fire" ) && SP_Piloting() && sp.ship && sp.ship->weaponDamage > 0.0f ) {
-		// one shot along the nose (Mouse1 holds the guns down), as the guns allow
-		if ( !sp.docked && cls.realtime >= sp.safeUntil && cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
-			SP_Shot( sp.ship );
-			CL_SpaceNet_Fire( sp.axis[0] );
-			S_StartLocalSound( sp.sFire, CHAN_AUTO );
-		}
+	else if ( !Q_stricmp( what, "fire" ) && SP_Piloting() && sp.ship ) {
+		// one shot along the nose of the first weapon, or the second (/space fire 2): Mouse1 and Mouse2 hold them down
+		const int i = atoi( arg1 ) == 2 ? 1 : 0;
+
+		if ( i >= sp.ship->numWeapons )
+			SP_NoWeapon( i );
+		else if ( !sp.docked && cls.realtime >= sp.safeUntil )
+			SP_TryFire( sp.ship, i, sp.axis[0] );
 	} else if ( !Q_stricmp( what, "hyper" ) && SP_Piloting() ) {
 		if ( !*arg1 )
 			SG_Open( (qboolean)!SG_IsOpen() );
@@ -1389,9 +1520,18 @@ void CL_Space_Other( int id, const vec3_t pos, const vec3_t ang, const vec3_t ve
 	o.shield = shield;
 }
 
-void CL_Space_Status( float hull, float shield, float heat, qboolean overheated ) {
+void CL_Space_Status( float hull, float shield, float heat, qboolean overheated, int ammo1, int ammo2 ) {
+	const int ammo[2] = { ammo1, ammo2 };
+
 	sp.hull = hull;
 	sp.shield = shield;
+	// shots left: C1B3R's, but ours a moment after we fired (it may not have taken the shot yet)
+	for ( int i = 0; i < 2; i++ ) {
+		if ( ammo[i] < 0 || sp.ammo[i] < 0 || cls.realtime - sp.lastShots[i] >= SP_HEAT_TRUST_MS )
+			sp.ammo[i] = ammo[i];
+		else
+			sp.ammo[i] = Q_min( sp.ammo[i], ammo[i] );
+	}
 	if ( heat < 0.0f ) {
 		sp.heat = -1.0f;
 		sp.overheated = qfalse;
@@ -1525,7 +1665,7 @@ static void SP_Smoke( int *next, const vec3_t pos, const vec3_t vel, float radiu
 		SP_Puff( at, drift, 0, 260 + rand() % 120, radius * 0.25f, radius * 0.1f, sp.hFire, 255, 170, 90, 255 );
 }
 
-void CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed ) {
+void CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed, int kind, int target ) {
 	spBolt_t b;
 
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
@@ -1533,15 +1673,67 @@ void CL_Space_Bolt( int owner, const vec3_t pos, const vec3_t dir, float speed )
 	VectorCopy( pos, b.pos );
 	VectorCopy( dir, b.dir );
 	b.speed = speed;
-	b.born = cls.realtime;
+	b.born = b.last = cls.realtime;
 	b.owner = owner;
+	b.kind = Com_Clampi( 0, SPW_KINDS - 1, kind );
+	b.target = b.kind == SPW_TORPEDO || b.kind == SPW_MISSILE ? target : -1;
 	if ( sp.bolts.size() < 256 )
 		sp.bolts.push_back( b );
 	if ( owner != sp.id )
-		SP_Sound( sp.sFire, pos, 4000.0f );
+		SP_Sound( SP_FireSound( b.kind ), pos, 4000.0f );
 }
 
-void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
+// how long a bolt flies, and how sharply a homing one turns (degrees a second: C1B3R's, a little sharper
+// for its pilot's Gunnery; ours only shows it)
+static int SP_BoltLife( int kind ) {
+	return kind == SPW_TORPEDO ? 5000 : kind == SPW_MISSILE ? 4000 : SP_BOLT_LIFE;
+}
+
+static float SP_BoltHoming( int kind ) {
+	return kind == SPW_TORPEDO ? 60.0f : kind == SPW_MISSILE ? 110.0f : 0.0f;
+}
+
+static void SP_OwnPos( vec3_t out );
+
+// the bolts flown on this frame: a homing one turned toward where its target is shown
+static void SP_MoveBolts( void ) {
+	for ( spBolt_t &b : sp.bolts ) {
+		const float dt = Com_Clamp( 0.0f, 0.2f, ( cls.realtime - b.last ) * 0.001f );
+		vec3_t at, ang, to;
+		qboolean seen = qfalse;
+
+		b.last = cls.realtime;
+		if ( b.target >= 0 ) {
+			auto it = sp.others.find( b.target );
+
+			if ( b.target == sp.id ) {
+				SP_OwnPos( at );
+				seen = qtrue;
+			}
+			else if ( it != sp.others.end() )
+				seen = SP_OtherAt( it->second, at, ang );
+		}
+		if ( seen ) {
+			float angle, most;
+
+			VectorSubtract( at, b.pos, to );
+			if ( VectorNormalize( to ) > 1.0f ) {
+				angle = RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( b.dir, to ) ) ) );
+				most = SP_BoltHoming( b.kind ) * dt;
+				if ( angle <= most ) {
+					VectorCopy( to, b.dir );
+				} else {
+					for ( int k = 0; k < 3; k++ )
+						b.dir[k] += ( to[k] - b.dir[k] ) * ( most / angle );
+					VectorNormalize( b.dir );
+				}
+			}
+		}
+		VectorMA( b.pos, b.speed * dt, b.dir, b.pos );
+	}
+}
+
+void CL_Space_Hit( int target, const vec3_t pos, qboolean down, int kind ) {
 	spFlash_t f;
 
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
@@ -1549,6 +1741,17 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 	VectorCopy( pos, f.pos );
 	f.born = cls.realtime;
 	f.blast = down;
+	f.kind = Com_Clampi( 0, SPW_KINDS - 1, kind );
+	// our ship hit: an ion bolt leaves it sluggish a moment; a torpedo or missile shakes it
+	if ( target == sp.id && !down && SP_Piloting() ) {
+		if ( f.kind == SPW_ION ) {
+			if ( cls.realtime >= sp.ionizedUntil )
+				SP_Message( "ionized: your ship is sluggish for a moment" );
+			sp.ionizedUntil = cls.realtime + 2000;
+		} else if ( f.kind == SPW_TORPEDO || f.kind == SPW_MISSILE ) {
+			sp.shakeUntil = cls.realtime + ( f.kind == SPW_TORPEDO ? 700 : 450 );
+		}
+	}
 	if ( sp.flashes.size() < 64 )
 		sp.flashes.push_back( f );
 	// the bolt that hit is spent: the nearest one drawn to where it hit
@@ -1558,11 +1761,8 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 
 		for ( size_t i = 0; i < sp.bolts.size(); i++ ) {
 			const spBolt_t &b = sp.bolts[i];
-			vec3_t at;
-			float d;
+			const float d = Distance( b.pos, pos );
 
-			VectorMA( b.pos, b.speed * ( cls.realtime - b.born ) * 0.001f, b.dir, at );
-			d = Distance( at, pos );
 			if ( d < bestD ) {
 				bestD = d;
 				best = (int)i;
@@ -1593,6 +1793,9 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down ) {
 		if ( down ) {
 			SP_Explode( pos, vel, radius );
 			SP_Sound( sp.sDebris, pos, 8000.0f );
+		} else if ( f.kind == SPW_TORPEDO || f.kind == SPW_MISSILE ) {
+			// a burst: a fireball of its own, bigger for a torpedo
+			SP_Explode( pos, vel, radius * ( f.kind == SPW_TORPEDO ? 0.6f : 0.35f ) );
 		} else {
 			SP_HitLook( pos, radius, (qboolean)( shield > 0.03f ) );
 		}
@@ -1889,9 +2092,11 @@ static void SP_Fly( float dt ) {
 		sp.boostHeld = qfalse;
 		sp.pendingYaw = sp.pendingPitch = 0.0f;
 	}
-	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f );
+	// an ion bolt hit us: half the turn, no boost, for a moment
+	const qboolean ionized = (qboolean)( cls.realtime < sp.ionizedUntil );
+	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f && !ionized );
 	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
-	float turn = s->turnRate * dt, take, target, sideSpeed = 0.0f, moveSpeed = 0.0f;
+	float turn = s->turnRate * dt * ( ionized ? 0.5f : 1.0f ), take, target, sideSpeed = 0.0f, moveSpeed = 0.0f;
 
 	if ( sp.move >= 0 ) {
 		// a maneuver: flown as it's shaped, the mouse and the roll keys let go meanwhile
@@ -1923,9 +2128,9 @@ static void SP_Fly( float dt ) {
 		SP_Turn( 1, take );
 		// roll: A and D
 		if ( SP_Held( A_CAP_A, A_LOW_A ) )
-			SP_Turn( 0, -s->rollRate * dt );
+			SP_Turn( 0, -s->rollRate * dt * ( ionized ? 0.5f : 1.0f ) );
 		if ( SP_Held( A_CAP_D, A_LOW_D ) )
-			SP_Turn( 0, s->rollRate * dt );
+			SP_Turn( 0, s->rollRate * dt * ( ionized ? 0.5f : 1.0f ) );
 	}
 	SP_AxisAngles();
 	// what the mouse asked more than a second's turn is let go
@@ -2269,16 +2474,18 @@ void CL_Space_Frame( void ) {
 		// in hyperspace: no poses (they'd be the old sector's) till C1B3R's SECTOR is in
 		if ( !sp.jumpAt )
 			CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
-		if ( sp.held[A_MOUSE1] && !SG_IsOpen() && !SB_HoldsFire() && sp.ship && sp.ship->weaponDamage > 0.0f && !sp.docked && cls.realtime >= sp.safeUntil
-			&& cls.realtime - sp.lastShot >= (int)sp.ship->weaponRefire && SP_CanFire() ) {
-			SP_Shot( sp.ship );
-			CL_SpaceNet_Fire( sp.axis[0] );
-			S_StartLocalSound( sp.sFire, CHAN_AUTO );
+		// Mouse1 the first weapon, Mouse2 the second, held down
+		if ( !SG_IsOpen() && !SB_HoldsFire() && sp.ship && !sp.docked && cls.realtime >= sp.safeUntil ) {
+			if ( sp.held[A_MOUSE1] )
+				SP_TryFire( sp.ship, 0, sp.axis[0] );
+			if ( sp.held[A_MOUSE2] )
+				SP_TryFire( sp.ship, 1, sp.axis[0] );
 		}
 	}
+	SP_MoveBolts();
 	// bolts past their life, flashes done
 	for ( auto it = sp.bolts.begin(); it != sp.bolts.end(); ) {
-		if ( cls.realtime - it->born > SP_BOLT_LIFE )
+		if ( cls.realtime - it->born > SP_BoltLife( it->kind ) )
 			it = sp.bolts.erase( it );
 		else
 			++it;
@@ -2456,8 +2663,11 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 	// the crosshair, Backspace none
 	if ( down && ( key == A_CAP_T || key == A_LOW_T ) )
 		SP_PickTarget( sp.held[A_SHIFT] ? 2 : 0 );
-	if ( down && key == A_MOUSE2 )
+	// the middle mouse button: the ship under the crosshair (Mouse2 fires the second weapon)
+	if ( down && key == A_MOUSE3 )
 		SP_PickTarget( 3 );
+	if ( down && ( key == A_MOUSE1 || key == A_MOUSE2 ) && !SG_IsOpen() && sp.ship && ( key == A_MOUSE1 ? 0 : 1 ) >= sp.ship->numWeapons )
+		SP_NoWeapon( key == A_MOUSE1 ? 0 : 1 );
 	if ( down && key == A_BACKSPACE )
 		sp.target = -1;
 	if ( down && ( key == A_MWHEELUP || key == A_MWHEELDOWN ) )
@@ -2552,14 +2762,12 @@ void CL_Space_FilterCmd( usercmd_t *cmd ) {
 				if ( off > half || off < -half )
 					cl.viewangles[YAW] = tu.yaw + Com_Clamp( -half, half, off );
 			}
-			if ( attack && guns->weaponDamage > 0.0f && cls.realtime - sp.lastShot >= (int)guns->weaponRefire
-				&& SP_CanFire() && it != sp.others.end() && SP_OtherAt( it->second, pos, ang ) ) {
-				SP_Shot( guns );
+			// a turret fires the ship's first weapon
+			if ( attack && guns->numWeapons > 0 && it != sp.others.end() && SP_OtherAt( it->second, pos, ang ) ) {
 				AnglesToAxis( ang, axis );
 				AngleVectors( cl.viewangles, fwd, NULL, NULL );
 				SP_MapToShip( fwd, axis, dir );
-				CL_SpaceNet_Fire( dir );
-				S_StartLocalSound( sp.sFire, CHAN_AUTO );
+				SP_TryFire( guns, 0, dir );
 			}
 		}
 		sp.useHeld = use;
@@ -3170,13 +3378,12 @@ static void SP_AddBoltLights( const vec3_t cam ) {
 			SP_AddLight( f.pos, cam, ( f.blast ? 1200.0f : 400.0f ) * ( 1.0f - age / life ), 1.0f, 0.6f, 0.25f );
 	}
 	for ( const spBolt_t &b : sp.bolts ) {
-		const float t = ( cls.realtime - b.born ) * 0.001f;
-		vec3_t at;
-
-		if ( t < 0.0f || t > 2.0f )
-			continue;
-		VectorMA( b.pos, b.speed * t, b.dir, at );
-		SP_AddLight( at, cam, 250.0f, b.owner == sp.id ? 1.0f : 1.0f, 0.3f, 0.25f );
+		if ( b.kind == SPW_ION )
+			SP_AddLight( b.pos, cam, 250.0f, 0.35f, 0.55f, 1.0f );
+		else if ( b.kind == SPW_TORPEDO || b.kind == SPW_MISSILE )
+			SP_AddLight( b.pos, cam, b.kind == SPW_TORPEDO ? 450.0f : 300.0f, 1.0f, 0.6f, 0.3f );
+		else
+			SP_AddLight( b.pos, cam, 250.0f, 1.0f, 0.3f, 0.25f );
 	}
 }
 
@@ -3455,16 +3662,37 @@ static void SP_AddGalaxy( const vec3_t cam ) {
 
 // the bolts in flight, hits' flashes, ships blown up
 static void SP_AddCombat( const vec3_t cam ) {
-	static const byte boltCore[4] = { 255, 255, 255, 255 }, boltGlow[4] = { 255, 60, 40, 255 };
+	static const byte boltCore[4] = { 255, 255, 255, 255 }, boltGlow[4] = { 255, 60, 40, 255 }, ionGlow[4] = { 90, 160, 255, 255 };
+	static const byte torpedoHead[4] = { 255, 220, 170, 255 }, torpedoTrail[4] = { 255, 140, 60, 200 };
+	static const byte missileHead[4] = { 255, 245, 220, 255 }, missileTrail[4] = { 200, 190, 180, 150 };
 
 	for ( const spBolt_t &b : sp.bolts ) {
 		const float t = ( cls.realtime - b.born ) * 0.001f;
-		vec3_t head, tail;
+		vec3_t tail;
 
-		VectorMA( b.pos, b.speed * t, b.dir, head );
-		VectorMA( head, -Q_min( 220.0f, b.speed * t ), b.dir, tail );
-		SP_AddLine( head, tail, cam, 10.0f, sp.hBoltGlow, boltGlow );
-		SP_AddLine( head, tail, cam, 3.0f, sp.hBoltCore, boltCore );
+		switch ( b.kind ) {
+		case SPW_TORPEDO: case SPW_MISSILE: {
+			// a glowing head and a long trail behind it, flickering a little
+			const qboolean torpedo = (qboolean)( b.kind == SPW_TORPEDO );
+			const float flicker = 0.85f + 0.15f * sinf( cls.realtime * 0.05f + b.born );
+
+			VectorMA( b.pos, -Q_min( torpedo ? 520.0f : 380.0f, b.speed * t ), b.dir, tail );
+			SP_AddLine( b.pos, tail, cam, torpedo ? 18.0f : 10.0f, sp.hBoltGlow, torpedo ? torpedoTrail : missileTrail );
+			SP_AddSprite( b.pos, cam, ( torpedo ? 70.0f : 38.0f ) * flicker, sp.hFlash, torpedo ? torpedoHead : missileHead );
+			SP_AddSprite( b.pos, cam, ( torpedo ? 26.0f : 14.0f ) * flicker, sp.hFlash, boltCore );
+			break;
+		}
+		case SPW_ION:
+			VectorMA( b.pos, -Q_min( 260.0f, b.speed * t ), b.dir, tail );
+			SP_AddLine( b.pos, tail, cam, 14.0f, sp.hIonGlow, ionGlow );
+			SP_AddLine( b.pos, tail, cam, 4.0f, sp.hIonCore, boltCore );
+			break;
+		default:
+			VectorMA( b.pos, -Q_min( 220.0f, b.speed * t ), b.dir, tail );
+			SP_AddLine( b.pos, tail, cam, 10.0f, sp.hBoltGlow, boltGlow );
+			SP_AddLine( b.pos, tail, cam, 3.0f, sp.hBoltCore, boltCore );
+			break;
+		}
 	}
 	SP_AddPuffs( cam );
 	SP_AddDust( cam );
@@ -3472,9 +3700,12 @@ static void SP_AddCombat( const vec3_t cam ) {
 		const float life = f.blast ? SP_BLAST_MS : SP_FLASH_MS;
 		const float k = Com_Clamp( 0.0f, 1.0f, ( cls.realtime - f.born ) / life );
 		const byte a = (byte)( 255 * ( 1.0f - k ) );
-		const byte rgba[4] = { a, (byte)( a * ( f.blast ? 0.6f : 0.85f ) ), (byte)( a * 0.3f ), a };
+		const qboolean ion = (qboolean)( !f.blast && f.kind == SPW_ION ), heavy = (qboolean)( !f.blast && ( f.kind == SPW_TORPEDO || f.kind == SPW_MISSILE ) );
+		const byte rgba[4] = { ion ? (byte)( a * 0.4f ) : a, (byte)( a * ( ion ? 0.7f : f.blast ? 0.6f : 0.85f ) ), ion ? a : (byte)( a * 0.3f ), a };
 
-		SP_AddSprite( f.pos, cam, f.blast ? 150.0f + 650.0f * k : 60.0f + 60.0f * k, sp.hFlash, rgba );
+		// an ion hit crackles blue round where it struck; a torpedo's or missile's burst is big
+		SP_AddSprite( f.pos, cam, f.blast ? 150.0f + 650.0f * k : heavy ? 120.0f + 320.0f * k : ion ? 90.0f + 140.0f * k : 60.0f + 60.0f * k,
+			ion ? sp.hIonGlow : sp.hFlash, rgba );
 		if ( f.blast )
 			SP_AddSprite( f.pos, cam, 80.0f + 300.0f * k, sp.hFlash, rgba );
 	}
@@ -3579,6 +3810,13 @@ qboolean CL_Space_RenderScene( const refdef_t *fd ) {
 	view.rdflags = RDF_NOWORLDMODEL;
 	memset( view.areamask, 0, sizeof( view.areamask ) );
 	SP_Camera( cam, view.viewaxis );
+	// a torpedo or missile hit us: the view shakes, less and less
+	if ( cls.realtime < sp.shakeUntil ) {
+		const float k = ( sp.shakeUntil - cls.realtime ) / 700.0f;
+
+		for ( int i = 0; i < 3; i++ )
+			cam[i] += SP_Rand() * 30.0f * k;
+	}
 	VectorClear( view.vieworg );
 	VectorCopy( cam, sp.camPos );
 	AxisCopy( view.viewaxis, sp.camAxis );
@@ -3767,8 +4005,19 @@ static void SP_DrawTarget( void ) {
 			vec3_t aim;
 			float t, lf, ls, lu, px, py;
 
-			if ( mine && mine->weaponSpeed > 0.0f ) {
-				t = Distance( pos, me ) / mine->weaponSpeed;
+			// a torpedo or missile fitted: LOCK while the target's within 30 degrees of the nose (it'll home in on it)
+			if ( mine && SP_Piloting() ) {
+				qboolean homing = qfalse;
+				vec3_t to;
+
+				for ( int i = 0; i < mine->numWeapons; i++ )
+					homing = (qboolean)( homing || mine->weapons[i].homing > 0.0f );
+				VectorSubtract( pos, me, to );
+				if ( homing && VectorNormalize( to ) > 1.0f && DotProduct( to, sp.axis[0] ) > 0.866f )
+					WG_TypedText( x - 40, y - size - 16, 80, "LOCK", color, cls.menuFont, 0.55f, qtrue, qtrue );
+			}
+			if ( mine && mine->numWeapons > 0 && mine->weapons[0].speed > 0.0f ) {
+				t = Distance( pos, me ) / mine->weapons[0].speed;
 				VectorMA( pos, t, st.vel, aim );
 				VectorMA( aim, -t, meVel, aim );		// our own way, which the bolt keeps
 				VectorSubtract( aim, cam, rel );
@@ -4010,6 +4259,23 @@ void CL_Space_Draw( void ) {
 			SP_Bar( cx - 80, y + 30, 200, 6, sp.shield, blue );
 		}
 		SP_HeatBar( cx - 80, y + ( sp.ship->shield > 0 ? 40 : 30 ), 200, 6, qtrue );
+		// what else it fires: torpedoes' and missiles' shots left; nothing fitted, said
+		{
+			const float ay = y + ( sp.ship->shield > 0 ? 40 : 30 ) - 3, ax = sp.heat >= 0.0f ? cx + 128 : cx - 80;
+			int shown = 0;
+
+			for ( int i = 0; i < sp.ship->numWeapons; i++ ) {
+				const spWeapon_t &w = sp.ship->weapons[i];
+
+				if ( w.ammo <= 0 )
+					continue;
+				WG_TypedText( ax + shown * 110, ay, 110, va( "%s %i/%i  (%s)", spAmmoNames[w.kind], Q_max( 0, sp.ammo[i] ), w.ammo, i ? "Mouse2" : "Mouse1" ),
+					sp.ammo[i] == 0 ? red : white, cls.menuFont, 0.42f, qfalse, qtrue );
+				shown++;
+			}
+			if ( !sp.ship->numWeapons && SP_Piloting() )
+				WG_TypedText( cx - 80, ay, 220, "No weapon fitted", dim, cls.menuFont, 0.42f, qfalse, qtrue );
+		}
 		// the maneuvers we have: each filling as it comes ready, lit while flown
 		if ( sp.moves && SP_Piloting() ) {
 			static const vec4_t ready = { 0.55f, 0.85f, 1.0f, 0.9f }, flown = { 1.0f, 0.85f, 0.35f, 0.95f }, wait = { 0.4f, 0.45f, 0.5f, 0.8f };
@@ -4071,8 +4337,8 @@ void CL_Space_Draw( void ) {
 	WG_TypedText( 8, SCREEN_HEIGHT - 14, SCREEN_WIDTH - 16, SB_IsOpen()
 		? "Building: W/A/S/D fly   Space/C up/down   Shift faster   Ctrl slower   Right mouse look   Mouse1 place   Wheel nearer/farther   N or Esc back to the ship"
 		: sp.mode == SP_ABOARD
-		? "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V outside   B back   Y talk   G scan   J follow   Esc leave the helm"
-		: "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V view   B back   Y talk   G scan   J follow   Esc leave", dim, cls.menuFont, 0.36f, qfalse, qtrue );
+		? "Mouse steer   Mouse1/Mouse2 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse3 target   H hyperspace   F dock   M map   V outside   B back   Y talk   G scan   J follow   Esc leave the helm"
+		: "Mouse steer   Mouse1/Mouse2 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse3 target   H hyperspace   F dock   M map   V view   B back   Y talk   G scan   J follow   Esc leave", dim, cls.menuFont, 0.36f, qfalse, qtrue );
 	SP_DrawMap();
 	if ( SG_IsOpen() )
 		SG_Draw();

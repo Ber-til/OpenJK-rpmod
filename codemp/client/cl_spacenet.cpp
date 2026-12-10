@@ -33,9 +33,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_presence.h"
 #include <string>
 
-#define SN_VERSION		7			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER;
+#define SN_VERSION		8			// 2: heat in SNAP, kind in ROSTER; 3: the galaxy map's hyperspace (HYPER); 4: looks in ROSTER;
 									// 5: built sectors (their versions in ROSTER, IMPACT events); 6: MARKS, NPCs' hyperspace;
-									// 7: maneuvers (MOVE, MOVE events)
+									// 7: maneuvers (MOVE, MOVE events); 8: weapons fitted, of kinds (FIRE's weapon and target,
+									// BOLT's and HIT's kind, shots left in SNAP)
 #define SN_HEADER		18
 #define SN_MAC			8
 #define SN_MAX			1200
@@ -46,7 +47,8 @@ enum { SN_E_BOLT = 1, SN_E_HIT = 2, SN_E_DOWN = 3, SN_E_IMPACT = 4, SN_E_HYPER_O
 #define SN_SEEN_EVENTS	256			// event numbers kept, to take each once
 
 #define SN_POSE_MS		33			// poses 30 a second
-#define SN_SNAP_HEAD	8			// tick u32, count u8, my hull u8, my shield u8, my heat u8 (0-100, 0x80 overheated, 255 no weapon)
+#define SN_SNAP_HEAD	10			// tick u32, count u8, my hull u8, my shield u8, my heat u8 (0-100, 0x80 overheated, 255 none
+									// off the bar), my two weapons' shots left u8 each (255: not one with shots)
 #define SN_SNAP_SHIP	28			// id u16, pos 3f, angles 3h, velocity 3h, hull u8, shield u8
 
 static struct {
@@ -167,7 +169,8 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 
 		if ( plen < SN_SNAP_HEAD || SN_SNAP_HEAD + count * SN_SNAP_SHIP > plen )
 			break;
-		CL_Space_Status( q[5] / 255.0f, q[6] / 255.0f, q[7] == 255 ? -1.0f : ( q[7] & 0x7f ) / 100.0f, (qboolean)( q[7] != 255 && ( q[7] & 0x80 ) ) );
+		CL_Space_Status( q[5] / 255.0f, q[6] / 255.0f, q[7] == 255 ? -1.0f : ( q[7] & 0x7f ) / 100.0f, (qboolean)( q[7] != 255 && ( q[7] & 0x80 ) ),
+			q[8] == 255 ? -1 : q[8], q[9] == 255 ? -1 : q[9] );
 		q += SN_SNAP_HEAD;
 		for ( int i = 0; i < count; i++, q += SN_SNAP_SHIP ) {
 			vec3_t pos, ang, vel;
@@ -188,7 +191,8 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 		for ( int i = 0; i < count && q + 5 <= end; i++ ) {
 			const uint32_t number = SN_Get32( q );
 			const int kind = q[4];
-			const int size = kind == SN_E_BOLT ? 30 : kind == SN_E_IMPACT ? 12 : kind == SN_E_MOVE ? 4 : 14;
+			// BOLT: owner, pos, dir, speed, kind u8, target u16; HIT: target, pos, kind u8; the rest a ship and a spot
+			const int size = kind == SN_E_BOLT ? 33 : kind == SN_E_IMPACT ? 12 : kind == SN_E_MOVE ? 4 : kind == SN_E_HIT ? 15 : 14;
 			qboolean seen = qfalse;
 			vec3_t pos, dir;
 
@@ -210,15 +214,17 @@ qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg ) {
 					pos[k] = SN_GetF( q + ( kind == SN_E_IMPACT ? 0 : 2 ) + k * 4 );
 				if ( kind == SN_E_IMPACT ) {
 					// a bolt on something solid: a spark where it struck, no ship hurt
-					CL_Space_Hit( -1, pos, qfalse );
+					CL_Space_Hit( -1, pos, qfalse, 0 );
 				} else if ( kind == SN_E_BOLT ) {
+					const int target = SN_Get16( q + 31 );
+
 					for ( int k = 0; k < 3; k++ )
 						dir[k] = SN_GetF( q + 14 + k * 4 );
-					CL_Space_Bolt( SN_Get16( q ), pos, dir, SN_GetF( q + 26 ) );
+					CL_Space_Bolt( SN_Get16( q ), pos, dir, SN_GetF( q + 26 ), q[30], target == 0xFFFF ? -1 : target );
 				} else if ( kind == SN_E_HIT ) {
-					CL_Space_Hit( SN_Get16( q ), pos, qfalse );
+					CL_Space_Hit( SN_Get16( q ), pos, qfalse, q[14] );
 				} else if ( kind == SN_E_DOWN ) {
-					CL_Space_Hit( SN_Get16( q ), pos, qtrue );
+					CL_Space_Hit( SN_Get16( q ), pos, qtrue, 0 );
 				} else if ( kind == SN_E_HYPER_IN || kind == SN_E_HYPER_OUT ) {
 					CL_SpaceLife_Hyper( pos, (qboolean)( kind == SN_E_HYPER_IN ) );
 				}
@@ -466,7 +472,7 @@ void CL_SpaceNet_Launch( const char *ship, const char *sector ) {
 	Q_strncpyz( snShip, ship ? ship : "", sizeof( snShip ) );
 	Q_strncpyz( snSector, sector ? sector : "", sizeof( snSector ) );
 	CL_Presence_Json( body, session );
-	// a number: a ship item of yours (or a crew's); else a ship file (the public shuttle)
+	// a number: a ship item of yours (or a crew's); else a ship file (only a C1B3R with its public shuttle on flies one)
 	if ( snShip[0] && strspn( snShip, "0123456789" ) == strlen( snShip ) )
 		body += va( ",\"item\":%i", atoi( snShip ) );
 	else {
@@ -614,12 +620,15 @@ void CL_SpaceNet_SendPose( const vec3_t pos, const vec3_t ang, const vec3_t vel,
 	SN_Send( SN_POSE, payload, sizeof( payload ) );
 }
 
-// a shot: the guns along the nose, or a turret where it looks
-void CL_SpaceNet_Fire( const vec3_t dir ) {
-	uint8_t payload[12];
+// a shot: the guns along the nose, or a turret where it looks; which weapon (0 the first, 1 the second), and
+// the ship a torpedo or missile homes in on (-1 none)
+void CL_SpaceNet_Fire( const vec3_t dir, int weapon, int target ) {
+	uint8_t payload[15];
 
 	for ( int k = 0; k < 3; k++ )
 		SN_PutF( payload + k * 4, dir[k] );
+	payload[12] = (uint8_t)Com_Clampi( 0, 1, weapon );
+	SN_Put16( payload + 13, target < 0 ? 0xFFFF : (uint16_t)target );
 	SN_Send( SN_FIRE, payload, sizeof( payload ) );
 }
 
@@ -719,8 +728,8 @@ static void SN_Space_f( void ) {
 		if ( !SN_Post( &snShipsHttp, "/v2/space/ships" ) )
 			Com_Printf( "space: not connected to C1B3R\n" );
 	} else {
-		Com_Printf( "usage: space launch [ship] [sector]   fly: the public shuttle, from Coruscant orbit\n" );
-		Com_Printf( "       space launch <number>           fly a ship of yours (or one you're crew of): space ships lists them\n" );
+		Com_Printf( "usage: space launch <number>           fly a ship of yours (or one you're crew of): space ships lists them;\n" );
+		Com_Printf( "                                       with none, the Inventory opens to pick one\n" );
 		Com_Printf( "       space ships                     the ships you may fly, and where they are\n" );
 		Com_Printf( "       space leave                     back to the ground\n" );
 		Com_Printf( "       space throttle <0 to 1>         the throttle set (for a bind)\n" );
@@ -731,7 +740,7 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space turret                    at a turret spot aboard: man it, or let it go (Use does it too)\n" );
 		Com_Printf( "       space move <maneuver> [left|right]   fly a maneuver you have (Skills): juke, roll, break, cartwheel, koiogran, dive\n" );
 		Com_Printf( "       space shipmap <item> [set|helm|turret [arc]|clearturrets|clear]   RPMod admins: this map as the inside of a ship item\n" );
-		Com_Printf( "       space fire                      one shot of the ship's guns (Mouse1 holds them down)\n" );
+		Com_Printf( "       space fire [2]                  one shot of the ship's weapon, or its second (Mouse1 and Mouse2 hold them down)\n" );
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
 		Com_Printf( "       space map                       the sector map (M)\n" );
 		Com_Printf( "       space course station|off        the autopilot turns you toward the station\n" );
@@ -743,7 +752,7 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space wing invite|join|leave|kick <id>|follow   fly in a wing (J follows the leader)\n" );
 		Com_Printf( "       space scan                      scan your target, as G held for 3 seconds\n" );
 		Com_Printf( "       space event ...                 RPMod admins: waves, distress signals, convoys (space event for its usage)\n" );
-		Com_Printf( "       space target [nearest|next|hostile|crosshair|clear]   pick a target (T, Shift+T, Mouse2, Backspace)\n" );
+		Com_Printf( "       space target [nearest|next|hostile|crosshair|clear]   pick a target (T, Shift+T, the middle mouse button, Backspace)\n" );
 		Com_Printf( "       space build                     RPMod admins: build the sector you fly in (N)\n" );
 		Com_Printf( "       space npc ...                   RPMod admins: NPC ships in the sector (space npc for its words)\n" );
 		Com_Printf( "       space ping                      the link to C1B3R tried: 5 pings and their round trips\n" );

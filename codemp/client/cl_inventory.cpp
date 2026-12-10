@@ -144,8 +144,10 @@ static struct {
 	qboolean	fitting;
 	int			fitOf;			// the ship (item id) the fitting below is
 	int			fitSlot;		// the slot picked, -1 none
-	char		fitSlotName[8][16], fitComp[8][64];
-	int			fitCompId[8], numSlots;
+	char		fitSlotName[10][16], fitComp[10][64];
+	int			fitCompId[10], numSlots;
+	struct { char kind[16]; float damage, refire; int ammo; } fitGun[2];	// what it fires: Mouse1's, Mouse2's
+	int			numGuns;
 	struct { int id, where; char name[64], slot[16], says[96]; float mass, energy; } fitHave[32];
 	int			numHave, fitScroll;
 	struct { char key[16]; float base, fitted; } fitStat[16];
@@ -410,7 +412,7 @@ void CL_Inventory_Frame( void ) {
 	}
 	if ( HTTP_Poll( &invFitHttp ) ) {
 		if ( invFitHttp.status == 200 && !strncmp( invFitHttp.answer, "ok", 2 ) ) {
-			inv.numSlots = inv.numHave = inv.numStats = 0;
+			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = 0;
 			for ( const char *l = strchr( invFitHttp.answer, '\n' ); l; l = strchr( l, '\n' ) ) {
 				char line[512], *f[10];
 				int n = 0;
@@ -427,7 +429,7 @@ void CL_Inventory_Frame( void ) {
 				if ( !strcmp( f[0], "budget" ) && n >= 5 ) {
 					for ( int k = 0; k < 4; k++ )
 						inv.fitBudget[k] = (float)atof( f[k + 1] );
-				} else if ( !strcmp( f[0], "slot" ) && n >= 5 && inv.numSlots < 8 ) {
+				} else if ( !strcmp( f[0], "slot" ) && n >= 5 && inv.numSlots < (int)ARRAY_LEN( inv.fitSlotName ) ) {
 					Q_strncpyz( inv.fitSlotName[inv.numSlots], f[1], sizeof( inv.fitSlotName[0] ) );
 					inv.fitCompId[inv.numSlots] = strcmp( f[2], "-" ) ? atoi( f[2] ) : 0;
 					Q_strncpyz( inv.fitComp[inv.numSlots], strcmp( f[3], "-" ) ? f[3] : "", sizeof( inv.fitComp[0] ) );
@@ -448,6 +450,14 @@ void CL_Inventory_Frame( void ) {
 					Q_strncpyz( st.key, f[1], sizeof( st.key ) );
 					st.base = (float)atof( f[2] );
 					st.fitted = (float)atof( f[3] );
+				} else if ( !strcmp( f[0], "gun" ) && n >= 6 && inv.numGuns < 2 ) {
+					// gun <1|2> <kind> <damage> <ms between shots> <shots|0>
+					auto &g = inv.fitGun[inv.numGuns++];
+
+					Q_strncpyz( g.kind, f[2], sizeof( g.kind ) );
+					g.damage = (float)atof( f[3] );
+					g.refire = (float)atof( f[4] );
+					g.ammo = atoi( f[5] );
 				} else if ( !strcmp( f[0], "live" ) && n >= 2 ) {
 					CL_Space_Refit( f[1] );		// docked in it: it flies by the new numbers from now
 				}
@@ -1216,7 +1226,8 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 		const qboolean picked = (qboolean)( i == inv.fitSlot );
 
 		INV_Box( sx, sy, colW, 16, picked ? ivItemHover : INV_InRect( sx, sy, colW, 16 ) ? ivItemHover : ivItem );
-		INV_Text( sx + 4, sy + 2, 52, va( "%c%s", toupper( inv.fitSlotName[i][0] ), inv.fitSlotName[i] + 1 ), ivDim, inv.font, IV_SMALL, qfalse );
+		INV_Text( sx + 4, sy + 2, 52, !strcmp( inv.fitSlotName[i], "weapon2" ) ? "Weapon 2" : va( "%c%s", toupper( inv.fitSlotName[i][0] ), inv.fitSlotName[i] + 1 ),
+			ivDim, inv.font, IV_SMALL, qfalse );
 		INV_Text( sx + 58, sy + 1, colW - 60, inv.fitComp[i][0] ? inv.fitComp[i] : "empty", inv.fitComp[i][0] ? ivWhite : ivDim, inv.font, IV_SMALL, qfalse );
 		if ( INV_Clicked( sx, sy, colW, 16 ) ) {
 			inv.fitSlot = picked ? -1 : i;
@@ -1228,9 +1239,11 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 	if ( inv.fitSlot >= 0 ) {
 		// what this character carries for that slot: click one to fit it
 		const char *slot = inv.fitSlotName[inv.fitSlot];
+		const char *takes = !strcmp( slot, "weapon2" ) ? "weapon" : slot;		// the second weapon slot takes weapons
 		int shown = 0;
 
-		INV_Text( x, y, w - 84, va( "Fit into the %s:", slot ), ivYellow, inv.font, IV_SMALL, qfalse );
+		INV_Text( x, y, w - 84, !strcmp( slot, "weapon2" ) ? "Fit into Weapon 2 (the right mouse button):" : va( "Fit into the %s:", slot ),
+			ivYellow, inv.font, IV_SMALL, qfalse );
 		if ( inv.fitCompId[inv.fitSlot] && INV_Button( x + w - 80, y - 2, 80, "Take it out", qfalse, qtrue ) ) {
 			INV_Fit( it->id, "unfit", slot, 0 );
 			return;
@@ -1240,7 +1253,7 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 			const auto &h = inv.fitHave[i];
 			const qboolean here = (qboolean)( h.id == inv.fitCompId[inv.fitSlot] );
 
-			if ( Q_stricmp( h.slot, slot ) )
+			if ( Q_stricmp( h.slot, takes ) )
 				continue;
 			shown++;
 			INV_Box( x, y, w, 26, here ? ivItemHover : INV_InRect( x, y, w, 26 ) ? ivItemHover : ivItem );
@@ -1257,7 +1270,21 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
 		return;
 	}
-	// what it all makes of it: two columns, the unfitted number and the fitted one
+	// what it fires, then what it all makes of it: two columns, the unfitted number and the fitted one
+	if ( !inv.numGuns ) {
+		INV_Text( x, y, w, "Fires nothing: fit a weapon (lasers, ions, torpedoes, missiles)", ivOrange, inv.font, IV_SMALL, qfalse );
+	} else {
+		std::string fires = "Fires:";
+
+		for ( int i = 0; i < inv.numGuns; i++ ) {
+			const auto &g = inv.fitGun[i];
+
+			fires += va( "%s %s %s, %g damage%s", i ? ";" : "", i ? "Mouse2" : "Mouse1", g.kind, g.damage,
+				g.ammo ? va( ", %i shots", g.ammo ) : va( " every %g ms", g.refire ) );
+		}
+		INV_Text( x, y, w, fires.c_str(), ivGreen, inv.font, IV_SMALL, qfalse );
+	}
+	y += 14;
 	INV_Text( x, y, w, "Click a slot to fit it. What it flies by, unfitted -> fitted:", ivYellow, inv.font, IV_SMALL, qfalse );
 	y += 14;
 	for ( int i = 0; i < inv.numStats; i++ ) {
