@@ -1880,6 +1880,15 @@ static void SP_PushOut( const vec3_t at, float touch ) {
 
 static void SP_Fly( float dt ) {
 	const spShip_t *s = sp.ship;
+	// building: the ship is held, slowing hard to a stop, whatever binds or the autopilot would have it do
+	const qboolean building = SB_IsOpen();
+
+	if ( building ) {
+		sp.throttle = 0.0f;
+		sp.course = 0;
+		sp.boostHeld = qfalse;
+		sp.pendingYaw = sp.pendingPitch = 0.0f;
+	}
 	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f );
 	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
 	float turn = s->turnRate * dt, take, target, sideSpeed = 0.0f, moveSpeed = 0.0f;
@@ -1969,7 +1978,7 @@ static void SP_Fly( float dt ) {
 	} else if ( sp.speed < target )
 		sp.speed = Q_min( target, sp.speed + s->accel * dt );
 	else
-		sp.speed = Q_max( target, sp.speed - s->accel * 1.5f * dt );
+		sp.speed = Q_max( target, sp.speed - s->accel * ( building ? 6.0f : 1.5f ) * dt );
 	VectorScale( sp.axis[0], sp.speed, sp.vel );
 	VectorMA( sp.pos, dt, sp.vel, sp.pos );
 	// a sidestep's own speed, for C1B3R to see (the ship's already there)
@@ -2929,6 +2938,9 @@ static void SP_Camera( vec3_t org, vec3_t axis[3] ) {
 	// at a ship map's helm the outside view is its chase; from its windows (no chase), B shows it from behind
 	const qboolean outside = (qboolean)( sp.mode == SP_ABOARD ? sp.chase : !sp.cockpit );
 
+	// building: its own free camera, wherever it's flown to
+	if ( !SP_InCinematic() && SB_Camera( org, axis ) )
+		return;
 	if ( sp.turret && SP_TurretView( org, axis, aim ) )
 		return;
 	// the jump: out to the side to watch the ship speed off, then behind it in the tunnel
@@ -4056,7 +4068,9 @@ void CL_Space_Draw( void ) {
 				red, cls.menuFont, 0.65f, qtrue, qtrue );
 	}
 
-	WG_TypedText( 8, SCREEN_HEIGHT - 14, SCREEN_WIDTH - 16, sp.mode == SP_ABOARD
+	WG_TypedText( 8, SCREEN_HEIGHT - 14, SCREEN_WIDTH - 16, SB_IsOpen()
+		? "Building: W/A/S/D fly   Space/C up/down   Shift faster   Ctrl slower   Right mouse look   Mouse1 place   Wheel nearer/farther   N or Esc back to the ship"
+		: sp.mode == SP_ABOARD
 		? "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V outside   B back   Y talk   G scan   J follow   Esc leave the helm"
 		: "Mouse steer   Mouse1 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse2 target   H hyperspace   F dock   M map   V view   B back   Y talk   G scan   J follow   Esc leave", dim, cls.menuFont, 0.36f, qfalse, qtrue );
 	SP_DrawMap();
@@ -4266,6 +4280,13 @@ void SPB_SkyVec( float s, float t, int face, vec3_t out ) {
 
 void SPB_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba ) {
 	SP_AddSprite( at, cam, radius, shader, rgba );
+}
+
+void SPB_Halt( void ) {
+	sp.throttle = 0.0f;
+	sp.course = 0;
+	sp.pendingYaw = sp.pendingPitch = 0.0f;
+	SPB_Follow( qfalse );
 }
 
 qboolean SPB_View( vec3_t cam, vec3_t axis[3], float *fovX, float *fovY ) {

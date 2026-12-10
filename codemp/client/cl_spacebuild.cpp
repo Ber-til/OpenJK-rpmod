@@ -20,9 +20,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // cl_spacebuild.cpp -- building the sector you fly in (RPMod admins): N while flying
 //
-// A ghost of what's picked sits ahead of the ship: the mouse wheel takes it nearer or farther, Ctrl+wheel
-// scales it, Q/E turn it, R/G tilt it; Mouse1 or Enter puts it there (C1B3R's /v2/space/build, which
-// checks the admin again). Tab gives the pointer to the panel on the right and back to the ship:
+// Opened, it's a free camera with the pointer shown, as the model manager's: W/A/S/D fly it, Space and C
+// up and down, Shift much faster, Ctrl slower; the right mouse button held looks round. The ship slows
+// to a stop meanwhile and waits. A ghost of what's picked sits where the pointer is, out from the
+// camera: the mouse wheel takes it nearer or farther, Ctrl+wheel scales it, Q/E turn it, R/G tilt it;
+// Mouse1 (off the panel) or Enter puts it there (C1B3R's /v2/space/build, which checks the admin again).
+// The thing picked (Things, or clicked on there) has X, Y and Z arrows: one dragged moves it along that
+// axis, sent when let go (Esc while dragging puts it back). The panel on the right:
 //
 //   Place   what to put (asteroid, asteroid field, debris, station, planet, star, NPCs) and its settings
 //   Things  what's in the sector: picked, it's ringed; moved (it becomes the ghost), removed, flown to
@@ -34,6 +38,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_space_local.h"
 #include "cl_presence.h"
 #include "cl_widgets.h"
+#include "cl_gizmo.h"
 #include <string>
 #include <vector>
 
@@ -84,6 +89,12 @@ static struct {
 	float		distance, yaw, pitch;
 	unsigned	seed;
 	spThing_t	ghost;				// what's placed, as it would be (its models, a field's rocks)
+	vec3_t		camPos, camAng;		// the free camera
+	qboolean	camSet;				// placed (at the ship's view) since opened
+	qboolean	held[MAX_KEYS];		// the camera's keys held
+	gzDrag_t	drag;				// an arrow of the picked thing's held
+	float		dragK;				// the arrows' view pulled in by this much (SB_GizmoView)
+	vec3_t		dragFrom;			// where the thing was as it was grabbed
 	std::string	scaledFor;			// the model the scale was last set for (its own, or the usual)
 	qboolean	ownScale;			// it was the model's own
 	std::string	ghostKey;			// its settings when it was made: changed, made again
@@ -352,14 +363,117 @@ static void SB_UpdateGhost( void ) {
 }
 
 // where the ghost is: ahead of the ship, turned by Q/E and tilted by R/G
+// where the pointer is, sb.distance out from the camera, turned from the camera's heading
 static qboolean SB_GhostPose( vec3_t pos, vec3_t ang ) {
-	vec3_t shipPos, shipAng, axis[3];
+	vec3_t cam, axis[3], dir;
+	float fovX, fovY, x, y;
 
-	if ( !SPB_Pose( shipPos, shipAng, axis ) )
+	if ( !sb.camSet || !SPB_View( cam, axis, &fovX, &fovY ) )
 		return qfalse;
-	VectorMA( shipPos, sb.distance, axis[0], pos );
-	VectorSet( ang, sb.pitch, AngleNormalize360( shipAng[YAW] + sb.yaw ), 0.0f );
+	x = ( sb.cursorX / ( SCREEN_WIDTH * 0.5f ) - 1.0f ) * tanf( DEG2RAD( fovX * 0.5f ) );
+	y = ( 1.0f - sb.cursorY / ( SCREEN_HEIGHT * 0.5f ) ) * tanf( DEG2RAD( fovY * 0.5f ) );
+	VectorCopy( axis[0], dir );
+	VectorMA( dir, -x, axis[1], dir );		// axis 1 is the left
+	VectorMA( dir, y, axis[2], dir );
+	VectorNormalize( dir );
+	VectorMA( sb.camPos, sb.distance, dir, pos );
+	VectorSet( ang, sb.pitch, AngleNormalize360( sb.camAng[YAW] + sb.yaw ), 0.0f );
 	return qtrue;
+}
+
+// the pointer over the panel (or a list dropped from it): clicks and the wheel are the panel's
+static qboolean SB_OverPanel( void ) {
+	return (qboolean)( WG_PopupHover( sb.cursorX, sb.cursorY )
+		|| ( sb.cursorX >= SB_X && sb.cursorX < SB_X + SB_W && sb.cursorY >= SB_Y - 4 && sb.cursorY < SB_Y + 376 ) );
+}
+
+/*
+===============================================================================
+
+The free camera
+
+===============================================================================
+*/
+
+#define SB_FLY_SPEED	1500.0f		// units a second; Shift x10, Ctrl x0.2
+
+// the camera's keys: letters either case
+static int SB_CamKey( int key ) {
+	if ( key >= A_LOW_A && key <= A_LOW_Z )
+		return key - A_LOW_A + A_CAP_A;
+	return key;
+}
+
+static qboolean SB_IsCamKey( int key ) {
+	key = SB_CamKey( key );
+	return (qboolean)( key == A_CAP_W || key == A_CAP_A || key == A_CAP_S || key == A_CAP_D || key == A_CAP_C || key == A_SPACE
+		|| key == A_SHIFT || key == A_SHIFT2 || key == A_CTRL || key == A_CTRL2 || key == A_MOUSE2 );
+}
+
+// first frame open: the camera where the ship's view is
+static void SB_CameraStart( void ) {
+	vec3_t cam, axis[3], ang;
+	float fovX, fovY;
+
+	if ( sb.camSet || !SPB_View( cam, axis, &fovX, &fovY ) )
+		return;
+	VectorCopy( cam, sb.camPos );
+	vectoangles( axis[0], ang );
+	VectorSet( sb.camAng, AngleNormalize180( ang[PITCH] ), ang[YAW], 0.0f );
+	sb.camSet = qtrue;
+}
+
+static void SB_Fly( void ) {
+	vec3_t forward, right, up, move;
+	const float dt = Com_Clamp( 0.0f, 0.1f, cls.frametime * 0.001f );
+	float speed = SB_FLY_SPEED;
+
+	if ( !SB_IsOpen() )
+		return;
+	SB_CameraStart();
+	if ( !sb.camSet || sb.focus || CL_Space_BuildTyping() )
+		return;
+	AngleVectors( sb.camAng, forward, right, up );
+	VectorClear( move );
+	if ( sb.held[A_CAP_W] )	VectorAdd( move, forward, move );
+	if ( sb.held[A_CAP_S] )	VectorSubtract( move, forward, move );
+	if ( sb.held[A_CAP_D] )	VectorAdd( move, right, move );
+	if ( sb.held[A_CAP_A] )	VectorSubtract( move, right, move );
+	if ( sb.held[A_SPACE] )	VectorAdd( move, up, move );
+	if ( sb.held[A_CAP_C] )	VectorSubtract( move, up, move );
+	if ( VectorNormalize( move ) <= 0.0f )
+		return;
+	if ( sb.held[A_SHIFT] || sb.held[A_SHIFT2] )
+		speed *= 10.0f;
+	if ( sb.held[A_CTRL] || sb.held[A_CTRL2] )
+		speed *= 0.2f;
+	VectorMA( sb.camPos, speed * dt, move, sb.camPos );
+}
+
+qboolean SB_Camera( vec3_t org, vec3_t axis[3] ) {
+	if ( !SB_IsOpen() || !sb.camSet )
+		return qfalse;
+	VectorCopy( sb.camPos, org );
+	AnglesToAxis( sb.camAng, axis );
+	return qtrue;
+}
+
+// the camera to a thing (Things, Go to it): out from it, looking at it
+static void SB_GoTo( const spThing_t *t ) {
+	vec3_t forward, back;
+	float d;
+
+	if ( !t || !sb.camSet )
+		return;
+	if ( t->kind == SPT_PLANET || t->kind == SPT_STAR )
+		d = t->size * 2.5f;
+	else if ( t->kind == SPT_FIELD )
+		d = t->bound > 0.0f ? t->bound * 2.0f : t->spread * 2.0f;
+	else
+		d = Q_max( t->solid * 2.5f, 1500.0f );
+	AngleVectors( sb.camAng, forward, NULL, NULL );
+	VectorScale( forward, -d, back );
+	VectorAdd( t->pos, back, sb.camPos );
 }
 
 static const spThing_t *SB_Thing( int num ) {
@@ -371,6 +485,113 @@ static const spThing_t *SB_Thing( int num ) {
 		if ( t.num == num )
 			return &t;
 	return NULL;
+}
+
+static spThing_t *SB_ThingMut( int num ) {
+	return const_cast<spThing_t *>( SB_Thing( num ) );
+}
+
+// the gizmo's view of a thing: the camera's, the thing pulled in toward it along its line of sight (the
+// same spot on the screen) so the arrows, sized by how far off they are, can be seen however far it is
+static qboolean SB_GizmoView( const vec3_t at, gzView_t *v, vec3_t pivot, float *k ) {
+	vec3_t cam, axis[3], rel;
+	float fovX, fovY, d;
+
+	if ( !sb.camSet || !SPB_View( cam, axis, &fovX, &fovY ) )
+		return qfalse;
+	VectorCopy( cam, v->org );
+	AxisCopy( axis, v->axis );
+	v->fovX = fovX;
+	v->fovY = fovY;
+	VectorSubtract( at, cam, rel );
+	d = VectorLength( rel );
+	*k = d > 1500.0f ? d / 1500.0f : 1.0f;
+	VectorMA( cam, 1.0f / *k, rel, pivot );
+	return qtrue;
+}
+
+// a thing put somewhere here only (dragged): a field's rocks go with it
+static void SB_SetThingPos( spThing_t *t, const vec3_t pos ) {
+	vec3_t delta;
+
+	VectorSubtract( pos, t->pos, delta );
+	VectorCopy( pos, t->pos );
+	for ( spRock_t &r : t->rocks )
+		VectorAdd( r.pos, delta, r.pos );
+}
+
+// the arrow under the pointer, -1 none
+static int SB_GizmoHit( void ) {
+	const spThing_t *t = SB_Thing( sb.picked );
+	gzView_t v;
+	vec3_t pivot;
+	float k;
+
+	if ( !t || sb.moving || !SB_GizmoView( t->pos, &v, pivot, &k ) )
+		return -1;
+	return GZ_Hit( &v, pivot, sb.cursorX, sb.cursorY );
+}
+
+static qboolean SB_GizmoGrab( void ) {
+	const spThing_t *t = SB_Thing( sb.picked );
+	const int axis = SB_GizmoHit();
+	gzView_t v;
+	vec3_t pivot;
+
+	if ( axis < 0 || !t || !SB_GizmoView( t->pos, &v, pivot, &sb.dragK ) )
+		return qfalse;
+	GZ_Begin( &sb.drag, &v, pivot, axis, sb.cursorX, sb.cursorY );
+	VectorCopy( t->pos, sb.dragFrom );
+	return sb.drag.on;
+}
+
+// each frame of a drag: the thing along the arrow, as far as the pointer went
+static void SB_GizmoFollow( void ) {
+	spThing_t *t = SB_ThingMut( sb.picked );
+	vec3_t pos;
+
+	if ( !sb.drag.on )
+		return;
+	if ( !t ) {
+		sb.drag.on = qfalse;
+		return;
+	}
+	VectorCopy( sb.dragFrom, pos );
+	pos[sb.drag.axis] += GZ_Amount( &sb.drag, sb.cursorX, sb.cursorY, 0 ) * sb.dragK;
+	SB_SetThingPos( t, pos );
+}
+
+static void SB_GizmoCancel( void ) {
+	spThing_t *t = SB_ThingMut( sb.picked );
+
+	if ( t && sb.drag.on )
+		SB_SetThingPos( t, sb.dragFrom );
+	sb.drag.on = qfalse;
+}
+
+// the thing on the screen nearest the pointer (within 30), 0 none
+static int SB_ThingAtPointer( void ) {
+	spSector_t *s = SPB_Sector();
+	gzView_t v;
+	int best = 0;
+	float bestD = 30.0f * 30.0f;
+
+	if ( !s )
+		return 0;
+	for ( const spThing_t &t : s->things ) {
+		vec3_t pivot;
+		float k, x, y;
+
+		if ( !SB_GizmoView( t.pos, &v, pivot, &k ) || !GZ_Project( &v, t.pos, &x, &y ) )
+			continue;
+		x -= sb.cursorX;
+		y -= sb.cursorY;
+		if ( x * x + y * y < bestD ) {
+			bestD = x * x + y * y;
+			best = t.num;
+		}
+	}
+	return best;
 }
 
 /*
@@ -411,6 +632,21 @@ static std::string SB_Vec( const char *name, const vec3_t v ) {
 }
 
 // the ghost put where it is: a new thing, or the one being moved
+// an arrow let go: where it was dragged to sent (put back if it can't be)
+static void SB_GizmoRelease( void ) {
+	spThing_t *t = SB_ThingMut( sb.picked );
+	vec3_t pos;
+
+	if ( !sb.drag.on )
+		return;
+	sb.drag.on = qfalse;
+	if ( !t || VectorCompare( t->pos, sb.dragFrom ) )
+		return;
+	VectorCopy( t->pos, pos );
+	if ( !SB_Send( "edit", va( ",\"num\":%i", t->num ) + SB_Vec( "pos", pos ), "moved" ) )
+		SB_SetThingPos( t, sb.dragFrom );
+}
+
 static void SB_Place( void ) {
 	const spKind_t kind = SB_Kind();
 	vec3_t pos, ang;
@@ -491,6 +727,8 @@ static void SB_Place( void ) {
 }
 
 void SB_Frame( void ) {
+	SB_Fly();
+	SB_GizmoFollow();
 	if ( !HTTP_Poll( &sb.http ) )
 		return;
 	if ( sb.http.status == 200 && !strncmp( sb.http.answer, "ok", 2 ) ) {
@@ -503,6 +741,7 @@ void SB_Frame( void ) {
 		if ( strchr( why, '\n' ) )
 			*strchr( why, '\n' ) = '\0';
 		SPB_Message( va( "not done: %s", why ) );
+		SPB_Refresh();		// what was dragged here put back as C1B3R has it
 	}
 }
 
@@ -525,6 +764,9 @@ void SB_Close( void ) {
 	sb.open = sb.pointer = qfalse;
 	sb.moving = 0;
 	sb.focus = 0;
+	SB_GizmoCancel();
+	sb.camSet = qfalse;		// the view goes back to the ship
+	memset( sb.held, 0, sizeof( sb.held ) );
 }
 
 void SB_Toggle( void ) {
@@ -538,9 +780,12 @@ void SB_Toggle( void ) {
 	if ( !CL_RpAdmin_Allow( "Space building", "space build" ) )
 		return;
 	sb.open = qtrue;
-	sb.pointer = qfalse;
-	sb.cursorX = SB_X + SB_W * 0.5f;
-	sb.cursorY = SB_Y + 120.0f;
+	sb.pointer = qtrue;		// always shown: the right mouse button held looks round instead
+	sb.cursorX = SCREEN_WIDTH * 0.5f;
+	sb.cursorY = SCREEN_HEIGHT * 0.5f;
+	sb.camSet = qfalse;		// at the ship's view, the first frame
+	memset( sb.held, 0, sizeof( sb.held ) );
+	SPB_Halt();
 	sb.font = re->RegisterFont( "arialnb" );
 	if ( !sb.font )
 		sb.font = cls.menuFont;
@@ -562,7 +807,7 @@ void SB_Toggle( void ) {
 		sb.plTilt = 15.0f;
 	}
 	sb.ghostKey.clear();
-	SPB_Message( "building: Tab for the panel, Mouse1 or Enter places, N closes" );
+	SPB_Message( "building: W/A/S/D fly, Shift faster, right mouse looks, Mouse1 places, N closes" );
 }
 
 static void SB_DistanceFor( spKind_t kind ) {
@@ -577,7 +822,7 @@ qboolean SB_Wheel( int key ) {
 
 	if ( !SB_IsOpen() )
 		return qfalse;
-	if ( sb.pointer ) {
+	if ( SB_OverPanel() ) {
 		sb.wheel += up ? -1 : 1;
 		return qtrue;
 	}
@@ -595,8 +840,14 @@ qboolean SB_Wheel( int key ) {
 }
 
 qboolean SB_MouseEvent( int dx, int dy ) {
-	if ( !SB_IsOpen() || !sb.pointer )
+	if ( !SB_IsOpen() )
 		return qfalse;
+	// the right mouse button held: looking round, the pointer where it was
+	if ( sb.held[A_MOUSE2] ) {
+		sb.camAng[YAW] = AngleNormalize360( sb.camAng[YAW] - dx * cl_sensitivity->value * m_yaw->value );
+		sb.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, sb.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
+		return qtrue;
+	}
 	sb.cursorX = Com_Clamp( 0.0f, (float)SCREEN_WIDTH, sb.cursorX + dx * 0.6f );
 	sb.cursorY = Com_Clamp( 0.0f, (float)SCREEN_HEIGHT, sb.cursorY + dy * 0.6f );
 	return qtrue;
@@ -639,24 +890,37 @@ qboolean SB_KeyEvent( int key, qboolean down ) {
 		WG_EditKey( buf, SB_FocusSize(), key, SB_NameChar );
 		return qtrue;
 	}
-	if ( !down )
-		return (qboolean)( sb.pointer && key == A_MOUSE1 );
-	if ( key == A_TAB ) {
-		sb.pointer = (qboolean)!sb.pointer;
+	// the free camera's keys: held, flown with in SB_Fly; none of them reach the ship
+	if ( SB_IsCamKey( key ) ) {
+		sb.held[SB_CamKey( key )] = down;
 		return qtrue;
 	}
+	if ( !down ) {
+		if ( key == A_MOUSE1 )
+			SB_GizmoRelease();
+		return (qboolean)( key == A_MOUSE1 || key == A_TAB );
+	}
+	if ( key == A_TAB )
+		return qtrue;
 	if ( key == A_CAP_N || key == A_LOW_N ) {
 		SB_Close();
 		return qtrue;
 	}
-	if ( sb.pointer && key == A_MOUSE1 ) {
+	// Mouse1: the panel's click over it, else placed where the pointer is
+	if ( key == A_MOUSE1 && SB_OverPanel() ) {
 		sb.click = qtrue;
 		sb.clickX = sb.cursorX;
 		sb.clickY = sb.cursorY;
 		return qtrue;
 	}
-	// over the ship: the ghost's keys
-	if ( !sb.pointer && ( key == A_MOUSE1 || key == A_ENTER || key == A_KP_ENTER ) ) {
+	// off the panel: an arrow of the picked thing grabbed first; on Things, a click picks what's there
+	if ( key == A_MOUSE1 && SB_GizmoGrab() )
+		return qtrue;
+	if ( key == A_MOUSE1 && sb.tab == SB_THINGS && !sb.moving ) {
+		sb.picked = SB_ThingAtPointer();
+		return qtrue;
+	}
+	if ( key == A_MOUSE1 || key == A_ENTER || key == A_KP_ENTER ) {
 		SB_Place();
 		return qtrue;
 	}
@@ -695,6 +959,11 @@ qboolean SB_Escape( void ) {
 		sb.focus = 0;
 		return qtrue;
 	}
+	if ( sb.drag.on ) {
+		SB_GizmoCancel();
+		SPB_Message( "not moved" );
+		return qtrue;
+	}
 	if ( sb.moving ) {
 		sb.moving = 0;
 		SPB_Message( "not moved" );
@@ -728,8 +997,8 @@ void SB_AddScene( const vec3_t cam ) {
 
 		SPB_AddMarker( picked->pos, r * 1.2f, cam, pickRing );
 	}
-	if ( !SB_GhostPose( pos, ang ) )
-		return;
+	if ( ( sb.tab == SB_THINGS && !sb.moving ) || !SB_GhostPose( pos, ang ) )
+		return;		// Things: no ghost, clicks pick
 	if ( sb.moving ) {
 		const spThing_t *t = SB_Thing( sb.moving );
 
@@ -925,7 +1194,7 @@ static float SB_DrawPlace( float y ) {
 		}
 	}
 	y += 4;
-	if ( SB_Button( SB_X + 8, y, SB_W - 16, "Place it (Mouse1 or Enter over the ship)", qfalse, NULL ) )
+	if ( SB_Button( SB_X + 8, y, SB_W - 16, "Place it (Mouse1 off the panel, or Enter)", qfalse, NULL ) )
 		SB_Place();
 	return y + SB_ROW;
 }
@@ -986,7 +1255,7 @@ static float SB_DrawThings( float y ) {
 		const float bw = ( SB_W - 16 - 8 ) / 3.0f;
 
 		if ( !t ) {
-			SB_Text( SB_X + 8, y, SB_W - 16, "Pick one to move it, remove it or fly to it", sbDim, qfalse );
+			SB_Text( SB_X + 8, y, SB_W - 16, "Pick one to move it, remove it or go to it", sbDim, qfalse );
 			return y + SB_ROW;
 		}
 		if ( SB_Button( SB_X + 8, y, bw, sb.moving == t->num ? "Moving..." : "Move", (qboolean)( sb.moving == t->num ), NULL ) ) {
@@ -1008,8 +1277,8 @@ static float SB_DrawThings( float y ) {
 				sb.removeAskedAt = cls.realtime;
 			}
 		}
-		if ( SB_Button( SB_X + 16 + bw * 2, y, bw, "Fly to it", qfalse, NULL ) )
-			SPB_CourseTo( t->pos );
+		if ( SB_Button( SB_X + 16 + bw * 2, y, bw, "Go to it", qfalse, NULL ) )
+			SB_GoTo( t );
 		if ( t->kind == SPT_PLANET ) {
 			const wgStyle_t field = SB_Style( sbItem );
 			const char *here = NET_AdrToString( &clc.serverAddress );
@@ -1317,6 +1586,16 @@ void SB_Draw( void ) {
 
 		WG_PopupBegin( &m );
 	}
+	// the picked thing's arrows, under the panel
+	{
+		const spThing_t *t = SB_Thing( sb.picked );
+		gzView_t v;
+		vec3_t pivot;
+		float k;
+
+		if ( t && !sb.moving && SB_GizmoView( t->pos, &v, pivot, &k ) )
+			GZ_Draw( &v, pivot, sb.drag.on ? sb.drag.axis : SB_OverPanel() ? -1 : GZ_Hit( &v, pivot, sb.cursorX, sb.cursorY ) );
+	}
 	SB_Box( SB_X, SB_Y - 4, SB_W, 380, sbBack );
 	SB_Text( SB_X + 6, y, SB_W - 12, va( "Building: %s", s->name.c_str() ), sbCyan, qfalse );
 	y += SB_ROW;
@@ -1339,14 +1618,13 @@ void SB_Draw( void ) {
 		y = SB_DrawEvents( y );
 	else
 		y = SB_DrawLook( y );
-	SB_Text( SB_X + 6, SB_Y + 356, SB_W - 12, sb.pointer ? "Tab: back to flying" : "Tab: the panel   Wheel: nearer/farther   Ctrl+wheel: size",
-		sbDim, qfalse );
-	if ( !sb.pointer )
-		SB_Text( SB_X + 6, SB_Y + 366 - 2, SB_W - 12, "Q/E turn   R/G tilt   Mouse1/Enter place   N close", sbDim, qfalse );
+	SB_Text( SB_X + 6, SB_Y + 346, SB_W - 12, "WASD fly   Space/C up/down   Shift fast   Right mouse look", sbDim, qfalse );
+	SB_Text( SB_X + 6, SB_Y + 356, SB_W - 12, "Wheel nearer/farther   Ctrl+wheel size   Q/E turn   R/G tilt", sbDim, qfalse );
+	SB_Text( SB_X + 6, SB_Y + 366, SB_W - 12, "Mouse1/Enter place   N or Esc close", sbDim, qfalse );
 	sb.click = qfalse;
 	sb.wheel = 0;
 	WG_DrawOverlay();
-	if ( sb.pointer ) {
+	if ( !sb.held[A_MOUSE2] ) {
 		re->SetColor( NULL );
 		re->DrawStretchPic( sb.cursorX, sb.cursorY, 32, 32, 0, 0, 1, 1, cls.cursorShader );
 	}

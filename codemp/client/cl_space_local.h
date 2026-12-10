@@ -152,6 +152,7 @@ void		SPB_AddMarker( const vec3_t at, float radius, const vec3_t cam, const byte
 void		SPB_Message( const char *text );
 void		SPB_Refresh( void );						// the sector's lines asked again (changed by us)
 void		SPB_CourseTo( const vec3_t at );			// the autopilot toward a point
+void		SPB_Halt( void );							// the ship slows to a stop, left alone (building)
 const char	*SPB_OtherName( int id );					// a ship's name, as the roster has it
 qboolean	SPB_FreeFlight( void );						// flying a ship of our own (not a map's)
 qboolean	SPB_OwnPos( vec3_t out );					// where the ship we're on is (qfalse: not in space)
@@ -239,6 +240,7 @@ qboolean	SB_HoldsFire( void );						// Mouse1 places, it doesn't fire
 void		SB_AddScene( const vec3_t cam );			// the ghost, and what's picked
 void		SB_Draw( void );
 void		SB_Frame( void );
+qboolean	SB_Camera( vec3_t org, vec3_t axis[3] );	// building: its free camera (qfalse: the ship's view)
 
 // cl_spacemoves.cpp: maneuvers (pilot skills), in C1B3R's order (space.py MOVES)
 enum { SMV_JUKE, SMV_ROLL, SMV_BREAK, SMV_CARTWHEEL, SMV_KOIOGRAN, SMV_DIVE, SMV_COUNT };
