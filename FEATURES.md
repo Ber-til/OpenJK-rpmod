@@ -48,7 +48,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Background Audio](#background-audio)
 - [Console Settings](#console-settings)
 - [Model Safeguards](#model-safeguards)
-- [Skins Loading in the Background](#skins-loading-in-the-background)
+- [Textures Loading in the Background](#textures-loading-in-the-background)
 - [Update Check](#update-check)
 - [Feedback](#feedback)
 - [C1B3R: Everyone with the Client Connected](#c1b3r-everyone-with-the-client-connected)
@@ -975,14 +975,15 @@ Don't get disconnected by a model the game can't draw.
 - They protect the models loaded after you turn them on
 - A skin with a broken texture in it (a TGA or JPG the game can't read) leaves that texture out, with a warning in the console, instead of disconnecting you or crashing the game
 
-## Skins Loading in the Background
+## Textures Loading in the Background
 
-No freeze when someone shows up with a skin you haven't loaded yet.
+Maps load faster, and no freeze when someone shows up with a skin you haven't loaded yet.
 
-- Once the loading screen is over, a model's textures (a player joining or changing skin, the deferred players loading, a preview) are read and prepared on another thread; the model shows plain grey for a moment, then textured
-- The loading screen still loads everything at once, as before
+- While a map loads, its textures are prepared on several threads at once (as many as the computer has cores to spare, up to 4, within a memory budget), then all go up at the end of the loading screen
+- After the loading screen, a model's textures (a player joining or changing skin, the deferred players loading, a preview) are read and prepared on another thread; the model shows plain grey for a moment, then textured
 - Textures over 2048 are halved until they fit (`r_modelTextureMax`, 0 for no limit): a 4096 texture takes as much memory as sixteen of 1024, for detail seldom on screen
-- `r_asyncImages 0` loads them at once again, freezing the game as before; `r_asyncUploadMs` is the most a frame spends finishing them (4 ms); `r_imageLoadTimes 1` prints each texture's size and what it cost
+- `r_asyncImages 0` loads them at once again, freezing the game as before; `r_asyncUploadMs` is the most a frame spends finishing them (4 ms); `r_imageLoadTimes 1` prints each model texture's size and what it cost
+- `com_loadTimes 1` prints, once a map has loaded, where its load time went (the file system, the server, the UI, the world, models, sounds, textures)
 - In both renderers, OpenGL and Vulkan; needs the release's renderer DLLs (rend2 loads them at once)
 
 ## Update Check

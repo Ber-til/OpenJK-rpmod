@@ -38,6 +38,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #endif
 #endif
 #include <minizip/unzip.h>
+#include <algorithm>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -214,6 +215,7 @@ typedef struct pack_s {
 	int				hashSize;					// hash table size (power of 2)
 	fileInPack_t*	*hashTable;					// hash table
 	fileInPack_t*	buildBuffer;				// buffer with the filenames etc.
+	int				*sortedNames;				// OpenJK-rpmod: buildBuffer's indexes by name, case aside (FS_ListFilteredFiles)
 } pack_t;
 
 typedef struct directory_s {
@@ -270,11 +272,31 @@ typedef struct fileHandleData_s {
 	int			zipFilePos;
 	int			zipFileLen;
 	qboolean	zipFile;
+	qboolean	zipPending;			// OpenJK-rpmod: a zipFile not opened in its pk3 yet (FS_ZipOpenNow)
 	char		name[MAX_ZPATH];
 	pack_t		*pak;				// the pk3 a zipFile is in
 } fileHandleData_t;
 
 static fileHandleData_t	fsh[MAX_FILE_HANDLES];
+
+// OpenJK-rpmod: a file found in a pk3 is opened in it only when it's first read, sought or asked where it
+// starts. A module's file (the UI's, the cgame's) gets the pk3 opened again for it alone, its zip directory
+// read again: a third of a millisecond, and the UI opens thousands of files each map only to see whether
+// they're there (skin icons), then closes them
+static void FS_ZipOpenNow( fileHandle_t f ) {
+	if ( fsh[f].zipFile && fsh[f].zipPending ) {
+		fsh[f].zipPending = qfalse;
+		if ( !fsh[f].handleFiles.file.z ) {
+			// a unique handle: the pk3 opened for this file alone
+			fsh[f].handleFiles.file.z = unzOpen( fsh[f].pak->pakFilename );
+			if ( !fsh[f].handleFiles.file.z ) {
+				Com_Error( ERR_FATAL, "Couldn't open %s", fsh[f].pak->pakFilename );
+			}
+		}
+		unzSetOffset( fsh[f].handleFiles.file.z, fsh[f].zipFilePos );
+		unzOpenCurrentFile( fsh[f].handleFiles.file.z );
+	}
+}
 
 // TTimo - https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=540
 // wether we did a reorder on the current search path when joining the server
@@ -1041,8 +1063,9 @@ void FS_FCloseFile( fileHandle_t f ) {
 	FS_AssertInitialised();
 
 	if (fsh[f].zipFile == qtrue) {
-		unzCloseCurrentFile( fsh[f].handleFiles.file.z );
-		if ( fsh[f].handleFiles.unique ) {
+		if ( !fsh[f].zipPending )	// OpenJK-rpmod: never opened in the pk3: nothing to close there
+			unzCloseCurrentFile( fsh[f].handleFiles.file.z );
+		if ( fsh[f].handleFiles.unique && fsh[f].handleFiles.file.z ) {
 			unzClose( fsh[f].handleFiles.file.z );
 		}
 		Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
@@ -1312,7 +1335,7 @@ separate file or a ZIP file.
 */
 extern qboolean		com_fullyInitialized;
 
-long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
+static long FS_FOpenFileRead_Search( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
 	searchpath_t	*search;
 	char			*netpath;
 	pack_t			*pak;
@@ -1453,11 +1476,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 						}
 
 						if ( uniqueFILE ) {
-							// open a new file on the pakfile
-							fsh[*file].handleFiles.file.z = unzOpen (pak->pakFilename);
-							if (fsh[*file].handleFiles.file.z == NULL) {
-								Com_Error (ERR_FATAL, "Couldn't open %s", pak->pakFilename);
-							}
+							// OpenJK-rpmod: a new file on the pakfile, opened when it's first read (FS_ZipOpenNow)
+							fsh[*file].handleFiles.file.z = NULL;
 						} else {
 							fsh[*file].handleFiles.file.z = pak->handle;
 						}
@@ -1465,11 +1485,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 						fsh[*file].zipFile = qtrue;
 						fsh[*file].pak = pak;
 
-						// set the file position in the zip file (also sets the current file info)
-						unzSetOffset(fsh[*file].handleFiles.file.z, pakFile->pos);
-
-						// open the file in the zip
-						unzOpenCurrentFile(fsh[*file].handleFiles.file.z);
+						// OpenJK-rpmod: opened in the pk3 when it's first read (FS_ZipOpenNow)
+						fsh[*file].zipPending = qtrue;
 
 #if 0
 						zfi = (unz_s *)fsh[*file].handleFiles.file.z;
@@ -1644,6 +1661,22 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 	return -1;
 }
 
+// OpenJK-rpmod: com_loadTimes: what looking for files costs while a map loads, found in a pk3, in a folder or not at all
+long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
+	if ( !com_loadTimes || !com_loadTimes->integer ) {
+		return FS_FOpenFileRead_Search( filename, file, uniqueFILE );
+	}
+	const long long loadStart = Com_LoadTimes_Now();
+	const long len = FS_FOpenFileRead_Search( filename, file, uniqueFILE );
+	if ( len < 0 || !file || !*file )
+		Com_LoadTimes_Add( "file system: files looked for, missing", loadStart );
+	else if ( fsh[*file].zipFile )
+		Com_LoadTimes_Add( "file system: files opened in pk3s", loadStart );
+	else
+		Com_LoadTimes_Add( "file system: files opened in folders", loadStart );
+	return len;
+}
+
 // This is a bit of a hack but it is used for other OS'/arch to still be acceptable with pure servers.
 // Intentionally looking for x86.dll because this is all that exists in pk3s.
 qboolean FS_FindPureDLL(const char *name)
@@ -1714,6 +1747,7 @@ int FS_Read( void *buffer, int len, fileHandle_t f ) {
 		}
 		return len;
 	} else {
+		FS_ZipOpenNow( f );
 		return unzReadCurrentFile(fsh[f].handleFiles.file.z, buffer, len);
 	}
 }
@@ -1813,6 +1847,7 @@ qboolean FS_PakFileStored( fileHandle_t f, char *pakPath, int pakPathSize, int *
 
 	if ( !fsh[f].zipFile || !fsh[f].pak || FS_FTell( f ) != 0 )
 		return qfalse;
+	FS_ZipOpenNow( f );
 
 	z = fsh[f].handleFiles.file.z;
 	if ( unzGetCurrentFileInfo( z, &info, NULL, 0, NULL, 0, NULL, 0 ) != UNZ_OK || info.compression_method != 0 )
@@ -1874,8 +1909,12 @@ int FS_Seek( fileHandle_t f, long offset, int origin ) {
 				if ( remainder == currentPosition ) {
 					return offset;
 				}
-				unzSetOffset(fsh[f].handleFiles.file.z, fsh[f].zipFilePos);
-				unzOpenCurrentFile(fsh[f].handleFiles.file.z);
+				if ( fsh[f].zipPending ) {
+					FS_ZipOpenNow( f );	// OpenJK-rpmod: opened at its start, as below
+				} else {
+					unzSetOffset(fsh[f].handleFiles.file.z, fsh[f].zipFilePos);
+					unzOpenCurrentFile(fsh[f].handleFiles.file.z);
+				}
 				//fallthrough
 
 			case FS_SEEK_END:
@@ -2147,6 +2186,47 @@ ZIP FILE LOADING
 
 /*
 =================
+OpenJK-rpmod: each pk3's file names sorted, case aside, so a file list (FS_ListFilteredFiles) looks only at
+the names under its folder instead of every file of every pk3: hundreds of lists each map (the UI's player
+models) over hundreds of thousands of names came to seconds
+=================
+*/
+static inline int FS_NameChar( const char *s, int i ) {
+	const int c = (unsigned char)s[i];
+	return ( c >= 'a' && c <= 'z' ) ? c - ( 'a' - 'A' ) : c;	// as Q_stricmpn sees it
+}
+
+// the first n characters of a and b compared, case aside
+static int FS_NameCompareN( const char *a, const char *b, int n ) {
+	for ( int i = 0; i < n; i++ ) {
+		const int ca = FS_NameChar( a, i ), cb = FS_NameChar( b, i );
+		if ( ca != cb )
+			return ca < cb ? -1 : 1;
+		if ( !ca )
+			return 0;
+	}
+	return 0;
+}
+
+static void FS_SortPakNames( pack_t *pack ) {
+	pack->sortedNames = (int *)Z_Malloc( ( pack->numfiles + 1 ) * sizeof( int ), TAG_FILESYS, qfalse );
+	for ( int i = 0; i < pack->numfiles; i++ )
+		pack->sortedNames[i] = i;
+	const fileInPack_t *files = pack->buildBuffer;
+	std::sort( pack->sortedNames, pack->sortedNames + pack->numfiles, [files]( int a, int b ) {
+		return FS_NameCompareN( files[a].name, files[b].name, 0x7fffffff ) < 0;
+	} );
+}
+
+static void FS_FreePakNames( pack_t *pack ) {
+	if ( pack->sortedNames ) {
+		Z_Free( pack->sortedNames );
+		pack->sortedNames = NULL;
+	}
+}
+
+/*
+=================
 FS_LoadZipFile
 
 Creates a new pak_t in the search chain for the contents
@@ -2251,6 +2331,7 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 	Z_Free(fs_headerLongs);
 
 	pack->buildBuffer = buildBuffer;
+	FS_SortPakNames( pack );	// OpenJK-rpmod
 	return pack;
 }
 
@@ -2265,6 +2346,7 @@ Frees a pak structure and releases all associated resources
 void FS_FreePak(pack_t *thepak)
 {
 	unzClose(thepak->handle);
+	FS_FreePakNames(thepak);
 	Z_Free(thepak->buildBuffer);
 	Z_Free(thepak);
 }
@@ -2336,19 +2418,30 @@ static int FS_ReturnPath( const char *zname, char *zpath, int *depth ) {
 FS_AddFileToList
 ==================
 */
-static int FS_AddFileToList( char *name, char *list[MAX_FOUND_FILES], int nfiles ) {
-	int		i;
+// OpenJK-rpmod: the names already in the list are found through a hash, not by comparing with each
+#define FOUND_FILES_HASH	( MAX_FOUND_FILES * 2 )
 
+static unsigned FS_FoundFileHash( const char *name ) {
+	unsigned h = 0;
+	for ( int i = 0; name[i]; i++ )
+		h = h * 31 + FS_NameChar( name, i );
+	return h & ( FOUND_FILES_HASH - 1 );
+}
+
+static int FS_AddFileToList( char *name, char *list[MAX_FOUND_FILES], int nfiles, short *hash ) {
 	if ( nfiles == MAX_FOUND_FILES - 1 ) {
 		return nfiles;
 	}
-	for ( i = 0 ; i < nfiles ; i++ ) {
-		if ( !Q_stricmp( name, list[i] ) ) {
+	unsigned slot = FS_FoundFileHash( name );
+	while ( hash[slot] ) {
+		if ( !Q_stricmp( name, list[hash[slot] - 1] ) ) {
 			return nfiles;		// allready in list
 		}
+		slot = ( slot + 1 ) & ( FOUND_FILES_HASH - 1 );
 	}
 	list[nfiles] = CopyString( name );
 	nfiles++;
+	hash[slot] = (short)nfiles;		// index + 1
 
 	return nfiles;
 }
@@ -2365,6 +2458,8 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 	int				nfiles;
 	char			**listCopy;
 	char			*list[MAX_FOUND_FILES];
+	short			foundHash[FOUND_FILES_HASH];	// OpenJK-rpmod: list's index + 1 by name (FS_AddFileToList)
+	static int		rangeIndex[0x40000];			// OpenJK-rpmod: one pk3's names under path, in its own order
 	searchpath_t	*search;
 	int				i;
 	int				pathLength;
@@ -2392,6 +2487,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 	}
 	extensionLength = strlen( extension );
 	nfiles = 0;
+	memset( foundHash, 0, sizeof( foundHash ) );
 	FS_ReturnPath(path, zpath, &pathDepth);
 
 	//
@@ -2410,10 +2506,34 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 			// look through all the pak file elements
 			pak = search->pack;
 			buildBuffer = pak->buildBuffer;
-			for (i = 0; i < pak->numfiles; i++) {
+
+			// OpenJK-rpmod: without a filter, only the names starting with path can match: found in the sorted
+			// names, then taken in the pk3's own order, so the list comes out as it always has
+			int numInRange = pak->numfiles;
+			const int *range = NULL;
+			if ( !filter && pak->sortedNames ) {
+				const int *sorted = pak->sortedNames;
+				const int *lo = std::lower_bound( sorted, sorted + pak->numfiles, 0, [buildBuffer, path, pathLength]( int idx, int ) {
+					return FS_NameCompareN( buildBuffer[idx].name, path, pathLength ) < 0;
+				} );
+				const int *hi = std::upper_bound( lo, sorted + pak->numfiles, 0, [buildBuffer, path, pathLength]( int, int idx ) {
+					return FS_NameCompareN( path, buildBuffer[idx].name, pathLength ) < 0;
+				} );
+				numInRange = (int)( hi - lo );
+				if ( numInRange <= (int)ARRAY_LEN( rangeIndex ) ) {
+					memcpy( rangeIndex, lo, numInRange * sizeof( int ) );
+					std::sort( rangeIndex, rangeIndex + numInRange );
+					range = rangeIndex;
+				} else {
+					numInRange = pak->numfiles;
+				}
+			}
+
+			for (int k = 0; k < numInRange; k++) {
 				char	*name;
 				int		zpathLen, depth;
 
+				i = range ? range[k] : k;
 				// check for directory match
 				name = buildBuffer[i].name;
 				//
@@ -2422,7 +2542,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 					if (!Com_FilterPath( filter, name, qfalse ))
 						continue;
 					// unique the match
-					nfiles = FS_AddFileToList( name, list, nfiles );
+					nfiles = FS_AddFileToList( name, list, nfiles, foundHash );
 				}
 				else {
 
@@ -2447,7 +2567,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 					if (pathLength) {
 						temp++;		// include the '/'
 					}
-					nfiles = FS_AddFileToList( name + temp, list, nfiles );
+					nfiles = FS_AddFileToList( name + temp, list, nfiles, foundHash );
 				}
 			}
 		} else if (search->dir) { // scan for files in the filesystem
@@ -2470,7 +2590,7 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 				for ( i = 0 ; i < numSysFiles ; i++ ) {
 					// unique the match
 					name = sysFiles[i];
-					nfiles = FS_AddFileToList( name, list, nfiles );
+					nfiles = FS_AddFileToList( name, list, nfiles, foundHash );
 				}
 				Sys_FreeFileList( sysFiles );
 			}
@@ -2499,7 +2619,10 @@ FS_ListFiles
 =================
 */
 char **FS_ListFiles( const char *path, const char *extension, int *numfiles ) {
-	return FS_ListFilteredFiles( path, extension, NULL, numfiles );
+	const long long loadStart = Com_LoadTimes_Now();	// OpenJK-rpmod: com_loadTimes
+	char **list = FS_ListFilteredFiles( path, extension, NULL, numfiles );
+	Com_LoadTimes_Add( "file system: file lists", loadStart );
+	return list;
 }
 
 #define MAX_LIST_RECURSIVE_DEPTH 8
@@ -3369,6 +3492,7 @@ static void FS_AddGameDirectory( const char *path, const char *dir ) {
 			if (!found) {
 				// server has no interest in the file
 				unzClose(pak->handle);
+				FS_FreePakNames(pak);
 				Z_Free(pak->buildBuffer);
 				Z_Free(pak);
 				continue;
@@ -4443,6 +4567,8 @@ int		FS_FOpenFileByMode( const char *qpath, fileHandle_t *f, fsMode_t mode ) {
 int		FS_FTell( fileHandle_t f ) {
 	int pos;
 	if (fsh[f].zipFile == qtrue) {
+		if ( fsh[f].zipPending )
+			return 0;	// OpenJK-rpmod: not opened in its pk3 yet, so at its start
 		pos = unztell(fsh[f].handleFiles.file.z);
 	} else {
 		pos = ftell(fsh[f].handleFiles.file.o);

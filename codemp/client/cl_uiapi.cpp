@@ -741,6 +741,16 @@ static void UIVM_Cmd_RemoveCommand( const char *cmd_name ) {
 
 // legacy syscall
 
+// OpenJK-rpmod: com_loadTimes: what the UI's start costs on each map
+#define UI_LOADTIME( name, call ) { const long long loadStart = Com_LoadTimes_Now(); intptr_t r = (intptr_t)( call ); if ( cls.state < CA_ACTIVE ) Com_LoadTimes_Add( name, loadStart ); return r; }
+
+static qhandle_t UI_LT_RegisterModel( const char *name ) { UI_LOADTIME( "UI: models", re->RegisterModel( name ) ); }
+static qhandle_t UI_LT_RegisterSkin( const char *name ) { UI_LOADTIME( "UI: skins", re->RegisterSkin( name ) ); }
+static qhandle_t UI_LT_RegisterShaderNoMip( const char *name ) { UI_LOADTIME( "UI: pictures", re->RegisterShaderNoMip( name ) ); }
+static sfxHandle_t UI_LT_RegisterSound( const char *name ) { UI_LOADTIME( "UI: sounds", S_RegisterSound( name ) ); }
+static int UI_LT_GetFileList( const char *path, const char *extension, char *listbuf, int bufsize ) { UI_LOADTIME( "UI: file lists", FS_GetFileList( path, extension, listbuf, bufsize ) ); }
+static int UI_LT_FOpenFileByMode( const char *qpath, fileHandle_t *f, fsMode_t mode ) { UI_LOADTIME( "UI: files opened", FS_FOpenFileByMode( qpath, f, mode ) ); }
+
 intptr_t CL_UISystemCalls( intptr_t *args ) {
 	switch ( args[0] ) {
 		//rww - alright, DO NOT EVER add a GAME/CGAME/UI generic call without adding a trap to match, and
@@ -858,7 +868,7 @@ intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_FS_FOPENFILE:
-		return FS_FOpenFileByMode( (const char *)VMA(1), (int *)VMA(2), (fsMode_t)args[3] );
+		return UI_LT_FOpenFileByMode( (const char *)VMA(1), (int *)VMA(2), (fsMode_t)args[3] );
 
 	case UI_FS_READ:
 		FS_Read( VMA(1), args[2], args[3] );
@@ -873,16 +883,16 @@ intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_FS_GETFILELIST:
-		return FS_GetFileList( (const char *)VMA(1), (const char *)VMA(2), (char *)VMA(3), args[4] );
+		return UI_LT_GetFileList( (const char *)VMA(1), (const char *)VMA(2), (char *)VMA(3), args[4] );
 
 	case UI_R_REGISTERMODEL:
-		return re->RegisterModel( (const char *)VMA(1) );
+		return UI_LT_RegisterModel( (const char *)VMA(1) );
 
 	case UI_R_REGISTERSKIN:
-		return re->RegisterSkin( (const char *)VMA(1) );
+		return UI_LT_RegisterSkin( (const char *)VMA(1) );
 
 	case UI_R_REGISTERSHADERNOMIP:
-		return re->RegisterShaderNoMip( (const char *)VMA(1) );
+		return UI_LT_RegisterShaderNoMip( (const char *)VMA(1) );
 
 	case UI_R_SHADERNAMEFROMINDEX:
 		CL_R_ShaderNameFromIndex( (char *)VMA(1), args[2] );
@@ -929,7 +939,7 @@ intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_S_REGISTERSOUND:
-		return S_RegisterSound( (const char *)VMA(1) );
+		return UI_LT_RegisterSound( (const char *)VMA(1) );
 
 	case UI_S_STARTLOCALSOUND:
 		S_StartLocalSound( args[1], args[2] );
@@ -1306,8 +1316,8 @@ void CL_BindUI( void ) {
 		uii.Cmd_ExecuteText						= Cbuf_ExecuteText;
 
 		uii.FS_Close							= FS_FCloseFile;
-		uii.FS_GetFileList						= FS_GetFileList;
-		uii.FS_Open								= FS_FOpenFileByMode;
+		uii.FS_GetFileList						= UI_LT_GetFileList;
+		uii.FS_Open								= UI_LT_FOpenFileByMode;
 		uii.FS_Read								= FS_Read;
 		uii.FS_Write							= FS_Write;
 
@@ -1363,7 +1373,7 @@ void CL_BindUI( void ) {
 		uii.S_StartBackgroundTrack				= S_StartBackgroundTrack;
 		uii.S_StartLocalSound					= S_StartLocalSound;
 		uii.S_StopBackgroundTrack				= S_StopBackgroundTrack;
-		uii.S_RegisterSound						= S_RegisterSound;
+		uii.S_RegisterSound						= UI_LT_RegisterSound;
 
 		uii.SE_GetLanguageName					= CL_SE_GetLanguageName;
 		uii.SE_GetNumLanguages					= SE_GetNumLanguages;
@@ -1385,9 +1395,9 @@ void CL_BindUI( void ) {
 		uii.R_LerpTag							= re->LerpTag;
 		uii.R_ModelBounds						= re->ModelBounds;
 		uii.R_RegisterFont						= re->RegisterFont;
-		uii.R_RegisterModel						= re->RegisterModel;
-		uii.R_RegisterShaderNoMip				= re->RegisterShaderNoMip;
-		uii.R_RegisterSkin						= re->RegisterSkin;
+		uii.R_RegisterModel						= UI_LT_RegisterModel;
+		uii.R_RegisterShaderNoMip				= UI_LT_RegisterShaderNoMip;
+		uii.R_RegisterSkin						= UI_LT_RegisterSkin;
 		uii.R_RemapShader						= re->RemapShader;
 		uii.R_RenderScene						= re->RenderScene;
 		uii.R_SetColor							= re->SetColor;

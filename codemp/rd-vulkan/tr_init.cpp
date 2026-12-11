@@ -849,8 +849,8 @@ void R_Register( void )
 	r_overBrightBits					= ri.Cvar_Get( "r_overBrightBits",					"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_mapOverBrightBits					= ri.Cvar_Get( "r_mapOverBrightBits",				"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_simpleMipMaps						= ri.Cvar_Get( "r_simpleMipMaps",					"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
-	// OpenJK-rpmod: model textures (skins) asked for mid-game load in the background, and are capped in size
-	r_asyncImages						= ri.Cvar_Get( "r_asyncImages",						"1",						CVAR_ARCHIVE_ND, "Model textures asked for mid-game (a player's skin) load in the background instead of freezing the game" );
+	// OpenJK-rpmod: textures load on other threads (a map's while it loads, skins mid-game), model textures capped in size
+	r_asyncImages						= ri.Cvar_Get( "r_asyncImages",						"1",						CVAR_ARCHIVE_ND, "Textures load on other threads: a map's while it loads, a player's skin mid-game without freezing the game" );
 	r_asyncUploadMs						= ri.Cvar_Get( "r_asyncUploadMs",					"4",						CVAR_ARCHIVE_ND, "Most milliseconds a frame spends finishing textures loaded in the background" );
 	ri.Cvar_CheckRange( r_asyncUploadMs, 0, 100, qtrue );
 	r_modelTextureMax					= ri.Cvar_Get( "r_modelTextureMax",					"2048",						CVAR_ARCHIVE_ND, "Model textures are halved until no side is larger than this (0: no cap)" );
@@ -1243,8 +1243,11 @@ Touch all images to make sure they are resident
 void RE_EndRegistration( void ) {
 	vk_wait_idle();
 
-	// OpenJK-rpmod: the loading screen is over: model textures asked for from now on load in the background
+	// OpenJK-rpmod: the map's textures prepared in the background are all finished now; the loading screen is
+	// over: only model textures asked for from now on load in the background
+	R_AsyncImages_EndRegistration();
 	tr.asyncImagesAllowed = qtrue;
+	R_LoadTimes_Images();
 
 	// command buffer is not in recording state at this stage
 	// so we can't issue RB_ShowImages() here.

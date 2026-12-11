@@ -85,6 +85,9 @@ void R_ImageZoneFree( void *p );
 // decoding it: *data is ri.FS_ReadFile's buffer (free it with ri.FS_FreeFile), extension the one found.
 // Main thread only.
 qboolean R_ReadImageFile( const char *shortname, void **data, int *len, char *extension, int extensionSize );
+// An image's width and height from its file's header (jpg, png, tga), without decoding it; qfalse if they can't
+// be told (the file is then decoded to find out). Thread-safe.
+qboolean R_ProbeImageSize( const char *extension, const byte *data, int len, int *width, int *height );
 
 
 /*

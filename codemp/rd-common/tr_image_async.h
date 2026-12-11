@@ -18,7 +18,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 ===========================================================================
 */
 
-// OpenJK-rpmod: model textures (skins) asked for mid-game load in the background.
+// OpenJK-rpmod: textures load in the background: model textures (skins) asked for mid-game, and while a map
+// loads, all its mipmapped textures, prepared by several workers at once and finished at the end of the
+// registration.
 //
 // The renderer reads the file on the main thread (the file system isn't thread-safe), hands it to one worker
 // thread with what it needs to know, and returns a placeholder image straight away. The worker decodes the file,
@@ -57,6 +59,9 @@ typedef struct asyncImageJob_s {
 	qboolean		compressOpaque;			// compress when the image has no alpha
 	qboolean		compressAlpha;			// compress when it has
 	int				rendererFlags;			// the renderer's own, untouched
+	int				expectedWidth;			// from the file's header (R_ProbeImageSize), 0 if not known:
+	int				expectedHeight;			// what preparing it will hold, against the workers' memory budget
+	float			greyScale;				// r_mapGreyScale while a map loads (Vulkan): 0 none, 1 grey
 
 	int				readMs;					// timing for r_imageLoadTimes
 	int				queuedAt;
@@ -90,6 +95,9 @@ void RI_AsyncImage_Queue( asyncImageJob_t *job, asyncFreeFileFn freeFile );
 // hands finished jobs to done() until budgetMs have gone by (at least one; budgetMs < 0: every finished job).
 // done() frees nothing: the module frees the job, its data and its file afterwards. Returns how many.
 int RI_AsyncImage_Take( int budgetMs, asyncImageDoneFn done );
+// hands every finished job to done(), then waits until no more than maxPending are queued or being prepared,
+// handing the ones that finish meanwhile to done() too: keeps what's held in memory down while a map loads
+int RI_AsyncImage_Throttle( int maxPending, asyncImageDoneFn done );
 // waits for every queued job and hands them all to done(); returns how many
 int RI_AsyncImage_Finish( asyncImageDoneFn done );
 // throws every job away without done(), waiting for the one being prepared; returns how many

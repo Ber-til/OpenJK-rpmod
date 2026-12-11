@@ -37,13 +37,18 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 static std::mutex				s_lock;
 static std::condition_variable	s_wake;		// a job queued, or stop
 static std::condition_variable	s_idle;		// a job finished
-static std::thread				s_thread;
+#define ASYNC_MAX_WORKERS		4
+#define ASYNC_MEMORY_BUDGET		( 160 * 1024 * 1024 )	// what the jobs being prepared may hold at once (32-bit game)
+
+static std::thread				s_threads[ASYNC_MAX_WORKERS];
+static int						s_numThreads;
 static bool						s_running;
 static bool						s_stop;
-static volatile bool			s_cancel;	// the job being prepared is thrown away: stop early
+static volatile bool			s_cancel;	// the jobs being prepared are thrown away: stop early
 
 static asyncImageJob_t	*s_queueHead, *s_queueTail;	// waiting for the worker
-static asyncImageJob_t	*s_current;					// being prepared
+static int				s_active;					// jobs being prepared
+static long long		s_activeBytes;				// the memory they're expected to hold
 static asyncImageJob_t	*s_doneHead, *s_doneTail;	// prepared, waiting for the main thread
 static asyncFreeFileFn	s_freeFile;
 
@@ -166,6 +171,20 @@ static void Async_Prepare( asyncImageJob_t *job ) {
 		return;
 	}
 
+	// r_mapGreyScale (Vulkan, while a map loads), as R_FindImageFile does it
+	if ( job->greyScale > 0.0f ) {
+		byte *p = pic;
+		for ( int i = 0, n = w * h; i < n; i++, p += 4 ) {
+			const float luma = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+			if ( job->greyScale >= 1.0f ) {
+				p[0] = p[1] = p[2] = (byte)luma;
+			} else {
+				for ( int c = 0; c < 3; c++ )
+					p[c] = (byte)( p[c] * ( 1.0f - job->greyScale ) + luma * job->greyScale );
+			}
+		}
+	}
+
 	for ( int i = 0; i < job->picmip && ( w > 1 || h > 1 ); i++ ) {
 		if ( !Async_Halve( pic, &w, &h, job->simpleMipMaps ) )
 			goto outOfMemory;
@@ -257,11 +276,23 @@ outOfMemory:
 	Q_strncpyz( job->err, "out of memory", sizeof( job->err ) );
 }
 
+// what preparing a job is expected to hold at its worst: the decoded image, and its mips or blocks beside it
+static long long Async_JobBytes( const asyncImageJob_t *job ) {
+	if ( job->expectedWidth > 0 && job->expectedHeight > 0 )
+		return (long long)job->expectedWidth * job->expectedHeight * 4 * 2;
+	return 16 * 1024 * 1024;
+}
+
+// a job may start when nothing is being prepared, or the memory budget has room for it
+static bool Async_CanStart( void ) {
+	return s_queueHead != NULL && ( s_active == 0 || s_activeBytes + Async_JobBytes( s_queueHead ) <= ASYNC_MEMORY_BUDGET );
+}
+
 static void Async_Worker( void ) {
 	std::unique_lock<std::mutex> lock( s_lock );
 
 	for ( ;; ) {
-		s_wake.wait( lock, [] { return s_stop || s_queueHead != NULL; } );
+		s_wake.wait( lock, [] { return s_stop || Async_CanStart(); } );
 		if ( s_stop )
 			break;
 
@@ -270,20 +301,23 @@ static void Async_Worker( void ) {
 		if ( !s_queueHead )
 			s_queueTail = NULL;
 		job->next = NULL;
-		s_current = job;
-		s_cancel = false;
+		const long long bytes = Async_JobBytes( job );
+		s_active++;
+		s_activeBytes += bytes;
 
 		lock.unlock();
 		Async_Prepare( job );
 		lock.lock();
 
-		s_current = NULL;
+		s_active--;
+		s_activeBytes -= bytes;
 		if ( s_doneTail )
 			s_doneTail->next = job;
 		else
 			s_doneHead = job;
 		s_doneTail = job;
 		s_idle.notify_all();
+		s_wake.notify_all();	// the memory it held may let another start
 	}
 }
 
@@ -311,8 +345,15 @@ void RI_AsyncImage_Queue( asyncImageJob_t *job, asyncFreeFileFn freeFile ) {
 
 	std::lock_guard<std::mutex> lock( s_lock );
 	if ( !s_running ) {
+		// one worker for each core the game's own thread doesn't need, at most 4 (memory)
+		const unsigned cores = std::thread::hardware_concurrency();
+		s_numThreads = cores > 1 ? (int)cores - 1 : 1;
+		if ( s_numThreads > ASYNC_MAX_WORKERS )
+			s_numThreads = ASYNC_MAX_WORKERS;
 		s_stop = false;
-		s_thread = std::thread( Async_Worker );
+		s_cancel = false;
+		for ( int i = 0; i < s_numThreads; i++ )
+			s_threads[i] = std::thread( Async_Worker );
 		s_running = true;
 	}
 	if ( s_queueTail )
@@ -352,10 +393,27 @@ int RI_AsyncImage_Take( int budgetMs, asyncImageDoneFn done ) {
 	return count;
 }
 
+int RI_AsyncImage_Throttle( int maxPending, asyncImageDoneFn done ) {
+	int count = RI_AsyncImage_Take( -1, done );
+	for ( ;; ) {
+		{
+			std::unique_lock<std::mutex> lock( s_lock );
+			int pending = s_active;
+			for ( asyncImageJob_t *j = s_queueHead; j; j = j->next )
+				pending++;
+			if ( pending <= maxPending )
+				break;
+			s_idle.wait( lock, [] { return s_doneHead != NULL || s_active == 0; } );
+		}
+		count += RI_AsyncImage_Take( -1, done );
+	}
+	return count;
+}
+
 int RI_AsyncImage_Finish( asyncImageDoneFn done ) {
 	{
 		std::unique_lock<std::mutex> lock( s_lock );
-		s_idle.wait( lock, [] { return s_queueHead == NULL && s_current == NULL; } );
+		s_idle.wait( lock, [] { return s_queueHead == NULL && s_active == 0; } );
 	}
 	return RI_AsyncImage_Take( -1, done );
 }
@@ -368,7 +426,8 @@ int RI_AsyncImage_Drop( void ) {
 		queued = s_queueHead;
 		s_queueHead = s_queueTail = NULL;
 		s_cancel = true;
-		s_idle.wait( lock, [] { return s_current == NULL; } );
+		s_idle.wait( lock, [] { return s_active == 0; } );
+		s_cancel = false;
 		finished = s_doneHead;
 		s_doneHead = s_doneTail = NULL;
 	}
@@ -396,14 +455,16 @@ void RI_AsyncImage_Stop( void ) {
 		s_stop = true;
 		s_wake.notify_all();
 	}
-	s_thread.join();
+	for ( int i = 0; i < s_numThreads; i++ )
+		s_threads[i].join();
+	s_numThreads = 0;
 	s_running = false;
 	s_stop = false;
 }
 
 int RI_AsyncImage_Count( void ) {
 	std::lock_guard<std::mutex> lock( s_lock );
-	int n = s_current ? 1 : 0;
+	int n = s_active;
 	for ( asyncImageJob_t *j = s_queueHead; j; j = j->next )
 		n++;
 	for ( asyncImageJob_t *j = s_doneHead; j; j = j->next )

@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // common.c -- misc functions used in client and server
 
+#include <chrono>
 #include "stringed_ingame.h"
 #include "qcommon/cm_public.h"
 #include "qcommon/game_version.h"
@@ -40,6 +41,7 @@ fileHandle_t	com_journalFile;			// events are written here
 fileHandle_t	com_journalDataFile;		// config files are written here
 
 cvar_t	*com_speeds;
+cvar_t	*com_loadTimes;
 cvar_t	*com_developer;
 cvar_t	*com_dedicated;
 cvar_t	*com_timescale;
@@ -1250,6 +1252,7 @@ void Com_Init( char *commandLine ) {
 		com_showtrace = Cvar_Get ("com_showtrace", "0", CVAR_CHEAT);
 
 		com_speeds = Cvar_Get ("com_speeds", "0", 0);
+		com_loadTimes = Cvar_Get( "com_loadTimes", "0", CVAR_ARCHIVE_ND, "Prints where a map's load time went once it's loaded" );
 		com_timedemo = Cvar_Get ("timedemo", "0", 0);
 		com_cameraMode = Cvar_Get ("com_cameraMode", "0", CVAR_CHEAT);
 
@@ -2066,4 +2069,73 @@ uint32_t ConvertUTF8ToUTF32( char *utf8CurrentChar, char **utf8NextChar )
 	*utf8NextChar = c;
 
 	return utf32;
+}
+
+/*
+=================
+OpenJK-rpmod: map load times
+
+Phases and the cgame's and UI's register calls add their milliseconds here while a map loads; the table is
+printed at the first snapshot (com_loadTimes 1), so a player can tell what makes a map slow to load.
+=================
+*/
+#define MAX_LOAD_TIMES	32
+
+typedef struct {
+	const char	*name;
+	long long	us;
+	int			count;
+} loadTime_t;
+
+static loadTime_t	s_loadTimes[MAX_LOAD_TIMES];
+static int			s_numLoadTimes;
+static long long	s_loadStart;
+
+long long Com_LoadTimes_Now( void ) {
+	using namespace std::chrono;
+	return (long long)duration_cast<microseconds>( steady_clock::now().time_since_epoch() ).count();
+}
+
+void Com_LoadTimes_Reset( void ) {
+	s_numLoadTimes = 0;
+	s_loadStart = Com_LoadTimes_Now();
+}
+
+void Com_LoadTimes_Add( const char *name, long long start ) {
+	const long long us = Com_LoadTimes_Now() - start;
+	int i;
+
+	if ( !s_loadStart )
+		s_loadStart = start;
+	for ( i = 0; i < s_numLoadTimes; i++ ) {
+		if ( s_loadTimes[i].name == name || !strcmp( s_loadTimes[i].name, name ) ) {
+			s_loadTimes[i].us += us;
+			s_loadTimes[i].count++;
+			return;
+		}
+	}
+	if ( s_numLoadTimes < MAX_LOAD_TIMES ) {
+		s_loadTimes[s_numLoadTimes].name = name;
+		s_loadTimes[s_numLoadTimes].us = us;
+		s_loadTimes[s_numLoadTimes].count = 1;
+		s_numLoadTimes++;
+	}
+}
+
+void Com_LoadTimes_Print( void ) {
+	int i;
+
+	if ( com_loadTimes && com_loadTimes->integer && s_numLoadTimes ) {
+		Com_Printf( "----- map load times -----\n" );
+		for ( i = 0; i < s_numLoadTimes; i++ ) {
+			if ( s_loadTimes[i].count > 1 )
+				Com_Printf( "%7.2f s  %s (%i)\n", s_loadTimes[i].us / 1000000.0, s_loadTimes[i].name, s_loadTimes[i].count );
+			else
+				Com_Printf( "%7.2f s  %s\n", s_loadTimes[i].us / 1000000.0, s_loadTimes[i].name );
+		}
+		Com_Printf( "%7.2f s  in all, from the map change to the first snapshot\n", ( Com_LoadTimes_Now() - s_loadStart ) / 1000000.0 );
+		Com_Printf( "--------------------------\n" );
+	}
+	s_numLoadTimes = 0;
+	s_loadStart = 0;
 }

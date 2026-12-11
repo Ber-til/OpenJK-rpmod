@@ -692,7 +692,9 @@ Also called by Com_Error
 void CL_FlushMemory( void ) {
 
 	// shutdown all the client stuff
+	long long loadPhase = Com_LoadTimes_Now();
 	CL_ShutdownAll( qfalse );
+	Com_LoadTimes_Add( "client: shutdown", loadPhase );
 
 	// if not running a server clear the whole hunk
 	if ( !com_sv_running->integer ) {
@@ -1526,11 +1528,15 @@ void CL_DownloadsComplete( void ) {
 	// this will also (re)load the UI
 	// if this is a local client then only the client part of the hunk
 	// will be cleared, note that this is done after the hunk mark has been set
+	if ( !com_sv_running->integer )
+		Com_LoadTimes_Reset();	// OpenJK-rpmod: com_loadTimes (a local server started it already)
 	CL_FlushMemory();
 
 	// initialize the CGame
 	cls.cgameStarted = qtrue;
+	const long long loadPhase = Com_LoadTimes_Now();
 	CL_InitCGame();
+	Com_LoadTimes_Add( "client: cgame, in all", loadPhase );
 
 	// set pure checksums
 	CL_SendPureChecksums();
@@ -2601,9 +2607,13 @@ void CL_StartHunkUsers( void ) {
 		return;
 	}
 
+	long long loadPhase;	// OpenJK-rpmod: com_loadTimes
+
 	if ( !cls.rendererStarted ) {
 		cls.rendererStarted = qtrue;
+		loadPhase = Com_LoadTimes_Now();
 		CL_InitRenderer();
+		Com_LoadTimes_Add( "client: renderer start (shader files)", loadPhase );
 	}
 
 	if ( !cls.soundStarted ) {
@@ -2618,7 +2628,9 @@ void CL_StartHunkUsers( void ) {
 
 	if ( !cls.uiStarted ) {
 		cls.uiStarted = qtrue;
+		loadPhase = Com_LoadTimes_Now();
 		CL_InitUI();
+		Com_LoadTimes_Add( "client: UI start", loadPhase );
 	}
 }
 

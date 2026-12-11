@@ -1106,6 +1106,17 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 	return image;
 }
 
+
+// OpenJK-rpmod: com_loadTimes: the textures loaded at once while a map loads, and what they cost
+static int	s_regImages, s_regImageMs, s_regAsyncImages, s_regAsyncMs;
+
+void R_LoadTimes_Images( void )
+{
+	if ( s_regImages && ri.Cvar_VariableIntegerValue( "com_loadTimes" ) )
+		ri.Printf( PRINT_ALL, "renderer: %d textures loaded at once: %d ms\n", s_regImages, s_regImageMs );
+	s_regImages = s_regImageMs = s_regAsyncImages = s_regAsyncMs = 0;
+}
+
 /*
 ================================================================================
 OpenJK-rpmod: model textures loading in the background (rd-common/tr_image_async.h)
@@ -1124,6 +1135,7 @@ static PFNGLCOMPRESSEDTEXIMAGE2DARBPROC qglCompressedTexImage2DARB_rpmod;
 static qboolean s_asyncCompressReady;
 
 #define ASYNC_ALLOW_TC	1		// job->rendererFlags: allowTC
+#define ASYNC_REGISTRATION_PENDING	48	// most textures queued or being prepared at once while a map loads
 
 static void R_AsyncFreeFile( void *fileData )
 {
@@ -1146,23 +1158,42 @@ static qboolean R_AsyncCanCompress( void )
 	return qglCompressedTexImage2DARB_rpmod ? qtrue : qfalse;
 }
 
+// While a map loads, every mipmapped texture (the loading screen's own pictures aren't); after, a model's
 static qboolean R_AsyncWanted( const char *name, qboolean mipmap )
 {
-	return ( r_asyncImages && r_asyncImages->integer && tr.asyncImagesAllowed && tr.asyncGreyImage
-		&& mipmap && !Q_stricmpn( name, "models/", 7 ) ) ? qtrue : qfalse;
+	if ( !r_asyncImages || !r_asyncImages->integer || !tr.asyncGreyImage || !mipmap || name[0] == '*' )
+		return qfalse;
+	if ( tr.asyncImagesAllowed )
+		return !Q_stricmpn( name, "models/", 7 ) ? qtrue : qfalse;
+	return tr.registered;
 }
 
-static image_t *R_QueueAsyncImage( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode )
+// *loadNow: the file's header couldn't be read, so it's loaded the usual way to find out what it is
+static image_t *R_QueueAsyncImage( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, qboolean *loadNow )
 {
 	const int start = ri.Milliseconds();
 	void *fileData;
 	int fileLen;
 	char extension[8];
+	int expectedWidth, expectedHeight;
 
+	*loadNow = qfalse;
 	if ( strlen( name ) >= MAX_QPATH )
 		return NULL;
 	if ( !R_ReadImageFile( name, &fileData, &fileLen, extension, sizeof( extension ) ) )
 		return NULL;		// as R_LoadImage finding nothing
+
+	// what R_FindImageFile refuses, refused at once as it was (from the header: decoding is the worker's)
+	if ( !R_ProbeImageSize( extension, (const byte *)fileData, fileLen, &expectedWidth, &expectedHeight ) ) {
+		ri.FS_FreeFile( fileData );
+		*loadNow = qtrue;
+		return NULL;
+	}
+	if ( ( expectedWidth & ( expectedWidth - 1 ) ) || ( expectedHeight & ( expectedHeight - 1 ) ) ) {
+		ri.Printf( PRINT_ALL, "Refusing to load non-power-2-dims(%d,%d) pic \"%s\"...\n", expectedWidth, expectedHeight, name );
+		ri.FS_FreeFile( fileData );
+		return NULL;
+	}
 
 	asyncImageJob_t *job = RI_AsyncImage_NewJob();
 	if ( !job ) {
@@ -1213,6 +1244,8 @@ static image_t *R_QueueAsyncImage( const char *name, qboolean mipmap, qboolean a
 		job->compressOpaque = r_texturebits->integer != 16 ? qtrue : qfalse;
 	}
 	job->rendererFlags = allowTC ? ASYNC_ALLOW_TC : 0;
+	job->expectedWidth = expectedWidth;
+	job->expectedHeight = expectedHeight;
 	job->readMs = ri.Milliseconds() - start;
 
 	RI_AsyncImage_Queue( job, R_AsyncFreeFile );
@@ -1267,7 +1300,7 @@ static void R_AsyncImageDone( asyncImageJob_t *job )
 	qglBindTexture( GL_TEXTURE_2D, 0 );
 	glState.currenttextures[glState.currenttmu] = 0;	//mark it not bound
 
-	if ( r_imageLoadTimes && r_imageLoadTimes->integer ) {
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer && !Q_stricmpn( job->name, "models/", 7 ) ) {
 		ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d%s, read %d ms, prepared %d ms, waited %d ms, uploaded %d ms\n",
 			job->name, job->sourceWidth, job->sourceHeight, job->width, job->height, job->compressed ? " DXT5" : "",
 			job->readMs, job->prepareMs, RI_AsyncImage_Milliseconds() - job->queuedAt - job->prepareMs, ri.Milliseconds() - start );
@@ -1280,6 +1313,16 @@ void R_AsyncImages_Frame( void )
 		return;
 	R_IssuePendingRenderCommands();
 	RI_AsyncImage_Take( r_asyncUploadMs ? r_asyncUploadMs->integer : 4, R_AsyncImageDone );
+}
+
+// the end of a map's registration: every texture still being prepared is finished now
+void R_AsyncImages_EndRegistration( void )
+{
+	const int start = ri.Milliseconds();
+	const int n = RI_AsyncImage_Count() ? RI_AsyncImage_Finish( R_AsyncImageDone ) : 0;
+	if ( s_regAsyncImages && ri.Cvar_VariableIntegerValue( "com_loadTimes" ) )
+		ri.Printf( PRINT_ALL, "renderer: %d textures prepared in the background (read and queued: %d ms), the last %d finished at the end: %d ms\n",
+			s_regAsyncImages, s_regAsyncMs, n, ri.Milliseconds() - start );
 }
 
 void R_AsyncImages_Finish( void )
@@ -1331,12 +1374,24 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 		return image;
 	}
 
-	// OpenJK-rpmod: a model texture asked for mid-game loads in the background
+	// OpenJK-rpmod: a texture loads in the background: any while a map loads, a model's after
 	if ( R_AsyncWanted( name, mipmap ) ) {
-		return R_QueueAsyncImage( name, mipmap, allowPicmip, allowTC, glWrapClampMode );
+		const int findStart = ri.Milliseconds();
+		qboolean loadNow;
+		image = R_QueueAsyncImage( name, mipmap, allowPicmip, allowTC, glWrapClampMode, &loadNow );
+		if ( !loadNow ) {
+			if ( image && !tr.asyncImagesAllowed ) {
+				s_regAsyncImages++;
+				s_regAsyncMs += ri.Milliseconds() - findStart;
+				// what's finished goes up now, and the queue is kept short: the files and prepared textures of a
+				// whole map waiting at once took hundreds of MB of a 32-bit game
+				RI_AsyncImage_Throttle( ASYNC_REGISTRATION_PENDING, R_AsyncImageDone );
+			}
+			return image;
+		}
 	}
 
-	const int loadStart = ( r_imageLoadTimes && r_imageLoadTimes->integer ) ? ri.Milliseconds() : 0;
+	const int loadStart = ri.Milliseconds();
 
 	//
 	// load the pic from disk
@@ -1357,7 +1412,11 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 
 	image = R_CreateImage( ( char * ) name, pic, width, height, GL_RGBA, mipmap, allowPicmip, allowTC, glWrapClampMode );
 	Z_Free( pic );
-	if ( loadStart && !Q_stricmpn( name, "models/", 7 ) ) {
+	if ( !tr.asyncImagesAllowed ) {
+		s_regImages++;
+		s_regImageMs += ri.Milliseconds() - loadStart;
+	}
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer && !Q_stricmpn( name, "models/", 7 ) ) {
 		ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d, loaded at once in %d ms\n", name, width, height,
 			image ? image->width : 0, image ? image->height : 0, ri.Milliseconds() - loadStart );
 	}

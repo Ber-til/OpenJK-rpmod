@@ -120,6 +120,65 @@ qboolean R_DecodeImage( const char *extension, const byte *data, int len, byte *
 	return qfalse;
 }
 
+qboolean R_ProbeImageSize( const char *extension, const byte *data, int len, int *width, int *height )
+{
+	*width = *height = 0;
+	if ( !data || len <= 0 )
+		return qfalse;
+
+	if ( !Q_stricmp( extension, "png" ) ) {
+		// the signature, then the IHDR chunk: width and height, big-endian
+		if ( len < 24 || memcmp( data + 12, "IHDR", 4 ) )
+			return qfalse;
+		*width = ( data[16] << 24 ) | ( data[17] << 16 ) | ( data[18] << 8 ) | data[19];
+		*height = ( data[20] << 24 ) | ( data[21] << 16 ) | ( data[22] << 8 ) | data[23];
+		return ( *width > 0 && *height > 0 ) ? qtrue : qfalse;
+	}
+
+	if ( !Q_stricmp( extension, "tga" ) ) {
+		if ( len < 18 )
+			return qfalse;
+		*width = data[12] | ( data[13] << 8 );
+		*height = data[14] | ( data[15] << 8 );
+		return ( *width > 0 && *height > 0 ) ? qtrue : qfalse;
+	}
+
+	if ( !Q_stricmp( extension, "jpg" ) || !Q_stricmp( extension, "jpeg" ) ) {
+		// the markers up to the first start of frame (SOF0-SOF15, not DHT, JPG or DAC)
+		if ( len < 4 || data[0] != 0xFF || data[1] != 0xD8 )
+			return qfalse;
+		int i = 2;
+		while ( i + 3 < len ) {
+			if ( data[i] != 0xFF ) {
+				i++;
+				continue;
+			}
+			const int marker = data[i + 1];
+			if ( marker == 0xFF ) {
+				i++;
+				continue;
+			}
+			if ( marker == 0x01 || ( marker >= 0xD0 && marker <= 0xD9 ) ) {
+				i += 2;
+				continue;
+			}
+			const int segment = ( data[i + 2] << 8 ) | data[i + 3];
+			if ( marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC ) {
+				if ( i + 8 >= len )
+					return qfalse;
+				*height = ( data[i + 5] << 8 ) | data[i + 6];
+				*width = ( data[i + 7] << 8 ) | data[i + 8];
+				return ( *width > 0 && *height > 0 ) ? qtrue : qfalse;
+			}
+			if ( segment < 2 )
+				return qfalse;
+			i += 2 + segment;
+		}
+		return qfalse;
+	}
+	return qfalse;
+}
+
 qboolean R_ReadImageFile( const char *shortname, void **data, int *len, char *extension, int extensionSize )
 {
 	static const char *exts[] = { "jpg", "png", "tga" };
