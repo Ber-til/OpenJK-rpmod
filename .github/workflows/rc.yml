@@ -76,14 +76,17 @@ jobs:
         shell: bash
         run: cmake --install . --config Release
 
-      # the client, its renderers and the .bat that starts it; FFmpeg's DLLs are the stable build's
+      # the client, its renderers, the .bat that starts it, and the client's own assets (base/openjk-rpmod.pk3:
+      # stations, the hyperspace vortex, shaders; without it space is missing its models). FFmpeg's DLLs are
+      # the stable build's
       - name: Create the archive
         working-directory: ${{ github.workspace }}/build/bin/JediAcademy
         shell: bash
         run: |
           cp "$GITHUB_WORKSPACE/.github/rc/start-OpenJK-rpmod-RC.bat" .
           cp "$GITHUB_WORKSPACE/shared/icons/OpenJK-rpmod-LICENSE.txt" OpenJK-rpmod-icon-LICENSE.txt
-          7z a "$GITHUB_WORKSPACE/OpenJK-rpmod-$RC_NAME-windows-x86.zip" openjk-rpmod-rc.x86.exe 'rd-rpmod-rc-*_x86.dll' start-OpenJK-rpmod-RC.bat OpenJK-rpmod-icon-LICENSE.txt
+          if [ ! -f base/openjk-rpmod.pk3 ]; then echo "the build made no base/openjk-rpmod.pk3" >&2; exit 1; fi
+          7z a "$GITHUB_WORKSPACE/OpenJK-rpmod-$RC_NAME-windows-x86.zip" openjk-rpmod-rc.x86.exe 'rd-rpmod-rc-*_x86.dll' start-OpenJK-rpmod-RC.bat OpenJK-rpmod-icon-LICENSE.txt base/openjk-rpmod.pk3
 
       - uses: actions/upload-artifact@v4
         with:
