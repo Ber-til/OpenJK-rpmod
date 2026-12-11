@@ -78,6 +78,7 @@ typedef enum {
 } invPage_t;
 
 static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear", "ship", "component" };	// a ship, a component: its type as its model
+static const char *invKindLabels[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear", "ship", "ship component" };	// as the choice shows them
 #define INV_KIND_INSTRUMENT	4
 #define INV_KIND_GEAR		5
 // gear: what it is, and its technical setting (a visor's: the vision it gives), as C1B3R keeps them (lower case)
@@ -1803,7 +1804,7 @@ static void INV_DrawStaff( void ) {
 
 		INV_PopStyle( &style );
 		INV_PopMouse( &m );
-		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.kind, invKinds, INV_NUM_KINDS );
+		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.kind, invKindLabels, INV_NUM_KINDS );
 	}
 	y += IV_CTRL_H + 4;
 	// an instrument: which it plays
@@ -1841,7 +1842,7 @@ static void INV_DrawStaff( void ) {
 	{
 		const qboolean ship = (qboolean)!Q_stricmp( invKinds[inv.kind], "ship" ), comp = (qboolean)!Q_stricmp( invKinds[inv.kind], "component" );
 
-		INV_Text( x, y + 2, label, ship ? "Ship type" : comp ? "Component" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_Text( x, y + 2, label, ship ? "Ship type" : comp ? "Ship component" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
 		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..."
 			: comp ? "engine_mk2, shield_mk1, reactor_mk1, droid_mk1..." : "models/... (optional)", qfalse );
 	}
