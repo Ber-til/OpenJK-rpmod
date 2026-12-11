@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/timing.h"
 #include "client.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "botlib/botlib.h"
 #include "snd_ambient.h"
 #include "FXExport.h"
@@ -421,6 +422,8 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 		fd = &headTurned;
 	// where the main view is seen from, for Force Sense's auras
 	CL_Aura_View( fd );
+	// space travel: space drawn first, as the world view's sky
+	CL_Space_SkyScene( fd );
 	// the lights held back, and the blades' own
 	CL_SaberLight_RenderScene();
 	// the sky's look the shader manager set, spinning
@@ -448,7 +451,9 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 	CL_Instruments_View( fd );
 	CL_Aim_View( fd );
 	// the holster's live editing first: it closes the managers as it opens
-	// photo mode's camera before any tool's: the view the picture is taken from
+	// in space the ship's view; else photo mode's camera before any tool's: the view the picture is taken from
+	if ( CL_Space_RenderScene( fd ) )
+		return;
 	if ( CL_PhotoMode_RenderScene( fd ) )
 		return;
 	if ( !CL_WorldItems_RenderScene( fd ) && !CL_Holster_RenderScene( fd ) && !CL_NpcManager_RenderScene( fd ) && !CL_ShaderManager_RenderScene( fd ) && !CL_EffectManager_RenderScene( fd )
@@ -458,22 +463,22 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 
 // the map editor, and a cinematic hiding the HUD, leave out the cgame's 2D, but not what covers the whole screen
 static void CL_R_DrawStretchPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawStretchPic( x, y, w, h, s1, t1, s2, t2, hShader );
 }
 
 static void CL_R_DrawRotatePic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, float a, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawRotatePic( x, y, w, h, s1, t1, s2, t2, a, hShader );
 }
 
 static void CL_R_DrawRotatePic2( float x, float y, float w, float h, float s1, float t1, float s2, float t2, float a, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawRotatePic2( x, y, w, h, s1, t1, s2, t2, a, hShader );
 }
 
 static void CL_R_Font_DrawString( int ox, int oy, const char *text, const float *rgba, const int setIndex, int iCharLimit, const float scale ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( 0, 0, 0, 0 ) && !CL_RpCinematic_Hide2D( 0, 0, 0, 0 ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( 0, 0, 0, 0 ) && !CL_RpCinematic_Hide2D( 0, 0, 0, 0 ) && !CL_Space_Hide2D( 0, 0, 0, 0 ) )
 		re->Font_DrawString( ox, oy, text, rgba, setIndex, iCharLimit, scale );
 }
 
@@ -506,6 +511,7 @@ static void CL_FX_AddScheduledEffects( qboolean portal ) {
 // speakers go with them, after the cgame cleared the last frame's
 static void CL_S_Respatialize( int entityNum, const vec3_t head, matrix3_t axis, int inwater ) {
 	CL_MapEditor_Sounds( head );
+	CL_Space_Sounds( head, axis );
 	S_Respatialize( entityNum, head, axis, inwater );
 }
 

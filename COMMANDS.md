@@ -19,6 +19,7 @@ The console commands, keys and settings this client adds. What each feature does
 - [Radial Menus](#radial-menus)
 - [Saber Styles](#saber-styles)
 - [Special Moves](#special-moves)
+- [Space Travel](#space-travel)
 - [Other tools](#other-tools)
 - [Console and scripts](#console-and-scripts)
 - [Settings](#settings)
@@ -252,6 +253,31 @@ The console commands, keys and settings this client adds. What each feature does
 - `/specialmove <name>` plays a move: its keys pressed for you for a moment. Bind keys to it, e.g. `bind k "specialmove kata"`. Names: `kata`, `lunge`, `spinattack`, `dfa`, `flipslash`, `staffleap`, `dualleap`, `stabdown`, `backattack`, `backattackcrouch`, `backflipattack`, `cartwheelleft`, `cartwheelright`, `butterflyleft`, `butterflyright`, `kickfront`, `kickback`, `kickleft`, `kickright`, `rollstab`, `rollforward`, `rollback`, `rollleft`, `rollright`, `backflip`, `flipforward`, `flipleft`, `flipright`, `wallrunleft`, `wallrunright`, `wallflipleft`, `wallflipright`, `wallrunup`, `wallgrab`
 - `cl_specialMovesDebug 1` prints each step of a move played and what the game shows
 
+## Space Travel
+
+- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull. `/space launch` with no number opens the Inventory to pick one (there's no public shuttle); `/space leave` lands you back on the ground
+- `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
+- `/inventory gear <ship> [<slot> <component|none>]` shows a ship's gear; with a slot (reactor, engine, booster, shield, armor, capacitor, weapon, weapon2, droid) and a component's number, puts it in (`none` takes it out)
+- `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
+- `/space helm [ship]` on a ship's map takes its helm (launching that ship of yours when it isn't in space; Use at the helm spot does it too, and asks you to pick one if several of yours have this map); `/space land` aboard brings the ship back; `/space turret` at a turret spot aboard mans it, or lets it go (Use does it too)
+- `/space shipmap <item> [set|helm|turret [360|180|90]|clearturrets|clear]` (RPMod admins, standing on the map): this map as the ship item's inside, its helm or a turret where you stand and face, the turrets cleared, or no map; without an action, what it has
+- `/space move <juke|roll|break|cartwheel|koiogran|dive> [left|right]` flies a maneuver you have (Pilot skills), for a bind: `bind q "space move roll left"`
+- `/space fire [2]` fires one shot of your ship's weapon, or its second (`2`; Mouse1 and Mouse2 hold them down), for a bind, as its refire, the heat bar or its shots left allow
+- `/space dock` docks at the nearest station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the nearest station
+- `/space build` (RPMod admins) opens or closes the build panel, to build the sector you fly in (N)
+- `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off
+- `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the middle mouse button, Backspace)
+- `/space npc spawn <ship> [passive|aggressive] [count] [name]` (RPMod admins) puts NPC ships ahead of you; `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
+- `/space say <text>` talks to everyone flying in the sector (Y); `/space say link <text>` to the ship linked with yours; `/space hail` hails the ship in your target box; `/space answer yes|no|end` answers a hail (F1, F2) or ends the link
+- `/space land` near a planet that's landed on lands there (F)
+- `/space wing invite [id]|join|leave|kick <id>|follow` flies in a wing (invites the ship in your target box; J follows the leader); `/space say wing <text>` talks to it
+- `/space scan` scans the ship in your target box (G held for 3 seconds)
+- `/space map zoom <1 to 10>` opens the sector map zoomed in round your ship (the wheel zooms it while it's open)
+- `/space waypoint here|clear|<x y z>` marks a spot everyone aboard your ship sees
+- `/space event wave <ship> [count] [aggressive|passive] [beacon <n>] [name]`, `/space event distress <minutes> [beacon <n>] <name>`, `/space event convoy <ship> <count> <station number> [name]`, `/space event clear` (RPMod admins, flying): events in your sector
+- `/space ping` tries the link to C1B3R: 5 pings and their round trips
+- Keys while flying: mouse steer, W/S throttle, X stop, A/D roll, Shift boost, V view, Esc leave
+
 ## Photo Mode
 
 - `/photomode` opens or closes photo mode (a free camera for pictures); `/photomode snap` takes one, `/photomode frame <Screen|16:9|21:9|4:3|1:1|9:16>` sets the frame, `/photomode filter <name>` a filter (as the panel names it, e.g. Noir), `/photomode focus <units>` the depth of field's focus (0 off)
@@ -264,7 +290,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `cl_drawMinimap 1` a minimap of the floor you're on, you and who you see or sense; `cl_minimapRotate 1` turning with you, `cl_minimapSize`, `cl_minimapRange`, `cl_minimapX`, `cl_minimapY`, `cl_minimapAlpha`
 - `/chatlog` opens or closes the chat log window; `/chatlog start` and `/chatlog stop` record or stop on this server; `/chatlog open` opens today's page in your browser, `/chatlog folder` the folder
 - `/inspect` shows the player you aim at, or yourself; `/inspect off|on` lets others Inspect your character or not; `/inspect me` your own (Edit there), `/inspect edit [traits]` your own straight to editing it (on its Traits page), `/inspect <client number|name>` a player by number or name; `cl_inspectHint 1` shows a small orange [i] under the crosshair when you aim at someone who can be inspected (off by default)
-- `/characters` opens your characters (a tool opened from it, such as the Inventory or Holster, comes back to it when closed); `/characters list` lists them; `/characters play <name>` plays one (its look, settings, inventory, panel and holster); `/characters offers` lists copies offered to you, `/characters accept|decline <n>` takes one or turns it down
+- `/characters` opens your characters (a tool opened from it, such as the Inventory or Holster, comes back to it when closed); `/characters list` lists them; `/characters skills` opens them on Skills (the character's XP, and the skills it buys); `/characters play <name>` plays one (its look, settings, inventory, panel and holster); `/characters offers` lists copies offered to you, `/characters accept|decline <n>` takes one or turns it down
 - `/holster` opens the holster editor (models worn on your character); `/holster live` opens it as a small panel, what you edit worn on you in the world (drag the arrows to move it and the rings to turn it; Tab move/turn, L tag or world axes, G step, arrows and PgUp/PgDn a step, `[ ]` size, J hides them; F a free camera: hold the right button to look, WASD, Space and C to fly); `/holster list` lists who wears something here; `/holster debug` says why someone's aren't drawn; `cl_holster 0` draws no one's. **Your hilt** (or clicking your own saber's hilt in its list) places the hilt RPMod holsters, instead of a second one: pick a spot (hips, upper or lower back, front) and fine-tune it; RPMod's own holstered hilt is hidden, for everyone with this client, while your saber's put away
 - `/inventory` opens what your RPMod account carries, or closes it (`/inventory staff` on its staff page, for RPMod admins); `/inventory list` prints your items as last asked, `/inventory give <item> [client]` gives one to the player you aim at (or that client number), `/inventory show|hide <item>` shows it on Inspect or not
 - `/datapad` opens your datapad in the bottom right corner, or puts it away; `/datapad open`, `/datapad close` and `/datapad settings` go straight there. Its Settings set the keys that open and close it; Esc puts it away

@@ -1402,9 +1402,15 @@ static void IN_Close( void ) {
 	if ( !in.open )
 		return;
 	in.open = qfalse;
-	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INSTRUMENT );
+	if ( !CL_HoloTable_Owns() )
+		Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INSTRUMENT );
 	if ( !in.songPlaying )
 		IN_StopSending();
+}
+
+// the keyboard open: it, not the Holo Table, owns the bit they share (KEYCATCH_SHARED)
+qboolean CL_Instruments_Owns( void ) {
+	return in.open;
 }
 
 void CL_Instruments_Close( void ) {
@@ -1451,6 +1457,9 @@ static void IN_Open( void ) {
 	in.click = qfalse;
 	memset( in.held, 0, sizeof( in.held ) );
 	IN_ListMidi();
+	// the Holo Table's window has the bit the keyboard shares with it: closed first
+	if ( CL_HoloTable_Owns() )
+		CL_HoloTable_Close();
 	in.open = qtrue;
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_INSTRUMENT );
 }

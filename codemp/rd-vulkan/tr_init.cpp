@@ -1525,6 +1525,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.G2API_GetSkins					= G2API_GetSkins;		// OpenJK-rpmod: the shader manager names models' shaders
 	re.ext.SetSkyZoom						= RE_SetSkyZoom;		// OpenJK-rpmod
 	re.ext.SetSkyPortal						= RE_SetSkyPortal;		// OpenJK-rpmod
+	re.ext.SkySceneMark						= RE_SkySceneMark;		// OpenJK-rpmod
+	re.ext.RenderSkyScene					= RE_RenderSkyScene;	// OpenJK-rpmod
 	re.ext.SetDepthOfField					= RE_SetDepthOfField;	// OpenJK-rpmod
 	re.ext.SetScreenFilter					= RE_SetScreenFilter;	// OpenJK-rpmod
 	re.ext.ForgetMissing					= RE_ForgetMissing;		// OpenJK-rpmod
@@ -1533,6 +1535,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod
 	re.ext.MakeSpriteShader					= RE_MakeSpriteShader;	// OpenJK-rpmod
 	re.ext.MakeShader						= RE_MakeShader;		// OpenJK-rpmod
+	re.ext.CreateImageRGBA					= RE_CreateImageRGBA;	// OpenJK-rpmod
+	re.ext.SpaceLight						= RE_SpaceLight;
 	re.ext.BrushModel						= RE_BrushModel;		// OpenJK-rpmod
 	re.ext.FreeBrushModel					= RE_FreeBrushModel;
 	re.ext.ModelFlatNormals					= RE_ModelFlatNormals;	// OpenJK-rpmod

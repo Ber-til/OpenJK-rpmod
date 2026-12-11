@@ -36,6 +36,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_presence.h"
 #include "cl_widgets.h"
+#include "cl_space.h"
 
 #define INV_CMD				"inventory"
 #define INV_MAX				100
@@ -76,7 +77,8 @@ typedef enum {
 	INV_STAFF
 } invPage_t;
 
-static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear" };	// ships come with 0.11.0
+static const char *invKinds[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear", "ship", "component" };	// a ship, a component: its type as its model
+static const char *invKindLabels[] = { "misc", "datapad", "commlink", "hilt", "instrument", "gear", "ship", "ship component" };	// as the choice shows them
 #define INV_KIND_INSTRUMENT	4
 #define INV_KIND_GEAR		5
 // gear: what it is, and its technical setting (a visor's: the vision it gives), as C1B3R keeps them (lower case)
@@ -97,11 +99,14 @@ typedef struct {
 	char		desc[320];
 	char		model[MAX_QPATH];
 	char		saber[MAX_QPATH];	// a hilt's saber
+	char		shipType[32];	// a ship's: its ship file
 	char		instrument[16];	// an instrument's: which it plays ("" its name says)
 	char		gear[16];		// gear's: what it is (visor)
 	char		tech[16];		// gear's technical setting (a visor's vision: night, thermal)
 	qboolean	starter;		// one every character's given
 } invItem_t;
+
+#define INV_MAX_CREW	16
 
 static struct {
 	qboolean	open;
@@ -124,6 +129,41 @@ static struct {
 	qboolean	giving;			// the picked item's page shows whom to give it to
 	int			giveTo;			// a client number, -1 none
 	int			giveScroll;
+
+	// a ship's look being changed (C1B3R's /v2/space/look): its skin, paint, trim, parts; the 3D view shows it
+	qboolean	looking;
+	int			lookOf;			// the ship (item id) the look below is; 0 asked anew
+	qboolean	lookKnown, lookDirty;
+	char		lookSkin[32];
+	byte		lookPaint[4], lookTrim[4];
+	struct { char model[96]; float org[3], ang[3], scale; qhandle_t h; } lookPart[16];
+	int			numParts, partSel, partPick;	// partSel INV_ENGINE: the engine
+	qboolean	lookEngine;		// its engine placed by hand: where, its jet's pitch and yaw, two glows apart, size
+	float		engineOrg[3], enginePitch, engineYaw, engineSpread, engineSize;
+
+	// a ship's gear (C1B3R's /v2/space/fit): its slots, what's fitted, the components carried
+	qboolean	fitting;
+	int			fitOf;			// the ship (item id) the fitting below is
+	int			fitSlot;		// the slot picked, -1 none
+	char		fitSlotName[10][16], fitComp[10][64];
+	int			fitCompId[10], numSlots;
+	struct { char kind[16]; float damage, refire; int ammo; } fitGun[2];	// what it fires: Mouse1's, Mouse2's
+	int			numGuns;
+	struct { int id, where; char name[64], slot[16], says[96]; float mass, energy; } fitHave[32];
+	int			numHave, fitScroll;
+	struct { char key[16]; float base, fitted; } fitStat[16];
+	int			numStats;
+	float		fitBudget[4];	// mass, its limit, energy drawn, energy there
+	char		fitLacks[4][16];	// the slots empty that it needs: reactor, engine (no launch), booster, shield
+	int			numLacks;
+
+	qboolean	mapping;		// a ship's page shows its map (RPMod admins)
+	int			mapOf;			// the ship (item id) its map was asked for
+	qboolean	crewing;		// a ship's page shows its crew
+	int			crewOf;			// the ship (item id) the crew below is
+	char		crew[INV_MAX_CREW][64];	// accounts
+	int			numCrew;
+	int			crewScroll;
 
 	// the staff page
 	int			target;			// a client number, -1 the account typed
@@ -151,9 +191,13 @@ static struct {
 	vec3_t			mins, maxs;
 	qboolean		tried;		// path looked at: ok if it's shown
 	qboolean		ok;
+	float			g2Scale;	// a Ghoul2 model drawn smaller (its axes whole): its parts' too
+	qhandle_t		skin;		// a Ghoul2 model's textures (its default skin, else its first)
 } invView;
 
-static httpRequest_t invListHttp, invActHttp, invTheirsHttp;
+static httpRequest_t invListHttp, invActHttp, invTheirsHttp, invCrewHttp, invFitHttp, invLookHttp;
+static void INV_ReadLook( const char *answer );
+#define INV_ENGINE		100			// partSel: the engine, not a part
 static char invActWhat[16];
 
 /*
@@ -283,6 +327,7 @@ static int INV_ReadItems( const char *answer, invItem_t *items, int max ) {
 			const std::string data = CL_Presence_Unfield( f[7] );
 
 			INV_JsonString( data.c_str(), "saber", it->saber, sizeof( it->saber ) );
+			INV_JsonString( data.c_str(), "type", it->shipType, sizeof( it->shipType ) );
 			INV_JsonString( data.c_str(), "instrument", it->instrument, sizeof( it->instrument ) );
 			INV_JsonString( data.c_str(), "gear", it->gear, sizeof( it->gear ) );
 			INV_JsonString( data.c_str(), "tech", it->tech, sizeof( it->tech ) );
@@ -335,6 +380,96 @@ void CL_Inventory_Frame( void ) {
 		}
 		// what changed comes back as cmd:char too; asked now, so it shows at once
 		inv.known = qfalse;
+	}
+	if ( HTTP_Poll( &invCrewHttp ) ) {
+		inv.numCrew = 0;
+		if ( invCrewHttp.status == 200 && !strncmp( invCrewHttp.answer, "ok", 2 ) ) {
+			for ( const char *l = strchr( invCrewHttp.answer, '\n' ); l && inv.numCrew < INV_MAX_CREW; l = strchr( l, '\n' ) ) {
+				l++;
+				if ( !strncmp( l, "crew\t", 5 ) ) {
+					const char *e = strchr( l + 5, '\n' );
+					const int n = Q_min( e ? (int)( e - l - 5 ) : (int)strlen( l + 5 ), 63 );
+
+					Q_strncpyz( inv.crew[inv.numCrew], l + 5, n + 1 );
+					inv.numCrew++;
+				}
+			}
+		} else {
+			INV_Message( invCrewHttp.answer[0] ? invCrewHttp.answer : "C1B3R didn't answer", qtrue );
+		}
+	}
+	if ( HTTP_Poll( &invLookHttp ) ) {
+		if ( invLookHttp.status == 200 && !strncmp( invLookHttp.answer, "ok\t", 3 ) ) {
+			const int version = atoi( invLookHttp.answer + 3 );
+
+			INV_ReadLook( invLookHttp.answer );
+			if ( inv.lookDirty ) {
+				// it was a save: the ship drawn in space takes it
+				CL_Space_LookChanged( inv.lookOf, version );
+				INV_Message( "Look saved", qfalse );
+			}
+			inv.lookDirty = qfalse;
+		} else {
+			INV_Message( invLookHttp.answer[0] ? invLookHttp.answer : "C1B3R didn't answer", qtrue );
+		}
+	}
+	if ( HTTP_Poll( &invFitHttp ) ) {
+		if ( invFitHttp.status == 200 && !strncmp( invFitHttp.answer, "ok", 2 ) ) {
+			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = inv.numLacks = 0;
+			for ( const char *l = strchr( invFitHttp.answer, '\n' ); l; l = strchr( l, '\n' ) ) {
+				char line[512], *f[10];
+				int n = 0;
+
+				l++;
+				Q_strncpyz( line, l, sizeof( line ) );
+				line[strcspn( line, "\n" )] = '\0';
+				for ( char *p = line; p && n < 10; n++ ) {
+					f[n] = p;
+					p = strchr( p, '\t' );
+					if ( p )
+						*p++ = '\0';
+				}
+				if ( !strcmp( f[0], "budget" ) && n >= 5 ) {
+					for ( int k = 0; k < 4; k++ )
+						inv.fitBudget[k] = (float)atof( f[k + 1] );
+				} else if ( !strcmp( f[0], "slot" ) && n >= 5 && inv.numSlots < (int)ARRAY_LEN( inv.fitSlotName ) ) {
+					Q_strncpyz( inv.fitSlotName[inv.numSlots], f[1], sizeof( inv.fitSlotName[0] ) );
+					inv.fitCompId[inv.numSlots] = strcmp( f[2], "-" ) ? atoi( f[2] ) : 0;
+					Q_strncpyz( inv.fitComp[inv.numSlots], strcmp( f[3], "-" ) ? f[3] : "", sizeof( inv.fitComp[0] ) );
+					inv.numSlots++;
+				} else if ( !strcmp( f[0], "have" ) && n >= 9 && inv.numHave < (int)ARRAY_LEN( inv.fitHave ) ) {
+					auto &h = inv.fitHave[inv.numHave++];
+
+					h.id = atoi( f[1] );
+					Q_strncpyz( h.name, f[2], sizeof( h.name ) );
+					Q_strncpyz( h.slot, f[3], sizeof( h.slot ) );
+					h.where = strcmp( f[5], "-" ) ? atoi( f[5] ) : 0;
+					h.mass = (float)atof( f[6] );
+					h.energy = (float)atof( f[7] );
+					Q_strncpyz( h.says, strcmp( f[8], "-" ) ? f[8] : "", sizeof( h.says ) );
+				} else if ( !strcmp( f[0], "stat" ) && n >= 4 && inv.numStats < (int)ARRAY_LEN( inv.fitStat ) ) {
+					auto &st = inv.fitStat[inv.numStats++];
+
+					Q_strncpyz( st.key, f[1], sizeof( st.key ) );
+					st.base = (float)atof( f[2] );
+					st.fitted = (float)atof( f[3] );
+				} else if ( !strcmp( f[0], "gun" ) && n >= 6 && inv.numGuns < 2 ) {
+					// gun <1|2> <kind> <damage> <ms between shots> <shots|0>
+					auto &g = inv.fitGun[inv.numGuns++];
+
+					Q_strncpyz( g.kind, f[2], sizeof( g.kind ) );
+					g.damage = (float)atof( f[3] );
+					g.refire = (float)atof( f[4] );
+					g.ammo = atoi( f[5] );
+				} else if ( !strcmp( f[0], "lacks" ) && n >= 2 && inv.numLacks < (int)ARRAY_LEN( inv.fitLacks ) ) {
+					Q_strncpyz( inv.fitLacks[inv.numLacks++], f[1], sizeof( inv.fitLacks[0] ) );
+				} else if ( !strcmp( f[0], "live" ) && n >= 2 ) {
+					CL_Space_Refit( f[1] );		// docked in it: it flies by the new numbers from now
+				}
+			}
+		} else {
+			INV_Message( invFitHttp.answer[0] ? invFitHttp.answer : "C1B3R didn't answer", qtrue );
+		}
 	}
 	if ( HTTP_Poll( &invTheirsHttp ) ) {
 		if ( invTheirsHttp.status == 200 && !strncmp( invTheirsHttp.answer, "ok", 2 ) ) {
@@ -436,6 +571,7 @@ static void INV_SetView( const char *path ) {
 			invView.g2 = NULL;
 			return;
 		}
+		invView.skin = CL_Space_DefaultSkin( path );
 	} else {
 		invView.model = re->RegisterModel( path );
 		if ( !invView.model )
@@ -576,6 +712,10 @@ static void INV_Icon( const char *kind, float x, float y, float size ) {
 		INV_Fill( x + size * 0.44f, y + size * 0.38f, size * 0.12f, size * 0.5f, ivOrange );
 		INV_Fill( x + size * 0.4f, y + size * 0.32f, size * 0.2f, size * 0.08f, ivWhite );
 		INV_Fill( x + size * 0.47f, y + size * 0.1f, size * 0.06f, size * 0.22f, ivGreen );
+	} else if ( !Q_stricmp( kind, "component" ) ) {
+		INV_Fill( x + size * 0.28f, y + size * 0.3f, size * 0.44f, size * 0.4f, ivOrange );
+		INV_Fill( x + size * 0.36f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
+		INV_Fill( x + size * 0.56f, y + size * 0.2f, size * 0.08f, size * 0.6f, ivWhite );
 	} else if ( !Q_stricmp( kind, "gear" ) ) {
 		// a visor: its band, two lenses
 		INV_Fill( x + size * 0.14f, y + size * 0.4f, size * 0.72f, size * 0.1f, ivOrange );
@@ -616,6 +756,206 @@ static int INV_List( float x, float y, float w, float h, const invItem_t *items,
 	return clicked;
 }
 
+/*
+===============================================================================
+
+A ship's look: skin, paint, trim, parts (space travel; C1B3R keeps it)
+
+===============================================================================
+*/
+
+// parts to bolt on: the base game's own models
+static const char *invParts[][2] = {
+	{ "Antenna", "models/map_objects/imperial/antenna.md3" }, { "Dish", "models/map_objects/imperial/dish.md3" },
+	{ "Turret", "models/map_objects/hoth/turret_top_new.md3" }, { "Fin", "models/map_objects/hoth/ion_bigfin.md3" },
+	{ "Fuel tank", "models/map_objects/imperial/tank.md3" }, { "Engine pods", "models/map_objects/bespin/twinpodcc.md3" },
+	{ "Hull plate", "models/map_objects/danger/ship_part01.md3" }, { "Hull section", "models/map_objects/danger/ship_part03.md3" },
+	{ "Hull wing", "models/map_objects/danger/ship_part05.md3" }, { "Rocket pod", "models/items/rockets.md3" },
+	{ "Landing light", "models/map_objects/desert/landing_light.md3" }, { "Vent", "models/map_objects/factory/vent.md3" },
+	{ "Pipes", "models/map_objects/hoth/pipes.md3" }, { "Cargo", "models/map_objects/danger/ship_item02.md3" },
+};
+// paint: none, then colours (how strong: the look's 4th byte)
+static const byte invSwatches[][3] = { { 0, 0, 0 }, { 235, 235, 230 }, { 35, 35, 38 }, { 120, 120, 125 }, { 185, 40, 35 }, { 220, 115, 30 },
+	{ 215, 190, 45 }, { 50, 140, 60 }, { 40, 145, 150 }, { 45, 80, 185 }, { 115, 60, 165 }, { 165, 135, 95 } };
+
+static const char *INV_PartName( const char *model ) {
+	for ( size_t i = 0; i < ARRAY_LEN( invParts ); i++ )
+		if ( !Q_stricmp( model, invParts[i][1] ) )
+			return invParts[i][0];
+	return COM_SkipPath( (char *)model );
+}
+
+static void INV_ReadLook( const char *answer ) {
+	const char *l = answer;
+
+	inv.lookSkin[0] = '\0';
+	inv.lookEngine = qfalse;
+	memset( inv.lookPaint, 0, 4 );
+	memset( inv.lookTrim, 0, 4 );
+	inv.numParts = 0;
+	while ( ( l = strchr( l, '\n' ) ) != NULL ) {
+		char line[512], *tab;
+
+		l++;
+		Q_strncpyz( line, l, sizeof( line ) );
+		line[strcspn( line, "\n" )] = '\0';
+		if ( !( tab = strchr( line, '\t' ) ) )
+			continue;
+		*tab++ = '\0';
+		if ( !strcmp( line, "skin" ) ) {
+			Q_strncpyz( inv.lookSkin, tab, sizeof( inv.lookSkin ) );
+		} else if ( !strcmp( line, "paint" ) || !strcmp( line, "trim" ) ) {
+			int c[4] = { 0, 0, 0, 0 };
+			byte *out = !strcmp( line, "paint" ) ? inv.lookPaint : inv.lookTrim;
+
+			sscanf( tab, "%i %i %i %i", &c[0], &c[1], &c[2], &c[3] );
+			for ( int k = 0; k < 4; k++ )
+				out[k] = (byte)Com_Clampi( 0, 255, c[k] );
+		} else if ( !strcmp( line, "engine" ) ) {
+			inv.lookEngine = (qboolean)( sscanf( tab, "%f %f %f %f %f %f %f", &inv.engineOrg[0], &inv.engineOrg[1], &inv.engineOrg[2],
+				&inv.enginePitch, &inv.engineYaw, &inv.engineSpread, &inv.engineSize ) == 7 );
+		} else if ( !strcmp( line, "part" ) && inv.numParts < (int)ARRAY_LEN( inv.lookPart ) ) {
+			auto &p = inv.lookPart[inv.numParts];
+			char *nums = strchr( tab, '\t' );
+
+			if ( !nums )
+				continue;
+			*nums++ = '\0';
+			Q_strncpyz( p.model, tab, sizeof( p.model ) );
+			if ( sscanf( nums, "%f %f %f %f %f %f %f", &p.org[0], &p.org[1], &p.org[2], &p.ang[0], &p.ang[1], &p.ang[2], &p.scale ) == 7 ) {
+				p.h = re->RegisterModel( p.model );
+				inv.numParts++;
+			}
+		}
+	}
+	inv.lookKnown = qtrue;
+	if ( inv.partSel != INV_ENGINE )
+		inv.partSel = Com_Clampi( -1, inv.numParts - 1, inv.partSel );
+}
+
+static void INV_Look( int item, qboolean save ) {
+	std::string lines;
+
+	if ( invLookHttp.state == HTTP_BUSY )
+		return;
+	inv.lookOf = item;
+	if ( !save ) {
+		INV_Post( &invLookHttp, "/v2/space/look", va( ",\"item\":%i", item ) );
+		return;
+	}
+	if ( inv.lookSkin[0] )
+		lines += va( "skin\t%s\n", inv.lookSkin );
+	if ( inv.lookPaint[3] )
+		lines += va( "paint\t%i %i %i %i\n", inv.lookPaint[0], inv.lookPaint[1], inv.lookPaint[2], inv.lookPaint[3] );
+	if ( inv.lookTrim[3] )
+		lines += va( "trim\t%i %i %i %i\n", inv.lookTrim[0], inv.lookTrim[1], inv.lookTrim[2], inv.lookTrim[3] );
+	if ( inv.lookEngine )
+		lines += va( "engine\t%g %g %g %g %g %g %g\n", inv.engineOrg[0], inv.engineOrg[1], inv.engineOrg[2], inv.enginePitch, inv.engineYaw,
+			inv.engineSpread, inv.engineSize );
+	for ( int i = 0; i < inv.numParts; i++ ) {
+		const auto &p = inv.lookPart[i];
+
+		lines += va( "part\t%s\t%g %g %g %g %g %g %g\n", p.model, p.org[0], p.org[1], p.org[2], p.ang[0], p.ang[1], p.ang[2], p.scale );
+	}
+	INV_Post( &invLookHttp, "/v2/space/look", va( ",\"item\":%i,\"action\":\"set\"", item ) + INV_Str( "look", lines.c_str() ) );
+}
+
+// the look on the 3D view's model: its skin, paint, its parts and their trim
+static void INV_AddLookPreview( refEntity_t *ent ) {
+	static qhandle_t paint;
+	char dir[MAX_QPATH];
+
+	if ( !paint )
+		paint = re->RegisterShader( "rpmod/paint" );
+	if ( inv.lookSkin[0] ) {
+		Q_strncpyz( dir, invView.path, sizeof( dir ) );
+		*( strrchr( dir, '/' ) ? strrchr( dir, '/' ) : dir ) = '\0';
+		ent->customSkin = re->RegisterSkin( va( "%s/model_%s.skin", dir, inv.lookSkin ) );
+	}
+	re->AddRefEntityToScene( ent );
+	if ( inv.lookPaint[3] && paint ) {
+		refEntity_t p = *ent;
+		const float k = inv.lookPaint[3] / 255.0f;
+
+		p.customShader = paint;
+		p.customSkin = 0;
+		for ( int i = 0; i < 3; i++ )
+			p.shaderRGBA[i] = (byte)( 255.0f + ( inv.lookPaint[i] - 255.0f ) * k );
+		re->AddRefEntityToScene( &p );
+	}
+	// its engine, placed by hand: the glow and its jet, where they'll be (blinking while it's picked)
+	if ( inv.lookEngine && !( inv.partSel == INV_ENGINE && ( cls.realtime / 250 ) & 1 ) ) {
+		static qhandle_t engine;
+		const byte glow[4] = { 255, 200, 150, 255 };
+		vec3_t at, dirAng, local, back, axis[3];
+		const float size = 40.0f * inv.engineSize;
+
+		if ( !engine )
+			engine = re->RegisterShader( "gfx/effects/engine" );
+		for ( int i = 0; i < 3; i++ ) {
+			VectorCopy( ent->axis[i], axis[i] );
+			VectorNormalize( axis[i] );
+		}
+		VectorSet( dirAng, inv.enginePitch, 180.0f + inv.engineYaw, 0.0f );
+		AngleVectors( dirAng, local, NULL, NULL );
+		for ( int c = 0; c < 3; c++ )
+			back[c] = local[0] * axis[0][c] + local[1] * axis[1][c] + local[2] * axis[2][c];
+		for ( int n = 0; n < ( inv.engineSpread > 0.0f ? 2 : 1 ); n++ ) {
+			refEntity_t g;
+
+			VectorCopy( ent->origin, at );
+			for ( int i = 0; i < 3; i++ )
+				VectorMA( at, inv.engineOrg[i] * invView.g2Scale, ent->axis[i], at );
+			if ( inv.engineSpread > 0.0f )
+				VectorMA( at, ( n ? 0.5f : -0.5f ) * inv.engineSpread * invView.g2Scale, ent->axis[1], at );
+			memset( &g, 0, sizeof( g ) );
+			g.reType = RT_SPRITE;
+			VectorCopy( at, g.origin );
+			g.radius = size * 0.5f;
+			g.customShader = engine;
+			memcpy( g.shaderRGBA, glow, 4 );
+			re->AddRefEntityToScene( &g );
+			g.reType = RT_LINE;
+			VectorMA( at, size * 2.0f, back, g.oldorigin );
+			g.radius = size * 0.2f;
+			re->AddRefEntityToScene( &g );
+		}
+	}
+	for ( int n = 0; n < inv.numParts; n++ ) {
+		const auto &lp = inv.lookPart[n];
+		refEntity_t part;
+		vec3_t pa[3];
+
+		if ( !lp.h )
+			continue;
+		memset( &part, 0, sizeof( part ) );
+		part.reType = RT_MODEL;
+		part.hModel = lp.h;
+		part.renderfx = RF_NOSHADOW;
+		VectorCopy( ent->origin, part.origin );
+		for ( int i = 0; i < 3; i++ )
+			VectorMA( part.origin, lp.org[i] * invView.g2Scale, ent->axis[i], part.origin );
+		AnglesToAxis( lp.ang, pa );
+		for ( int i = 0; i < 3; i++ )
+			for ( int c = 0; c < 3; c++ )
+				part.axis[i][c] = ( pa[i][0] * ent->axis[0][c] + pa[i][1] * ent->axis[1][c] + pa[i][2] * ent->axis[2][c] ) * lp.scale * invView.g2Scale;
+		part.nonNormalizedAxes = qtrue;
+		// the part picked blinks, to find it
+		part.shaderRGBA[0] = part.shaderRGBA[1] = part.shaderRGBA[2] = part.shaderRGBA[3] = 255;
+		if ( n == inv.partSel && ( cls.realtime / 250 ) & 1 )
+			continue;
+		re->AddRefEntityToScene( &part );
+		if ( inv.lookTrim[3] && paint ) {
+			const float k = inv.lookTrim[3] / 255.0f;
+
+			part.customShader = paint;
+			for ( int i = 0; i < 3; i++ )
+				part.shaderRGBA[i] = (byte)( 255.0f + ( inv.lookTrim[i] - 255.0f ) * k );
+			re->AddRefEntityToScene( &part );
+		}
+	}
+}
+
 static void INV_DrawView( float x, float y, float w, float h ) {
 	const float xScale = cls.glconfig.vidWidth / (float)SCREEN_WIDTH, yScale = cls.glconfig.vidHeight / (float)SCREEN_HEIGHT;
 	refdef_t refdef;
@@ -632,6 +972,14 @@ static void INV_DrawView( float x, float y, float w, float h ) {
 	VectorScale( center, 0.5f, center );
 	VectorSubtract( invView.maxs, invView.mins, size );
 	radius = Q_max( 2.0f, VectorLength( size ) * 0.5f );
+	// a big one (a freighter) drawn smaller: the camera would be past what's drawn with no map (2048)
+	{
+		const float k = Q_min( 1.0f, 400.0f / radius );
+
+		VectorScale( center, k, center );
+		radius *= k;
+		invView.g2Scale = k;
+	}
 
 	memset( &refdef, 0, sizeof( refdef ) );
 	refdef.x = (int)( x * xScale ) + 1;
@@ -662,13 +1010,29 @@ static void INV_DrawView( float x, float y, float w, float h ) {
 	for ( int k = 0; k < 3; k++ )
 		ent.origin[k] = -( ent.axis[0][k] * center[0] + ent.axis[1][k] * center[1] + ent.axis[2][k] * center[2] );
 	ent.radius = radius;
-	if ( invView.g2 )
+	if ( invView.g2 ) {
+		// a Ghoul2 model's textures come from its default skin (its own names aren't textures)
+		char dir[MAX_QPATH];
+
 		ent.ghoul2 = invView.g2;
-	else
+		VectorSet( ent.modelScale, invView.g2Scale, invView.g2Scale, invView.g2Scale );
+		(void)dir;
+		ent.customSkin = invView.skin;
+	} else {
 		ent.hModel = invView.model;
+		if ( invView.g2Scale < 1.0f ) {
+			for ( int i = 0; i < 3; i++ )
+				VectorScale( ent.axis[i], invView.g2Scale, ent.axis[i] );
+			ent.nonNormalizedAxes = qtrue;
+		}
+		invView.g2Scale = 1.0f;		// its axes carry it: its parts' with them
+	}
 
 	re->ClearScene();
-	re->AddRefEntityToScene( &ent );
+	if ( inv.looking && inv.lookKnown && inv.lookOf == inv.sel )
+		INV_AddLookPreview( &ent );
+	else
+		re->AddRefEntityToScene( &ent );
 	re->RenderScene( &refdef );
 }
 
@@ -713,11 +1077,19 @@ static std::string INV_GearFields( void ) {
 
 // what using it does: the datapad opens; qfalse when it's not for using
 static qboolean INV_Usable( const invItem_t *it ) {
-	return (qboolean)( !Q_stricmp( it->kind, "datapad" ) || !Q_stricmp( it->kind, "instrument" ) || INV_IsVisor( it ) );
+	return (qboolean)( !Q_stricmp( it->kind, "datapad" ) || !Q_stricmp( it->kind, "ship" ) || !Q_stricmp( it->kind, "instrument" ) || INV_IsVisor( it ) );
 }
 
 // your own datapad opens as it is; another opens on its own notes
 static void INV_Use( const invItem_t *it ) {
+	if ( !Q_stricmp( it->kind, "ship" ) ) {
+		// flown from space; on a ship map, its helm taken with it (the map its inside)
+		const int id = it->id;
+
+		INV_Close();
+		Cbuf_AddText( va( CL_Space_OnShipMap() ? "space helm %i\n" : "space launch %i\n", id ) );
+		return;
+	}
 	if ( !Q_stricmp( it->kind, "datapad" ) ) {
 		INV_Close();
 		if ( it->starter )
@@ -748,10 +1120,436 @@ static void INV_Use( const invItem_t *it ) {
 
 // one anyone can drop in the world (not the ones every character has)
 static qboolean INV_Placeable( const invItem_t *it ) {
-	return (qboolean)!it->starter;
+	return (qboolean)( !it->starter && Q_stricmp( it->kind, "ship" ) );
+}
+
+// a ship's crew: asked, added to (a player here) or taken from
+static void INV_Crew( int item, const char *action, const std::string &whom ) {
+	if ( invCrewHttp.state == HTTP_BUSY )
+		return;
+	inv.crewOf = item;
+	INV_Post( &invCrewHttp, "/v2/space/crew", va( ",\"item\":%i,\"action\":\"%s\"", item, action ) + whom );
+}
+
+// who may fly it besides you, and the players here to add
+static void INV_DrawCrew( const invItem_t *it, float x, float y, float w, float bottom ) {
+	int players[MAX_CLIENTS], num;
+	const float half = ( bottom - y - 14 ) * 0.45f;
+	float ly;
+
+	if ( inv.crewOf != it->id ) {
+		inv.numCrew = 0;
+		INV_Crew( it->id, "list", "" );
+	}
+	INV_Text( x, y, w, "Its crew: they may fly it too (from space, or its map's helm)", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	if ( invCrewHttp.state == HTTP_BUSY && !inv.numCrew )
+		INV_Text( x, y + 2, w, "Asking C1B3R...", ivDim, inv.font, IV_TEXT, qfalse );
+	else if ( !inv.numCrew )
+		INV_Text( x, y + 2, w, "No crew yet", ivDim, inv.font, IV_TEXT, qfalse );
+	ly = y;
+	for ( int i = 0; i < inv.numCrew && ly + 16 <= y + half; i++, ly += 18 ) {
+		INV_Box( x, ly, w, 16, ivItem );
+		INV_Text( x + 6, ly + 1, w - 80, inv.crew[i], ivWhite, inv.font, IV_TEXT, qfalse );
+		if ( INV_Button( x + w - 70, ly, 70, "Remove", qfalse, qtrue ) ) {
+			INV_Crew( it->id, "remove", INV_Str( "account", inv.crew[i] ) );
+			return;
+		}
+	}
+	y += half + 4;
+	INV_Text( x, y, w, "Add a player here (their game must be linked):", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	num = INV_Players( players, MAX_CLIENTS );
+	if ( !num ) {
+		INV_Text( x, y + 2, w, "Nobody else is on the server (or add an account on the web)", ivDim, inv.font, IV_TEXT, qfalse );
+		return;
+	}
+	{
+		const int visible = Q_max( 1, (int)( ( bottom - y ) / 18 ) );
+		const qboolean bar = WG_Scrollbar( x + w - WG_SCROLL_W, y, visible * 18, num, visible, &inv.crewScroll, inv.cursorX, inv.cursorY,
+			&inv.click, inv.clickX, inv.clickY );
+		const float rw = w - ( bar ? WG_SCROLL_W + 2 : 0 );
+
+		inv.crewScroll = Com_Clampi( 0, Q_max( 0, num - visible ), inv.crewScroll );
+		for ( int i = inv.crewScroll; i < num && i < inv.crewScroll + visible; i++ ) {
+			const float ry = y + ( i - inv.crewScroll ) * 18;
+
+			INV_Box( x, ry, rw, 16, INV_InRect( x, ry, rw, 16 ) ? ivItemHover : ivItem );
+			INV_Text( x + 6, ry + 1, rw - 60, CL_PlayerSlotName( players[i] ), ivWhite, inv.font, IV_TEXT, qfalse );
+			INV_Text( x + rw - 40, ry + 2, 36, "add", ivDim, inv.font, IV_SMALL, qfalse );
+			if ( INV_Clicked( x, ry, rw, 16 ) ) {
+				INV_Crew( it->id, "add", va( ",\"client\":%i", players[i] ) );
+				return;
+			}
+		}
+	}
+}
+
+// the ship's fitting asked, or a component fitted into a slot (0: taken out)
+static void INV_Fit( int item, const char *action, const char *slot, int component ) {
+	if ( invFitHttp.state == HTTP_BUSY )
+		return;
+	inv.fitOf = item;
+	INV_Post( &invFitHttp, "/v2/space/fit", va( ",\"item\":%i,\"action\":\"%s\"", item, action )
+		+ ( slot ? INV_Str( "slot", slot ) : std::string() ) + ( component ? va( ",\"component\":%i", component ) : "" ) );
+}
+
+static const char *INV_StatName( const char *key ) {
+	static const char *names[][2] = { { "hull", "Hull" }, { "armor", "Armor %" }, { "shield", "Shield" }, { "shieldRegen", "Shield regen" }, { "maxSpeed", "Speed" },
+		{ "accel", "Acceleration" }, { "turnRate", "Turning" }, { "boost", "Boost" }, { "boostTime", "Boost time" }, { "damage", "Damage" },
+		{ "refire", "Refire (ms)" }, { "heatShots", "Shots till hot" }, { "hyperTime", "Jump time %" } };
+
+	for ( size_t i = 0; i < ARRAY_LEN( names ); i++ )
+		if ( !Q_stricmp( key, names[i][0] ) )
+			return names[i][1];
+	return key;
+}
+
+// its slots (click one), what fits it, and what it all makes of the ship; mass and energy over it
+static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float bottom ) {
+	const float colW = ( w - 4 ) * 0.5f;
+
+	if ( inv.fitOf != it->id ) {
+		inv.numSlots = inv.numHave = inv.numStats = 0;
+		inv.fitSlot = -1;
+		INV_Fit( it->id, "list", NULL, 0 );
+	}
+	if ( !inv.numSlots ) {
+		INV_Text( x, y + 2, w, invFitHttp.state == HTTP_BUSY ? "Asking C1B3R..." : "No gear known", ivDim, inv.font, IV_TEXT, qfalse );
+		return;
+	}
+	{
+		const qboolean heavy = (qboolean)( inv.fitBudget[0] > inv.fitBudget[1] ), hungry = (qboolean)( inv.fitBudget[2] > inv.fitBudget[3] );
+
+		INV_Text( x, y, colW, va( "Mass %g / %g", inv.fitBudget[0], inv.fitBudget[1] ), heavy ? ivOrange : ivYellow, inv.font, IV_SMALL, qfalse );
+		INV_Text( x + colW + 4, y, colW, va( "Energy %g / %g", inv.fitBudget[2], inv.fitBudget[3] ), hungry ? ivOrange : ivYellow, inv.font, IV_SMALL, qfalse );
+	}
+	y += 14;
+	// the slots, two columns
+	for ( int i = 0; i < inv.numSlots; i++ ) {
+		const float sx = x + ( i & 1 ) * ( colW + 4 ), sy = y + ( i / 2 ) * 18;
+		const qboolean picked = (qboolean)( i == inv.fitSlot );
+
+		INV_Box( sx, sy, colW, 16, picked ? ivItemHover : INV_InRect( sx, sy, colW, 16 ) ? ivItemHover : ivItem );
+		INV_Text( sx + 4, sy + 2, 52, !strcmp( inv.fitSlotName[i], "weapon2" ) ? "Weapon 2" : va( "%c%s", toupper( inv.fitSlotName[i][0] ), inv.fitSlotName[i] + 1 ),
+			ivDim, inv.font, IV_SMALL, qfalse );
+		INV_Text( sx + 58, sy + 1, colW - 60, inv.fitComp[i][0] ? inv.fitComp[i] : "empty", inv.fitComp[i][0] ? ivWhite : ivDim, inv.font, IV_SMALL, qfalse );
+		if ( INV_Clicked( sx, sy, colW, 16 ) ) {
+			inv.fitSlot = picked ? -1 : i;
+			inv.fitScroll = 0;
+			return;
+		}
+	}
+	y += ( ( inv.numSlots + 1 ) / 2 ) * 18 + 4;
+	if ( inv.fitSlot >= 0 ) {
+		// what this character carries for that slot: click one to fit it
+		const char *slot = inv.fitSlotName[inv.fitSlot];
+		const char *takes = !strcmp( slot, "weapon2" ) ? "weapon" : slot;		// the second weapon slot takes weapons
+		int shown = 0;
+
+		INV_Text( x, y, w - 84, !strcmp( slot, "weapon2" ) ? "Put in Weapon 2 (the right mouse button):" : va( "Put in the %s:", slot ),
+			ivYellow, inv.font, IV_SMALL, qfalse );
+		if ( inv.fitCompId[inv.fitSlot] && INV_Button( x + w - 80, y - 2, 80, "Take it out", qfalse, qtrue ) ) {
+			INV_Fit( it->id, "unfit", slot, 0 );
+			return;
+		}
+		y += 16;
+		for ( int i = 0; i < inv.numHave && y + 26 <= bottom; i++ ) {
+			const auto &h = inv.fitHave[i];
+			const qboolean here = (qboolean)( h.id == inv.fitCompId[inv.fitSlot] );
+
+			if ( Q_stricmp( h.slot, takes ) )
+				continue;
+			shown++;
+			INV_Box( x, y, w, 26, here ? ivItemHover : INV_InRect( x, y, w, 26 ) ? ivItemHover : ivItem );
+			INV_Text( x + 4, y + 1, w - 8, va( "%s%s", h.name, here ? "  (fitted)" : h.where ? va( "  (in ship #%i)", h.where ) : "" ),
+				ivWhite, inv.font, IV_SMALL, qfalse );
+			INV_Text( x + 4, y + 13, w - 8, va( "mass %g, energy %g: %s", h.mass, h.energy, h.says ), ivDim, inv.font, IV_SMALL * 0.9f, qfalse );
+			if ( !here && INV_Clicked( x, y, w, 26 ) ) {
+				INV_Fit( it->id, "fit", slot, h.id );
+				return;
+			}
+			y += 28;
+		}
+		if ( !shown )
+			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
+		return;
+	}
+	// what it can't do for an empty slot
+	if ( inv.numLacks ) {
+		std::string lacks;
+
+		for ( int i = 0; i < inv.numLacks; i++ ) {
+			const char *k = inv.fitLacks[i];
+
+			lacks += va( "%s%s", i ? "; " : "", !strcmp( k, "reactor" ) ? "no reactor: it can't launch" : !strcmp( k, "engine" ) ? "no engine: it can't launch"
+				: !strcmp( k, "booster" ) ? "no booster: no boost" : !strcmp( k, "shield" ) ? "no shield generator: no shields" : k );
+		}
+		INV_Text( x, y, w, lacks.c_str(), ivOrange, inv.font, IV_SMALL, qfalse );
+		y += 14;
+	}
+	// what it fires, then what it all makes of it: two columns, the unfitted number and the fitted one
+	if ( !inv.numGuns ) {
+		INV_Text( x, y, w, "Fires nothing: fit a weapon (lasers, ions, torpedoes, missiles)", ivOrange, inv.font, IV_SMALL, qfalse );
+	} else {
+		std::string fires = "Fires:";
+
+		for ( int i = 0; i < inv.numGuns; i++ ) {
+			const auto &g = inv.fitGun[i];
+
+			fires += va( "%s %s %s, %g damage%s", i ? ";" : "", i ? "Mouse2" : "Mouse1", g.kind, g.damage,
+				g.ammo ? va( ", %i shots", g.ammo ) : va( " every %g ms", g.refire ) );
+		}
+		INV_Text( x, y, w, fires.c_str(), ivGreen, inv.font, IV_SMALL, qfalse );
+	}
+	y += 14;
+	INV_Text( x, y, w, "Click a slot to change it. What it flies by, bare -> geared:", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	for ( int i = 0; i < inv.numStats; i++ ) {
+		const auto &st = inv.fitStat[i];
+		const float sx = x + ( i & 1 ) * ( colW + 4 ), sy = y + ( i / 2 ) * 12;
+		const qboolean better = (qboolean)( !Q_stricmp( st.key, "refire" ) || !Q_stricmp( st.key, "hyperTime" ) ? st.fitted < st.base : st.fitted > st.base );
+
+		if ( sy + 12 > bottom )
+			break;
+		INV_Text( sx, sy, colW, va( "%s %g -> %g", INV_StatName( st.key ), st.base, st.fitted ),
+			st.fitted == st.base ? ivDim : better ? ivGreen : ivOrange, inv.font, IV_SMALL, qfalse );
+	}
+}
+
+// a row of colours to pick: the first is none
+static void INV_Swatches( float x, float y, float w, const char *label, byte *rgba, byte strength ) {
+	const float sw = Q_min( 18.0f, ( w - 46 ) / (float)ARRAY_LEN( invSwatches ) );
+
+	INV_Text( x, y + 2, 44, label, ivDim, inv.font, IV_SMALL, qfalse );
+	for ( size_t i = 0; i < ARRAY_LEN( invSwatches ); i++ ) {
+		const float sx = x + 46 + i * sw;
+		const qboolean on = (qboolean)( i ? rgba[3] && !memcmp( rgba, invSwatches[i], 3 ) : !rgba[3] );
+		const vec4_t c = { invSwatches[i][0] / 255.0f, invSwatches[i][1] / 255.0f, invSwatches[i][2] / 255.0f, 1.0f };
+
+		INV_Box( sx, y, sw - 2, 14, on ? ivOrange : ivItem );
+		if ( i )
+			INV_Fill( sx + 2, y + 2, sw - 6, 10, c );
+		else
+			INV_Text( sx, y + 1, sw - 2, "-", ivDim, inv.font, IV_SMALL, qtrue );
+		if ( INV_Clicked( sx, y, sw - 2, 14 ) ) {
+			memcpy( rgba, invSwatches[i], 3 );
+			rgba[3] = i ? strength : 0;
+			inv.lookDirty = qtrue;
+		}
+	}
+}
+
+// a ship's look: skin, paint, trim, parts (the 3D view above shows it); Save sends it to C1B3R
+static void INV_DrawLooks( const invItem_t *it, float x, float y, float w, float bottom ) {
+	char skins[32][32];
+	const int numSkins = CL_Space_ShipSkins( it->shipType, skins, 32 );
+	const float bw = ( w - 4 ) / 4.0f;
+
+	if ( inv.lookOf != it->id ) {
+		inv.lookKnown = inv.lookDirty = qfalse;
+		inv.partSel = -1;
+		INV_Look( it->id, qfalse );
+	}
+	if ( !inv.lookKnown ) {
+		INV_Text( x, y + 2, w, invLookHttp.state == HTTP_BUSY ? "Asking C1B3R..." : "No look known", ivDim, inv.font, IV_TEXT, qfalse );
+		return;
+	}
+	// its skin
+	if ( numSkins ) {
+		int at = 0;
+
+		for ( int i = 0; i < numSkins; i++ )
+			if ( !Q_stricmp( skins[i], inv.lookSkin[0] ? inv.lookSkin : "default" ) )
+				at = i;
+		INV_Text( x, y + 2, 44, "Skin", ivDim, inv.font, IV_SMALL, qfalse );
+		if ( INV_Button( x + 46, y, 20, "<", qfalse, qtrue ) || INV_Button( x + w - 20, y, 20, ">", qfalse, qtrue ) ) {
+			at = ( at + ( INV_InRect( x + 46, y, 20, IV_CTRL_H ) ? numSkins - 1 : 1 ) ) % numSkins;
+			Q_strncpyz( inv.lookSkin, Q_stricmp( skins[at], "default" ) ? skins[at] : "", sizeof( inv.lookSkin ) );
+			inv.lookDirty = qtrue;
+		}
+		INV_Text( x + 70, y + 2, w - 94, inv.lookSkin[0] ? inv.lookSkin : "default", ivWhite, inv.font, IV_SMALL, qtrue );
+		y += IV_CTRL_H + 3;
+	}
+	INV_Swatches( x, y, w, "Paint", inv.lookPaint, 215 );
+	y += 17;
+	INV_Swatches( x, y, w, "Trim", inv.lookTrim, 235 );
+	y += 19;
+	// parts: one to add, those on it (click one to pick it)
+	INV_Text( x, y + 2, 44, va( "Parts %i", inv.numParts ), ivDim, inv.font, IV_SMALL, qfalse );
+	if ( INV_Button( x + 46, y, 20, "<", qfalse, qtrue ) )
+		inv.partPick = ( inv.partPick + (int)ARRAY_LEN( invParts ) - 1 ) % (int)ARRAY_LEN( invParts );
+	INV_Text( x + 70, y + 2, w - 160, invParts[inv.partPick][0], ivWhite, inv.font, IV_SMALL, qtrue );
+	if ( INV_Button( x + w - 86, y, 20, ">", qfalse, qtrue ) )
+		inv.partPick = ( inv.partPick + 1 ) % (int)ARRAY_LEN( invParts );
+	if ( INV_Button( x + w - 62, y, 62, "Add it", qfalse, (qboolean)( inv.numParts < (int)ARRAY_LEN( inv.lookPart ) ) ) ) {
+		auto &p = inv.lookPart[inv.numParts];
+
+		Q_strncpyz( p.model, invParts[inv.partPick][1], sizeof( p.model ) );
+		VectorClear( p.org );
+		VectorClear( p.ang );
+		p.org[2] = 24.0f;
+		p.scale = 0.5f;
+		p.h = re->RegisterModel( p.model );
+		inv.partSel = inv.numParts++;
+		inv.lookDirty = qtrue;
+	}
+	y += IV_CTRL_H + 3;
+	// the engine first, then the parts: click one to pick it
+	for ( int c = 0; c <= inv.numParts; c++ ) {
+		const int i = c ? c - 1 : INV_ENGINE;
+		const float cw = ( w - 4 ) / 4.0f, cx = x + ( c % 4 ) * ( cw + 1.33f ), cy = y + ( c / 4 ) * 15;
+
+		INV_Box( cx, cy, cw, 13, i == inv.partSel ? ivOrange : INV_InRect( cx, cy, cw, 13 ) ? ivItemHover : ivItem );
+		INV_Text( cx + 2, cy, cw - 4, i == INV_ENGINE ? ( inv.lookEngine ? "Engine" : "Engine (auto)" ) : INV_PartName( inv.lookPart[i].model ),
+			i == INV_ENGINE ? ivYellow : ivWhite, inv.font, IV_SMALL * 0.9f, qfalse );
+		if ( INV_Clicked( cx, cy, cw, 13 ) ) {
+			inv.partSel = i == inv.partSel ? -1 : i;
+			if ( inv.partSel == INV_ENGINE && !inv.lookEngine ) {
+				// placed by hand from now: where the automatic one is, near the stern, pointing straight back
+				const float back = Q_max( fabsf( invView.mins[0] ), fabsf( invView.mins[1] ) );
+
+				inv.lookEngine = qtrue;
+				VectorSet( inv.engineOrg, -back * 0.8f, 0.0f, 0.0f );
+				inv.enginePitch = inv.engineYaw = inv.engineSpread = 0.0f;
+				inv.engineSize = 1.0f;
+				inv.lookDirty = qtrue;
+			}
+		}
+	}
+	y += ( ( inv.numParts + 4 ) / 4 ) * 15 + 2;
+	// the engine picked: moved, aimed (yaw, pitch), split in two (roll), sized, back to automatic (remove)
+	if ( inv.partSel == INV_ENGINE && inv.lookEngine ) {
+		static const char *labels[] = { "Back", "Fore", "Left", "Right", "Down", "Up", "Aim L", "Aim R", "Aim up", "Aim dn", "Join", "Split",
+			"Smaller", "Bigger", "", "Auto" };
+		const float sw = ( w - 7 ) / 8.0f;
+
+		for ( int b = 0; b < 16 && y + 16 * ( b / 8 + 1 ) <= bottom - 20; b++ ) {
+			const float bx = x + ( b % 8 ) * ( sw + 1 ), by = y + ( b / 8 ) * 16;
+
+			if ( !labels[b][0] || !INV_Button( bx, by, sw, labels[b], qfalse, qtrue ) )
+				continue;
+			inv.lookDirty = qtrue;
+			if ( b < 6 )
+				inv.engineOrg[b / 2] += ( b & 1 ) ? 8.0f : -8.0f;
+			else if ( b == 6 || b == 7 )
+				inv.engineYaw += b == 6 ? 10.0f : -10.0f;
+			else if ( b == 8 || b == 9 )
+				inv.enginePitch += b == 8 ? 10.0f : -10.0f;
+			else if ( b == 10 || b == 11 )
+				inv.engineSpread = Q_max( 0.0f, inv.engineSpread + ( b == 11 ? 16.0f : -16.0f ) );
+			else if ( b == 12 || b == 13 )
+				inv.engineSize = Com_Clamp( 0.2f, 5.0f, inv.engineSize * ( b == 13 ? 1.15f : 1.0f / 1.15f ) );
+			else if ( b == 15 ) {
+				inv.lookEngine = qfalse;
+				inv.partSel = -1;
+			}
+		}
+	}
+	// the part picked: moved, turned, sized, taken off
+	else if ( inv.partSel >= 0 && inv.partSel < inv.numParts ) {
+		auto &p = inv.lookPart[inv.partSel];
+		static const char *labels[] = { "Back", "Fore", "Left", "Right", "Down", "Up", "Yaw-", "Yaw+", "Pitch-", "Pitch+", "Roll-", "Roll+",
+			"Smaller", "Bigger", "Copy", "Remove" };
+		const float sw = ( w - 7 ) / 8.0f;
+
+		for ( int b = 0; b < 16 && y + 16 * ( b / 8 + 1 ) <= bottom - 20; b++ ) {
+			const float bx = x + ( b % 8 ) * ( sw + 1 ), by = y + ( b / 8 ) * 16;
+
+			if ( !INV_Button( bx, by, sw, labels[b], qfalse, qtrue ) )
+				continue;
+			inv.lookDirty = qtrue;
+			if ( b < 6 )
+				p.org[b / 2] += ( b & 1 ) ? 8.0f : -8.0f;			// x fore, y left (the model's), z up
+			else if ( b < 12 )
+				p.ang[b == 6 || b == 7 ? YAW : b < 10 ? PITCH : ROLL] += ( b & 1 ) ? 15.0f : -15.0f;
+			else if ( b == 12 || b == 13 )
+				p.scale = Com_Clamp( 0.05f, 5.0f, p.scale * ( b == 13 ? 1.15f : 1.0f / 1.15f ) );
+			else if ( b == 14 && inv.numParts < (int)ARRAY_LEN( inv.lookPart ) ) {
+				// its twin, the other side (mirrored left-right)
+				inv.lookPart[inv.numParts] = p;
+				inv.lookPart[inv.numParts].org[1] = -p.org[1];
+				inv.lookPart[inv.numParts].ang[YAW] = -p.ang[YAW];
+				inv.lookPart[inv.numParts].ang[ROLL] = -p.ang[ROLL];
+				inv.partSel = inv.numParts++;
+				break;
+			} else if ( b == 15 ) {
+				for ( int k = inv.partSel; k + 1 < inv.numParts; k++ )
+					inv.lookPart[k] = inv.lookPart[k + 1];
+				inv.numParts--;
+				inv.partSel = -1;
+				break;
+			}
+		}
+	}
+	// save, or back to what C1B3R has
+	if ( INV_Button( x, bottom - 18, bw * 2, inv.lookDirty ? "Save the look" : "Saved", qfalse, inv.lookDirty ) )
+		INV_Look( it->id, qtrue );
+	if ( INV_Button( x + bw * 2 + 4, bottom - 18, bw * 2, "Undo changes", qfalse, inv.lookDirty ) ) {
+		inv.lookDirty = qfalse;
+		inv.lookOf = 0;
+	}
 }
 
 // whom to give it to: the players here, then the button
+// a ship's map, its inside (RPMod admins, standing on it): launched from that map, everyone on it is aboard
+static void INV_DrawShipMap( const invItem_t *it, float x, float y, float w, float bottom ) {
+	const char *state = CL_SpaceNet_ShipMapState( it->id );
+	const char *here = CL_Space_MapName();
+	const float bw = ( w - 4 ) / 2.0f;
+	char map[64] = "", helm[64] = "";
+	int turrets = 0;
+
+	if ( inv.mapOf != it->id ) {
+		inv.mapOf = it->id;
+		CL_SpaceNet_ShipMap( it->id, "get", 0.0f );
+	}
+	INV_Text( x, y, w, "Its map: launched from that map, everyone on it is aboard, with the helm and turrets set here;"
+		" from anywhere else it flies alone", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 28;
+	if ( !state ) {
+		INV_Text( x, y, w, "Asking C1B3R...", ivDim, inv.font, IV_TEXT, qfalse );
+	} else {
+		// <map|-> | <helm|-> | <turrets>
+		sscanf( state, "%63[^|]|%63[^|]|%i", map, helm, &turrets );
+		if ( !strcmp( map, "-" ) )
+			INV_Text( x, y, w, "No map: it flies alone", ivWhite, inv.font, IV_TEXT, qfalse );
+		else
+			INV_Text( x, y, w, va( "Its inside: %s   helm %s   %i turret%s", map, strcmp( helm, "-" ) ? "set" : "not set (anywhere)",
+				turrets, turrets == 1 ? "" : "s" ), ivWhite, inv.font, IV_TEXT, qfalse );
+	}
+	y += 18;
+	INV_Text( x, y, w, va( "You're on %s", here[0] ? here : "no map" ), ivDim, inv.font, IV_TEXT, qfalse );
+	y += 20;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	if ( INV_Button( x, y, bw, "This map is its inside", qfalse, (qboolean)( here[0] != '\0' ) ) )
+		CL_SpaceNet_ShipMap( it->id, "set", 0.0f );
+	if ( INV_Button( x + bw + 4, y, bw, "No map", qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+		CL_SpaceNet_ShipMap( it->id, "clear", 0.0f );
+	y += IV_CTRL_H + 4;
+	INV_Text( x, y, w, "Stand on the spot, facing the way the ship's nose points:", ivYellow, inv.font, IV_SMALL, qfalse );
+	y += 14;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	if ( INV_Button( x, y, bw, "Helm here", qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+		CL_SpaceNet_ShipMap( it->id, "helm", 0.0f );
+	if ( INV_Button( x + bw + 4, y, bw, "Clear turrets", qfalse, (qboolean)( turrets > 0 ) ) )
+		CL_SpaceNet_ShipMap( it->id, "clearturrets", 0.0f );
+	y += IV_CTRL_H + 4;
+	if ( y + IV_CTRL_H > bottom )
+		return;
+	{
+		const float b3 = ( w - 8 ) / 3.0f;
+		const float arcs[3] = { 360.0f, 180.0f, 90.0f };
+		const char *labels[3] = { "Turret here (all round)", "Turret here (180)", "Turret here (90)" };
+
+		for ( int i = 0; i < 3; i++ )
+			if ( INV_Button( x + i * ( b3 + 4 ), y, b3, labels[i], qfalse, (qboolean)( state && strcmp( map, "-" ) ) ) )
+				CL_SpaceNet_ShipMap( it->id, "turret", arcs[i] );
+	}
+}
+
 static void INV_DrawGive( const invItem_t *it, float x, float y, float w, float bottom ) {
 	const int aimed = CL_AimedPlayer( INV_GIVE_RANGE );
 	int players[MAX_CLIENTS], num, visible;
@@ -814,6 +1612,10 @@ static void INV_DrawDetail( void ) {
 		ty += 22;
 		INV_Text( tx, ty, tw, va( "Kind: %s", it->kind ), ivDim, inv.font, IV_TEXT, qfalse );
 		ty += 14;
+		if ( !Q_stricmp( it->kind, "ship" ) ) {
+			INV_Text( tx, ty, tw, va( "Ship: %s", it->shipType[0] ? it->shipType : "?" ), ivDim, inv.font, IV_TEXT, qfalse );
+			ty += 14;
+		}
 		if ( !Q_stricmp( it->kind, "hilt" ) ) {
 			clSaber_t saber;
 
@@ -825,15 +1627,48 @@ static void INV_DrawDetail( void ) {
 			INV_Text( tx, ty, tw, va( "Gear: %s%s%s", it->gear, it->tech[0] ? ", " : "", it->tech ), ivDim, inv.font, IV_TEXT, qfalse );
 			ty += 14;
 		}
-		ty = y + IV_VIEW - ( INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
-		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "instrument" ) ? "Play"
+		ty = y + IV_VIEW - ( !Q_stricmp( it->kind, "ship" ) || INV_Placeable( it ) ? 4 : 3 ) * ( IV_CTRL_H + 4 ) + 4;
+		if ( INV_Usable( it ) && INV_Button( tx, ty, tw, !Q_stricmp( it->kind, "ship" ) ? ( CL_Space_OnShipMap() ? "Take the helm" : "Launch" )
+				: !Q_stricmp( it->kind, "instrument" ) ? "Play"
 				: INV_IsVisor( it ) ? ( CL_Vision_GearItem() == it->id ? "Take off" : "Put on" )
 				: Q_stricmp( it->kind, "datapad" ) || it->starter ? "Use" : "Open its notes", (qboolean)( INV_IsVisor( it ) && CL_Vision_GearItem() == it->id ), qtrue ) ) {
 			INV_Use( it );
 			return;
 		}
 		ty += IV_CTRL_H + 4;
-		if ( INV_Placeable( it ) ) {
+		if ( !Q_stricmp( it->kind, "ship" ) ) {
+			// its crew, fitting and look: one row (and its map, for RPMod admins)
+			const qboolean admin = CL_WorldItems_Admin();		// offered till the server says no rank
+			const float bw3 = admin ? ( tw - 6 ) / 4.0f : ( tw - 4 ) / 3.0f;
+
+			if ( INV_Button( tx, ty, bw3, "Crew", inv.crewing, qtrue ) ) {
+				inv.crewing = (qboolean)!inv.crewing;
+				inv.giving = inv.fitting = inv.looking = qfalse;
+				inv.mapping = qfalse;
+				inv.crewOf = 0;
+				inv.crewScroll = 0;
+			}
+			if ( INV_Button( tx + bw3 + 2, ty, bw3, "Gear", inv.fitting, qtrue ) ) {
+				inv.fitting = (qboolean)!inv.fitting;
+				inv.giving = inv.crewing = inv.looking = qfalse;
+				inv.mapping = qfalse;
+				inv.fitOf = 0;
+			}
+			if ( INV_Button( tx + 2 * ( bw3 + 2 ), ty, bw3, "Looks", inv.looking, qtrue ) ) {
+				inv.looking = (qboolean)!inv.looking;
+				inv.giving = inv.crewing = inv.fitting = qfalse;
+				inv.mapping = qfalse;
+				inv.lookOf = 0;
+			}
+			if ( admin && INV_Button( tx + 3 * ( bw3 + 2 ), ty, bw3, "Map", inv.mapping, qtrue ) ) {
+				const qboolean on = (qboolean)!inv.mapping;
+
+				inv.giving = inv.crewing = inv.fitting = inv.looking = qfalse;
+				inv.mapping = on;
+				inv.mapOf = 0;
+			}
+			ty += IV_CTRL_H + 4;
+		} else if ( INV_Placeable( it ) ) {
 			if ( INV_Button( tx, ty, tw, "Drop", qfalse, qtrue ) ) {
 				const int id = it->id;
 				char name[64];
@@ -850,6 +1685,8 @@ static void INV_DrawDetail( void ) {
 		ty += IV_CTRL_H + 4;
 		if ( INV_Button( tx, ty, tw, "Give...", inv.giving, qtrue ) ) {
 			inv.giving = (qboolean)!inv.giving;
+			inv.crewing = inv.fitting = inv.looking = qfalse;
+			inv.mapping = qfalse;
 			inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
 			inv.giveScroll = 0;
 		}
@@ -859,6 +1696,14 @@ static void INV_DrawDetail( void ) {
 	y += IV_VIEW + 10;
 	if ( inv.giving )
 		INV_DrawGive( it, x, y, w, bottom );
+	else if ( inv.crewing && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawCrew( it, x, y, w, bottom );
+	else if ( inv.fitting && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawFit( it, x, y, w, bottom );
+	else if ( inv.looking && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawLooks( it, x, y, w, bottom );
+	else if ( inv.mapping && !Q_stricmp( it->kind, "ship" ) )
+		INV_DrawShipMap( it, x, y, w, bottom );
 	else if ( it->desc[0] )
 		INV_Para( x, y, w, bottom - y, it->desc, ivWhite );
 	else
@@ -889,6 +1734,8 @@ static void INV_DrawMine( void ) {
 		if ( clicked >= 0 && inv.items[clicked].id != inv.sel ) {
 			inv.sel = inv.items[clicked].id;
 			inv.giving = qfalse;
+			inv.crewing = inv.fitting = inv.looking = qfalse;
+			inv.mapping = qfalse;
 		}
 	}
 	INV_DrawDetail();
@@ -957,7 +1804,7 @@ static void INV_DrawStaff( void ) {
 
 		INV_PopStyle( &style );
 		INV_PopMouse( &m );
-		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.kind, invKinds, INV_NUM_KINDS );
+		WG_ChoiceBox( &style, &m, fx, y, fw, IV_CTRL_H, &inv.kind, invKindLabels, INV_NUM_KINDS );
 	}
 	y += IV_CTRL_H + 4;
 	// an instrument: which it plays
@@ -992,16 +1839,25 @@ static void INV_DrawStaff( void ) {
 	INV_Text( x, y + 2, label, "Description", ivOrange, inv.font, IV_TEXT, qfalse );
 	INV_Field( fx, y, fw, 70, inv.desc, 3, "what it is (optional)", qtrue );
 	y += 74;
-	INV_Text( x, y + 2, label, "Model", ivOrange, inv.font, IV_TEXT, qfalse );
-	INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, "models/... (optional)", qfalse );
+	{
+		const qboolean ship = (qboolean)!Q_stricmp( invKinds[inv.kind], "ship" ), comp = (qboolean)!Q_stricmp( invKinds[inv.kind], "component" );
+
+		INV_Text( x, y + 2, label, ship ? "Ship type" : comp ? "Ship component" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..."
+			: comp ? "engine_mk2, shield_mk1, reactor_mk1, droid_mk1..." : "models/... (optional)", qfalse );
+	}
 	y += IV_CTRL_H + 14;
 
 	if ( INV_Button( fx, y, fw, "Grant", qfalse, qtrue ) ) {
 		inv.focus = 0;
 		if ( !inv.account[0] && inv.target < 0 )
 			INV_Message( "Pick a player, or type an account", qtrue );
-		else if ( !inv.name[0] )
+		else if ( !inv.name[0] && Q_stricmp( invKinds[inv.kind], "component" ) )
 			INV_Message( "Give it a name", qtrue );
+		else if ( !Q_stricmp( invKinds[inv.kind], "component" ) && !inv.model[0] )
+			INV_Message( "Which component? Its type: engine_mk2, shield_mk1, reactor_mk1...", qtrue );
+		else if ( !Q_stricmp( invKinds[inv.kind], "ship" ) && !inv.model[0] )
+			INV_Message( "Which ship? Its type: xwing, z95, tiefighter, jedi_shuttle...", qtrue );
 		else
 			INV_Act( "grant", "/v2/inv/staff", ",\"action\":\"grant\"" + INV_Whom() + INV_Str( "kind", invKinds[inv.kind] )
 				+ INV_Str( "name", inv.name ) + INV_Str( "desc", inv.desc ) + INV_Str( "model", inv.model )
@@ -1051,6 +1907,8 @@ static void INV_Close( void ) {
 	inv.open = qfalse;
 	inv.focus = 0;
 	inv.giving = qfalse;
+	inv.crewing = inv.fitting = inv.looking = qfalse;
+	inv.mapping = qfalse;
 	INV_FreeView();
 	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_INVENTORY );
 }
@@ -1319,12 +2177,39 @@ static void INV_Inventory_f( void ) {
 		}
 		inv.giveTo = client;
 		INV_Act( "give", "/v2/inv/give", va( ",\"item\":%i,\"client\":%i", atoi( Cmd_Argv( 2 ) ), client ) );
+	} else if ( ( !Q_stricmp( arg, "gear" ) || !Q_stricmp( arg, "fit" ) ) && Cmd_Argc() >= 3 ) {
+		// a ship's gear shown; with a slot, a component put in it (none: taken out). fit: its old name
+		const int ship = atoi( Cmd_Argv( 2 ) );
+
+		if ( !inv.open )
+			INV_Open();
+		inv.page = INV_MINE;
+		inv.sel = ship;
+		inv.fitting = qtrue;
+		inv.crewing = inv.giving = inv.looking = qfalse;
+		inv.mapping = qfalse;
+		inv.fitSlot = -1;
+		if ( Cmd_Argc() >= 5 )
+			INV_Fit( ship, Q_stricmp( Cmd_Argv( 4 ), "none" ) ? "fit" : "unfit", Cmd_Argv( 3 ), atoi( Cmd_Argv( 4 ) ) );
+		else
+			inv.fitOf = 0;
+	} else if ( !Q_stricmp( arg, "looks" ) && Cmd_Argc() >= 3 ) {
+		// a ship's look shown (for a bind, and to see it)
+		if ( !inv.open )
+			INV_Open();
+		inv.page = INV_MINE;
+		inv.sel = atoi( Cmd_Argv( 2 ) );
+		inv.looking = qtrue;
+		inv.crewing = inv.giving = inv.fitting = qfalse;
+		inv.mapping = qfalse;
+		inv.lookOf = 0;
 	} else if ( !Q_stricmp( arg, "show" ) || !Q_stricmp( arg, "hide" ) ) {
 		INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", atoi( Cmd_Argv( 2 ) ), !Q_stricmp( arg, "show" ) ) );
 	} else {
 		Com_Printf( "usage: " INV_CMD "                       opens your inventory, or closes it\n" );
 		Com_Printf( "       " INV_CMD " staff                 opens it on the staff page (RPMod admins)\n" );
 		Com_Printf( "       " INV_CMD " list                  your items, as last asked\n" );
+		Com_Printf( "       " INV_CMD " gear <ship> [<slot> <component|none>]  a ship's gear; a component put in a slot\n" );
 		Com_Printf( "       " INV_CMD " give <item> [client]  to the player you aim at, or that client\n" );
 		Com_Printf( "       " INV_CMD " show|hide <item>      on Inspect, or not\n" );
 	}

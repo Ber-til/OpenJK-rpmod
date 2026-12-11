@@ -1669,7 +1669,15 @@ void CL_HoloTable_Open( void ) {
 	ht.cursorY = SCREEN_HEIGHT * 0.5f;
 	ht.click = ht.released = ht.mouseDown = qfalse;
 	ht.drag = 0;
+	// an instrument's keyboard has the bit the window shares with it: put away first
+	if ( CL_Instruments_Owns() )
+		CL_Instruments_Close();
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_HOLOTABLE );
+}
+
+// the window open: it, not an instrument, owns the bit they share (KEYCATCH_SHARED)
+qboolean CL_HoloTable_Owns( void ) {
+	return ht.open;
 }
 
 void CL_HoloTable_Close( void ) {
@@ -1677,7 +1685,8 @@ void CL_HoloTable_Close( void ) {
 	ht.dialog = HT_DIALOG_NONE;
 	ht.drag = 0;
 	ht.saveView = qfalse;
-	Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_HOLOTABLE );
+	if ( !CL_Instruments_Owns() )
+		Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_HOLOTABLE );
 }
 
 void CL_HoloTable_Escape( void ) {

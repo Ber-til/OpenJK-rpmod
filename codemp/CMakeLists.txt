@@ -529,6 +529,16 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_aura.cpp"
 		"${MPDir}/client/cl_notes.cpp"
 		"${MPDir}/client/cl_chat.cpp"
+		"${MPDir}/client/cl_sha256.cpp"
+		"${MPDir}/client/cl_spacenet.cpp"
+		"${MPDir}/client/cl_space.cpp"
+		"${MPDir}/client/cl_spacebuild.cpp"
+		"${MPDir}/client/cl_spaceplanet.cpp"
+		"${MPDir}/client/cl_spacegalaxy.cpp"
+		"${MPDir}/client/cl_spacelife.cpp"
+		"${MPDir}/client/cl_spacemap.cpp"
+		"${MPDir}/client/cl_spacelook.cpp"
+		"${MPDir}/client/cl_spacemoves.cpp"
 		"${MPDir}/client/cl_skycomposer.cpp"
 		"${MPDir}/client/cl_photomode.cpp"
 		"${MPDir}/client/cl_worlditems.cpp"
@@ -737,6 +747,21 @@ if(BuildMPEngine)
 				COMPONENT ${JKAMPClientComponent})
 		endif()
 	endif(MakeApplicationBundles)
+
+	# OpenJK-rpmod's own assets (assets/ in the repo: shaders, textures, models), packed as openjk-rpmod.pk3
+	# beside the engine, and installed into base/ so every server's game has them
+	file(GLOB_RECURSE RpmodAssetFiles CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/*")
+	set(RpmodAssetsPk3 "${CMAKE_BINARY_DIR}/openjk-rpmod.pk3")
+	add_custom_command(OUTPUT ${RpmodAssetsPk3}
+		COMMAND ${CMAKE_COMMAND} -E rm -f ${RpmodAssetsPk3}
+		COMMAND ${CMAKE_COMMAND} -E tar cf ${RpmodAssetsPk3} --format=zip shaders textures models
+		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/assets"
+		DEPENDS ${RpmodAssetFiles}
+		COMMENT "Packing openjk-rpmod.pk3")
+	add_custom_target(RpmodAssets ALL DEPENDS ${RpmodAssetsPk3})
+	install(FILES ${RpmodAssetsPk3}
+		DESTINATION "${JKAInstallDir}/base"
+		COMPONENT ${JKAMPClientComponent})
 
 	set_target_properties(${MPEngine} PROPERTIES COMPILE_DEFINITIONS "${MPEngineDefines}")
 

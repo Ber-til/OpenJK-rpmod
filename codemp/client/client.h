@@ -705,11 +705,15 @@ void CL_ModelManager_Draw( void );
 #define KEYCATCH_HOLSTER		0x2000000	// engine only, the holster editor owns keyboard and mouse
 #define KEYCATCH_CHARACTERS		0x4000000	// engine only, the characters window owns keyboard and mouse
 #define KEYCATCH_WORLD			0x8000000	// engine only, the world's reader or editor owns keyboard and mouse
+#define KEYCATCH_SPACE			0x10000000	// engine only, a space flight (cl_space.cpp) owns keyboard and mouse
 #define KEYCATCH_SKYCOMPOSER	0x20000000	// engine only, the sky composer owns keyboard and mouse
-#define KEYCATCH_PHOTOMODE		0x10000000	// engine only, photo mode owns keyboard and mouse
-#define KEYCATCH_INSTRUMENT		0x40000000	// engine only, an instrument's keyboard owns keyboard and mouse
-#define KEYCATCH_HOLOTABLE		( (int)0x80000000 )	// engine only, the Holo Table's window owns keyboard and mouse
-#define KEYCATCH_ENGINETOOLS	( KEYCATCH_MODELMANAGER | KEYCATCH_NPCMANAGER | KEYCATCH_SHADERMANAGER | KEYCATCH_EFFECTMANAGER | KEYCATCH_MAPEDITOR | KEYCATCH_STORYTELLER | KEYCATCH_CINEDITOR | KEYCATCH_SOUNDMANAGER | KEYCATCH_RADIALMENU | KEYCATCH_LANGUAGES | KEYCATCH_CONSETTINGS | KEYCATCH_ANIMMANAGER | KEYCATCH_PRESETS | KEYCATCH_FEEDBACK | KEYCATCH_ASSETMANAGER | KEYCATCH_SPECIALMOVES | KEYCATCH_CHATLOG | KEYCATCH_DATAPAD | KEYCATCH_ESCMENU | KEYCATCH_INVENTORY | KEYCATCH_INSPECT | KEYCATCH_HOLSTER | KEYCATCH_CHARACTERS | KEYCATCH_WORLD | KEYCATCH_SKYCOMPOSER | KEYCATCH_PHOTOMODE | KEYCATCH_INSTRUMENT | KEYCATCH_HOLOTABLE )	// mods never see or clear these
+#define KEYCATCH_PHOTOMODE		0x40000000	// engine only, photo mode owns keyboard and mouse (0x10000000 is space's)
+// the last bit, shared by two that are never open together (opening one closes the other): which owns it is
+// asked of each (CL_Instruments_Owns, CL_HoloTable_Owns), not read from the bit alone
+#define KEYCATCH_SHARED			( (int)0x80000000 )
+#define KEYCATCH_INSTRUMENT		KEYCATCH_SHARED	// engine only, an instrument's keyboard owns keyboard and mouse
+#define KEYCATCH_HOLOTABLE		KEYCATCH_SHARED	// engine only, the Holo Table's window owns keyboard and mouse
+#define KEYCATCH_ENGINETOOLS	( KEYCATCH_MODELMANAGER | KEYCATCH_NPCMANAGER | KEYCATCH_SHADERMANAGER | KEYCATCH_EFFECTMANAGER | KEYCATCH_MAPEDITOR | KEYCATCH_STORYTELLER | KEYCATCH_CINEDITOR | KEYCATCH_SOUNDMANAGER | KEYCATCH_RADIALMENU | KEYCATCH_LANGUAGES | KEYCATCH_CONSETTINGS | KEYCATCH_ANIMMANAGER | KEYCATCH_PRESETS | KEYCATCH_FEEDBACK | KEYCATCH_ASSETMANAGER | KEYCATCH_SPECIALMOVES | KEYCATCH_CHATLOG | KEYCATCH_DATAPAD | KEYCATCH_ESCMENU | KEYCATCH_INVENTORY | KEYCATCH_INSPECT | KEYCATCH_HOLSTER | KEYCATCH_CHARACTERS | KEYCATCH_WORLD | KEYCATCH_SKYCOMPOSER | KEYCATCH_PHOTOMODE | KEYCATCH_SPACE | KEYCATCH_SHARED )	// mods never see or clear these
 
 void CL_NpcManager_Init( void );
 void CL_NpcManager_Shutdown( void );
@@ -880,6 +884,7 @@ void CL_HoloTable_DrawHud( void );		// at a table, the window closed: a line say
 void CL_HoloTable_DrawWorldText( void );	// the displays' words, projected
 void CL_HoloTable_Open( void );
 void CL_HoloTable_Close( void );
+qboolean CL_HoloTable_Owns( void );		// its window owns KEYCATCH_SHARED
 void CL_HoloTable_Escape( void );
 void CL_HoloTable_KeyEvent( int key, qboolean down );
 void CL_HoloTable_CharEvent( int ch );
@@ -1224,6 +1229,7 @@ void CL_Instruments_Init( void );
 void CL_Instruments_Frame( void );
 void CL_Instruments_Draw( void );
 void CL_Instruments_Close( void );
+qboolean CL_Instruments_Owns( void );	// its keyboard owns KEYCATCH_SHARED
 void CL_Instruments_Disconnect( void );
 void CL_Instruments_KeyEvent( int key, qboolean down );
 void CL_Instruments_MouseEvent( int dx, int dy );
@@ -1416,6 +1422,7 @@ void CL_ChatLog_Draw( void );
 void CL_ChatLog_Frame( void );
 void CL_ChatLog_Disconnect( void );
 void CL_ChatLog_ServerCommand( void );
+void CL_ChatLog_Space( const char *line );
 void CL_ChatLog_OutgoingCommand( const char *cmd );
 void CL_RpCinematic_Draw( void );
 void CL_RpCinematic_Frame( void );

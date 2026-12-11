@@ -330,6 +330,12 @@ typedef struct refexport_s {
 		// sprite image growing up from it, width by height, spacing apart (as surfaceSprites vertical);
 		// until the shaders are loaded again
 		void				(*MakeSpriteShader)						( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
+		// space travel: the client's own sky. What's added to the scene after SkySceneMark is drawn by
+		// RenderSkyScene as the next world scene's sky (as a 3D skybox's view: the world's sky surfaces
+		// left out, it shows through them), then taken out of the scene, what was there before the mark
+		// left for the world scene. RenderSkyScene( NULL ) gives the world its own sky back
+		void				(*SkySceneMark)							( void );
+		void				(*RenderSkyScene)						( const refdef_t *fd );
 		// the client's map editor: a brush of its own, its faces as one model, lit as the map's vertex-lit
 		// surfaces are, by the light grid where it stands (origin, axis: only for its light; it's drawn
 		// wherever its entity is). reuse: a handle it gave before, made again in its place. Until the
@@ -345,6 +351,13 @@ typedef struct refexport_s {
 		// a shader the client writes itself (Force Sense's auras): text is its name and then its braced
 		// body, as in a .shader file; until the shaders are loaded again. NULL on renderers without it
 		void				(*MakeShader)							( const char *text );
+		// space's planets: an image of the client's own, made from width x height RGBA pixels (powers of two),
+		// named name (begin it with '*' and no '/': kept till the renderer restarts, never dropped between
+		// maps); a shader of MakeShader's maps it by that name. Made already: left as it is. qfalse if not made
+		qboolean			(*CreateImageRGBA)						( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );
+		// space's light for the scenes with no world rendered while it's set: ambient and directed colours
+		// (0 to 1), and the direction toward the sun; NULL turns it off (the fixed light of menus' scenes)
+		void				(*SpaceLight)							( const float *ambient, const float *directed, const float *dir );
 		// the minimap's and Force Sense's sight: whether a shader of the map is drawn see-through
 		// (blended, as glass, or alpha tested, as a grate): 1 yes, 0 no, -1 not loaded. Many maps' glass
 		// is marked opaque for collision, its mapper having left out surfaceparm trans. NULL on renderers

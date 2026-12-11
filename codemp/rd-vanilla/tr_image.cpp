@@ -1585,3 +1585,19 @@ void R_DeleteTextures( void ) {
 	GL_ResetBinds();
 }
 
+
+/*
+================
+RE_CreateImageRGBA
+
+OpenJK-rpmod: an image of the client's own (space's planets), from its pixels; made already, it's kept
+================
+*/
+qboolean RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge ) {
+	if ( !name || !name[0] || !rgba || width <= 0 || height <= 0 || ( width & ( width - 1 ) ) || ( height & ( height - 1 ) )
+		|| strlen( name ) >= MAX_QPATH ) {
+		return qfalse;
+	}
+	return (qboolean)( R_CreateImage( name, rgba, width, height, GL_RGBA, qtrue, qfalse, qfalse,
+		clampToEdge ? GL_CLAMP : GL_REPEAT, false ) != NULL );
+}
