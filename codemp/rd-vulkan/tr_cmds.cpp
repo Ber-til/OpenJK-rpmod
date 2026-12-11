@@ -390,6 +390,9 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		vk_update_post_process_pipelines();
 	}
 
+	// OpenJK-rpmod: model textures loaded in the background get their own image, a few ms' worth a frame
+	R_AsyncImages_Frame();
+
 	if ( cl_ratioFix->modified ) {
 		R_Set2DRatio();
 		cl_ratioFix->modified = qfalse;

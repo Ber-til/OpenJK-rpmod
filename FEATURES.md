@@ -48,6 +48,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Background Audio](#background-audio)
 - [Console Settings](#console-settings)
 - [Model Safeguards](#model-safeguards)
+- [Skins Loading in the Background](#skins-loading-in-the-background)
 - [Update Check](#update-check)
 - [Feedback](#feedback)
 - [C1B3R: Everyone with the Client Connected](#c1b3r-everyone-with-the-client-connected)
@@ -972,6 +973,17 @@ Don't get disconnected by a model the game can't draw.
 - `/cl_safeModels 1` shows such a map object as a missing model instead, with a warning in the console
 - `/cl_safePlayerModels 1` shows such a player or NPC model as Kyle instead, with a warning in the console
 - They protect the models loaded after you turn them on
+- A skin with a broken texture in it (a TGA or JPG the game can't read) leaves that texture out, with a warning in the console, instead of disconnecting you or crashing the game
+
+## Skins Loading in the Background
+
+No freeze when someone shows up with a skin you haven't loaded yet.
+
+- Once the loading screen is over, a model's textures (a player joining or changing skin, the deferred players loading, a preview) are read and prepared on another thread; the model shows plain grey for a moment, then textured
+- The loading screen still loads everything at once, as before
+- Textures over 2048 are halved until they fit (`r_modelTextureMax`, 0 for no limit): a 4096 texture takes as much memory as sixteen of 1024, for detail seldom on screen
+- `r_asyncImages 0` loads them at once again, freezing the game as before; `r_asyncUploadMs` is the most a frame spends finishing them (4 ms); `r_imageLoadTimes 1` prints each texture's size and what it cost
+- In both renderers, OpenGL and Vulkan; needs the release's renderer DLLs (rend2 loads them at once)
 
 ## Update Check
 

@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #define STB_DXT_IMPLEMENTATION
 #include "utils/stb_dxt.h"
+#include "../rd-common/tr_image_async.h"
 
 #define	DEFAULT_SIZE	16
 #define FILE_HASH_SIZE	1024
@@ -47,6 +48,42 @@ textureMode_t modes[] = {
 };
 
 void vk_update_descriptor_set( image_t *image, qboolean mipmap );
+
+// OpenJK-rpmod: the most a models/ texture's side may be (r_modelTextureMax), else 0
+static int R_ModelTextureMax( const char *name )
+{
+	if ( r_modelTextureMax && r_modelTextureMax->integer > 0 && name && !Q_stricmpn( name, "models/", 7 ) )
+		return r_modelTextureMax->integer;
+	return 0;
+}
+
+// OpenJK-rpmod: uploads batched into one submit (textures loaded in the background, R_AsyncImages_Frame):
+// each upload otherwise submits and waits for the whole GPU on its own
+static qboolean		s_uploadBatching;
+static VkCommandBuffer	s_uploadBatchCmd = VK_NULL_HANDLE;
+static VkDeviceSize	s_uploadBatchOffset;
+
+static void vk_upload_batch_submit( void )
+{
+	if ( s_uploadBatchCmd != VK_NULL_HANDLE ) {
+		vk_end_command_buffer( s_uploadBatchCmd, __func__ );	// submits and waits: the staging buffer is free again
+		s_uploadBatchCmd = VK_NULL_HANDLE;
+	}
+	s_uploadBatchOffset = 0;
+}
+
+static void vk_upload_batch_begin( void )
+{
+	s_uploadBatching = qtrue;
+	s_uploadBatchCmd = VK_NULL_HANDLE;
+	s_uploadBatchOffset = 0;
+}
+
+static void vk_upload_batch_end( void )
+{
+	vk_upload_batch_submit();
+	s_uploadBatching = qfalse;
+}
 
 /*
 =================
@@ -214,7 +251,8 @@ void vk_texture_mode( const char *string, const qboolean init ) {
 	vk_update_attachment_descriptors();
 	for ( i = 0; i < tr.images.count; i++ ) {
 		img = tr.images.items[i];
-		if ( img->flags & IMGFLAG_MIPMAP ) {
+		// OpenJK-rpmod: a borrowed descriptor set is the grey placeholder's, and the image has no view
+		if ( ( img->flags & IMGFLAG_MIPMAP ) && !img->asyncBorrowed ) {
 			vk_update_descriptor_set( img, qtrue );
 		}
 	}
@@ -634,6 +672,17 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 		}
 	}
 
+	// OpenJK-rpmod: model textures capped (r_modelTextureMax)
+	{
+		const int cap = R_ModelTextureMax( image->imgName );
+		if ( cap > 0 ) {
+			while ( ( scaled_width > cap || scaled_height > cap ) && ( scaled_width > 1 || scaled_height > 1 ) ) {
+				scaled_width = scaled_width > 1 ? scaled_width >> 1 : 1;
+				scaled_height = scaled_height > 1 ? scaled_height >> 1 : 1;
+			}
+		}
+	}
+
 	upload_data->base_level_width = scaled_width;
 	upload_data->base_level_height = scaled_height;
 
@@ -676,7 +725,26 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 		return;
 	}
 
-	if ((scaled_width != width || scaled_height != height) && data) {
+	// OpenJK-rpmod: a power-of-two image made smaller (the size clamps, picmip) is halved step by step,
+	// as Upload32 does: ResampleTexture alone filters properly only down to half its size, so a 4096
+	// texture squeezed to 1024 in one go came out grainy
+	if ( data && ( scaled_width < width || scaled_height < height )
+		&& !( width & ( width - 1 ) ) && !( height & ( height - 1 ) )
+		&& scaled_width <= width && scaled_height <= height ) {
+		mip_buffer = R_ImageScratchAlloc(
+			&s_imageScratch.mip,
+			width * height * 4
+		);
+
+		Com_Memcpy(mip_buffer, data, width * height * 4);
+
+		while ( ( width > scaled_width || height > scaled_height ) && ( width > 1 || height > 1 ) ) {
+			R_MipMap( mip_buffer, mip_buffer, width, height );
+			width = width > 1 ? width >> 1 : 1;
+			height = height > 1 ? height >> 1 : 1;
+		}
+	}
+	else if ((scaled_width != width || scaled_height != height) && data) {
 		resampled_buffer = R_ImageScratchAlloc(
 			&s_imageScratch.resample,
 			MAX(scaled_width * scaled_height * 4, IMAGE_RESAMPLE_SCRATCH_MIN)
@@ -1117,6 +1185,34 @@ void vk_upload_image_data( image_t *image, int x, int y, int width,
 	// final transition after upload comleted
 	vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 #else
+	if ( s_uploadBatching && !update ) {
+		// OpenJK-rpmod: added to the batch, at its own place in the staging buffer
+		VkDeviceSize offset = PAD( s_uploadBatchOffset, 16 );
+
+		if ( offset + buffer_size > vk.staging_buffer.size ) {
+			vk_upload_batch_submit();
+			offset = 0;
+			if ( vk.staging_buffer.size < (VkDeviceSize)buffer_size ) {
+				vk_alloc_staging_buffer( buffer_size );
+			}
+		}
+
+		Com_Memcpy( vk.staging_buffer.ptr + offset, buf, buffer_size );
+		for ( n = 0; n < num_regions; n++ ) {
+			regions[n].bufferOffset += offset;
+		}
+		s_uploadBatchOffset = offset + buffer_size;
+
+		if ( s_uploadBatchCmd == VK_NULL_HANDLE ) {
+			s_uploadBatchCmd = vk_begin_command_buffer();
+		}
+		command_buffer = s_uploadBatchCmd;
+		vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_HOST_BIT, 0 );
+		qvkCmdCopyBufferToImage( command_buffer, vk.staging_buffer.handle, image->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_regions, regions );
+		vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		return;
+	}
+
 	if ( vk.staging_buffer.size < buffer_size ) {
 		vk_alloc_staging_buffer( buffer_size );
 	}
@@ -1376,7 +1472,8 @@ void vk_delete_textures( void ) {
 	Com_Memset(glState.currenttextures, 0, sizeof(glState.currenttextures));
 }
 
-image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgFlags_t flags ){
+// OpenJK-rpmod: R_CreateImage up to the upload, shared with the images loading in the background
+static image_t *R_NewImage( const char *name, int width, int height, imgFlags_t flags ){
     image_t				*image;
     int					namelen;
     long				hash;
@@ -1432,6 +1529,12 @@ image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgF
 	image->view = VK_NULL_HANDLE;
 	image->descriptor_set = VK_NULL_HANDLE;
 
+	return image;
+}
+
+image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgFlags_t flags ){
+	image_t *image = R_NewImage( name, width, height, flags );
+
     vk_upload_image( image, pic );
 	
 #if 0
@@ -1441,6 +1544,165 @@ image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgF
 #endif 
 
     return image;
+}
+
+/*
+================================================================================
+OpenJK-rpmod: model textures loading in the background (rd-common/tr_image_async.h)
+
+A model texture asked for once the loading screen is over (a player joining with a new skin, the deferred
+players loading, a preview) is read here, queued for the worker, and given back at once as an image drawn
+with the grey placeholder's descriptor set. Between frames R_AsyncImages_Frame gives it its own image and
+descriptor set (a new one: the placeholder's may still be in use by a frame in flight), all of the frame's
+uploads in one submit.
+================================================================================
+*/
+
+#define ASYNC_16BIT		1		// job->rendererFlags: r_texturebits 16 formats
+
+static void R_AsyncFreeFile( void *fileData )
+{
+	ri.FS_FreeFile( fileData );
+}
+
+static qboolean R_AsyncWanted( const char *name, imgFlags_t flags )
+{
+	return ( r_asyncImages && r_asyncImages->integer && tr.asyncImagesAllowed && tr.asyncGreyImage
+		&& vk.active && ( (int)flags & (int)IMGFLAG_MIPMAP )
+		&& !( (int)flags & ( (int)IMGFLAG_LIGHTMAP | (int)IMGFLAG_COLORSHIFT | (int)IMGFLAG_NOSCALE ) )
+		&& !Q_stricmpn( name, "models/", 7 ) ) ? qtrue : qfalse;
+}
+
+static image_t *R_QueueAsyncImage( const char *name, imgFlags_t flags )
+{
+	static qboolean stbReady;
+	const int start = ri.Milliseconds();
+	void *fileData;
+	int fileLen;
+	char extension[8];
+
+	if ( strlen( name ) >= MAX_QPATH )
+		return NULL;
+	if ( !R_ReadImageFile( name, &fileData, &fileLen, extension, sizeof( extension ) ) )
+		return NULL;		// as R_LoadImage finding nothing
+
+	asyncImageJob_t *job = RI_AsyncImage_NewJob();
+	if ( !job ) {
+		ri.FS_FreeFile( fileData );
+		return NULL;
+	}
+
+	if ( !stbReady ) {
+		// stb_dxt fills its tables on its first block: here, on the main thread, before the worker can
+		byte block[4 * 4 * 4], out[16];
+		memset( block, 128, sizeof( block ) );
+		rygCompress( out, block, 4, 4 );
+		stbReady = qtrue;
+	}
+
+	image_t *image = R_NewImage( name, tr.asyncGreyImage->width, tr.asyncGreyImage->height, flags );
+	image->asyncLoading = true;
+	image->asyncBorrowed = true;
+	image->descriptor_set = tr.asyncGreyImage->descriptor_set;
+	image->internalFormat = tr.asyncGreyImage->internalFormat;
+	image->uploadWidth = tr.asyncGreyImage->uploadWidth;
+	image->uploadHeight = tr.asyncGreyImage->uploadHeight;
+	flags = image->flags;	// as R_NewImage left them (r_smartpicmip)
+
+	job->image = image;
+	Q_strncpyz( job->name, name, sizeof( job->name ) );
+	Q_strncpyz( job->extension, extension, sizeof( job->extension ) );
+	job->fileData = fileData;
+	job->fileLen = fileLen;
+	job->picmip = ( ( flags & IMGFLAG_PICMIP ) && ( tr.mapLoading || r_nomip->integer == 0 ) ) ? r_picmip->integer : 0;
+	job->maxSize = glConfig.maxTextureSize;
+	if ( R_ModelTextureMax( name ) > 0 && ( job->maxSize <= 0 || R_ModelTextureMax( name ) < job->maxSize ) )
+		job->maxSize = R_ModelTextureMax( name );
+	job->mipmap = qtrue;
+	job->simpleMipMaps = r_simpleMipMaps->integer ? qtrue : qfalse;
+	job->colorMipLevels = r_colorMipLevels->integer ? qtrue : qfalse;
+	job->lightScale = ( flags & IMGFLAG_NOLIGHTSCALE ) ? qfalse : qtrue;
+	if ( job->lightScale )
+		R_LightScaleTable( job->light, qfalse );
+	// the format vk_generate_image_upload_data would pick
+	if ( r_texturebits->integer > 16 || r_texturebits->integer == 0 ) {
+		if ( vk.compressed_format && !( flags & IMGFLAG_NO_COMPRESSION ) ) {
+			job->compress = rygCompress;
+			job->compressedSize = rygCompressedSize;
+			job->compressOpaque = job->compressAlpha = qtrue;
+		}
+	}
+	else {
+		job->rendererFlags |= ASYNC_16BIT;
+	}
+	job->readMs = ri.Milliseconds() - start;
+
+	RI_AsyncImage_Queue( job, R_AsyncFreeFile );
+	return image;
+}
+
+// a prepared texture: its own image and descriptor set, its levels added to the frame's upload batch
+static void R_AsyncImageDone( asyncImageJob_t *job )
+{
+	image_t *image = (image_t *)job->image;
+	const int start = ri.Milliseconds();
+
+	image->asyncLoading = false;
+	if ( !job->ok ) {
+		// stays the grey placeholder (asyncBorrowed), as a broken texture would have been missing
+		ri.Printf( PRINT_WARNING, "Couldn't load %s: %s\n", job->name, job->err );
+		return;
+	}
+
+	if ( job->compressed )
+		image->internalFormat = vk.compressed_format;
+	else if ( job->rendererFlags & ASYNC_16BIT )
+		image->internalFormat = job->hasAlpha ? VK_FORMAT_B4G4R4A4_UNORM_PACK16 : VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+	else
+		image->internalFormat = VK_FORMAT_R8G8B8A8_UNORM;
+
+	image->width = job->sourceWidth;
+	image->height = job->sourceHeight;
+	image->uploadWidth = job->width;
+	image->uploadHeight = job->height;
+	image->handle = VK_NULL_HANDLE;
+	image->view = VK_NULL_HANDLE;
+	image->descriptor_set = VK_NULL_HANDLE;		// a new set: never the placeholder's, which frames in flight use
+	image->asyncBorrowed = false;
+
+	// the data stays RGBA for the 16-bit formats: vk_upload_image_data converts it, every level at once
+	vk_create_image( image, job->width, job->height, job->numLevels );
+	vk_upload_image_data( image, 0, 0, job->width, job->height, job->numLevels, job->data, job->dataSize, qfalse );
+
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer ) {
+		ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d%s, read %d ms, prepared %d ms, waited %d ms, uploaded %d ms\n",
+			job->name, job->sourceWidth, job->sourceHeight, job->width, job->height, job->compressed ? " BC3" : "",
+			job->readMs, job->prepareMs, RI_AsyncImage_Milliseconds() - job->queuedAt - job->prepareMs, ri.Milliseconds() - start );
+	}
+}
+
+void R_AsyncImages_Frame( void )
+{
+	if ( !RI_AsyncImage_Count() )
+		return;
+	vk_upload_batch_begin();
+	RI_AsyncImage_Take( r_asyncUploadMs ? r_asyncUploadMs->integer : 4, R_AsyncImageDone );
+	vk_upload_batch_end();
+}
+
+void R_AsyncImages_Drop( void )
+{
+	const int n = RI_AsyncImage_Drop();
+	if ( n && r_imageLoadTimes && r_imageLoadTimes->integer )
+		ri.Printf( PRINT_ALL, "%d textures loading in the background thrown away\n", n );
+}
+
+void R_AsyncImages_Stop( void )
+{
+	const int n = RI_AsyncImage_Count();
+	RI_AsyncImage_Stop();
+	if ( n && r_imageLoadTimes && r_imageLoadTimes->integer )
+		ri.Printf( PRINT_ALL, "%d textures loading in the background thrown away\n", n );
 }
 
 image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
@@ -1475,6 +1737,13 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
                 return image;
             }
         }
+
+        // OpenJK-rpmod: a model texture asked for mid-game loads in the background
+        if ( R_AsyncWanted( name, flags ) ) {
+            return R_QueueAsyncImage( name, flags );
+        }
+
+        const int loadStart = ( r_imageLoadTimes && r_imageLoadTimes->integer ) ? ri.Milliseconds() : 0;
 
         //
         // load the pic from disk
@@ -1513,6 +1782,10 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
 
         image = R_CreateImage(name, pic, width, height, flags);
         ri.Z_Free(pic);
+        if ( loadStart && !Q_stricmpn( name, "models/", 7 ) ) {
+            ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d, loaded at once in %d ms\n", name, width, height,
+                image->uploadWidth, image->uploadHeight, ri.Milliseconds() - loadStart );
+        }
         return image;
 }
 
@@ -1759,6 +2032,16 @@ static void R_CreateBuiltinImages( void ) {
 	// we use a solid white image instead of disabling texturing
 	Com_Memset(data, 255, sizeof(data));
 	tr.whiteImage = R_CreateImage("*white", (byte*)data, 8, 8, IMGFLAG_NONE);
+
+	// OpenJK-rpmod: what a model texture loading in the background shows meanwhile (mipmapped, like them)
+	{
+		byte grey[8][8][4];
+		Com_Memset( grey, 128, sizeof( grey ) );
+		for ( int gy = 0; gy < 8; gy++ )
+			for ( int gx = 0; gx < 8; gx++ )
+				grey[gy][gx][3] = 255;
+		tr.asyncGreyImage = R_CreateImage( "*asyncGrey", (byte *)grey, 8, 8, IMGFLAG_MIPMAP );
+	}
 
 	Com_Memset(data, 0, sizeof(data));
 	tr.blackImage = R_CreateImage("*black", (byte*)data, 8, 8, IMGFLAG_NONE);

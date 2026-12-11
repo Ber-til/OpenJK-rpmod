@@ -168,6 +168,10 @@ cvar_t	*r_mapOverBrightBits;
 
 cvar_t	*r_debugSurface;
 cvar_t	*r_simpleMipMaps;
+cvar_t	*r_asyncImages;
+cvar_t	*r_asyncUploadMs;
+cvar_t	*r_modelTextureMax;
+cvar_t	*r_imageLoadTimes;
 
 cvar_t	*r_showImages;
 
@@ -845,6 +849,13 @@ void R_Register( void )
 	r_overBrightBits					= ri.Cvar_Get( "r_overBrightBits",					"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_mapOverBrightBits					= ri.Cvar_Get( "r_mapOverBrightBits",				"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_simpleMipMaps						= ri.Cvar_Get( "r_simpleMipMaps",					"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
+	// OpenJK-rpmod: model textures (skins) asked for mid-game load in the background, and are capped in size
+	r_asyncImages						= ri.Cvar_Get( "r_asyncImages",						"1",						CVAR_ARCHIVE_ND, "Model textures asked for mid-game (a player's skin) load in the background instead of freezing the game" );
+	r_asyncUploadMs						= ri.Cvar_Get( "r_asyncUploadMs",					"4",						CVAR_ARCHIVE_ND, "Most milliseconds a frame spends finishing textures loaded in the background" );
+	ri.Cvar_CheckRange( r_asyncUploadMs, 0, 100, qtrue );
+	r_modelTextureMax					= ri.Cvar_Get( "r_modelTextureMax",					"2048",						CVAR_ARCHIVE_ND, "Model textures are halved until no side is larger than this (0: no cap)" );
+	ri.Cvar_CheckRange( r_modelTextureMax, 0, 16384, qtrue );
+	r_imageLoadTimes					= ri.Cvar_Get( "r_imageLoadTimes",					"0",						CVAR_TEMP, "Prints how long each model texture took to read, prepare and upload" );
 	r_vertexLight						= ri.Cvar_Get( "r_vertexLight",						"0",						CVAR_ARCHIVE|CVAR_LATCH, "" );
 	r_uiFullScreen						= ri.Cvar_Get( "r_uifullscreen",					"0",						CVAR_NONE, "" );
 	r_subdivisions						= ri.Cvar_Get( "r_subdivisions",					"4",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
@@ -1183,6 +1194,13 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 	R_ShutdownWorldEffects();
 	R_ShutdownFonts();
 
+	// OpenJK-rpmod: every image goes below (on a map change too): nothing may still be loading into one.
+	// vid_restart and quitting may unload this renderer, so the worker stops too
+	if ( destroyWindow )
+		R_AsyncImages_Stop();
+	else
+		R_AsyncImages_Drop();
+
 	// contains vulkan resources/state, reinitialized on a map change.
 	//if (tr.registered) {
 
@@ -1224,6 +1242,9 @@ Touch all images to make sure they are resident
 */
 void RE_EndRegistration( void ) {
 	vk_wait_idle();
+
+	// OpenJK-rpmod: the loading screen is over: model textures asked for from now on load in the background
+	tr.asyncImagesAllowed = qtrue;
 
 	// command buffer is not in recording state at this stage
 	// so we can't issue RB_ShowImages() here.

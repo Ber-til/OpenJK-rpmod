@@ -69,6 +69,23 @@ void LoadJPG( const char *filename, byte **pic, int *width, int *height );
 // Load raw image data from PNG image.
 void LoadPNG( const char *filename, byte **data, int *width, int *height );
 
+// RPMod: decoding from bytes already in memory. With malloc/free as the allocator these make no ri.* call
+// and touch no shared state, so a worker thread can run them (tr_image_async.cpp). err gets why it failed.
+typedef void *(*ImageAllocFn)( size_t size );
+typedef void (*ImageFreeFn)( void *p );
+qboolean R_DecodeJPG( const byte *data, int len, byte **pic, int *width, int *height, ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize );
+qboolean R_DecodePNG( const byte *data, int len, byte **pic, int *width, int *height, ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize );
+qboolean R_DecodeTGA( const byte *data, int len, byte **pic, int *width, int *height, ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize );
+// by the extension ("jpg", "png", "tga"); qfalse for any other
+qboolean R_DecodeImage( const char *extension, const byte *data, int len, byte **pic, int *width, int *height, ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize );
+// the zone allocator the file loaders above use (main thread only)
+void *R_ImageZoneAlloc( size_t size );
+void R_ImageZoneFree( void *p );
+// Reads an image's file as R_LoadImage would find it (its own extension first, then jpg, png, tga), without
+// decoding it: *data is ri.FS_ReadFile's buffer (free it with ri.FS_FreeFile), extension the one found.
+// Main thread only.
+qboolean R_ReadImageFile( const char *shortname, void **data, int *len, char *extension, int extensionSize );
+
 
 /*
 ================================================================================

@@ -95,6 +95,71 @@ void R_ImageLoader_Init()
 	R_ImageLoader_Add ("tga", LoadTGA);
 }
 
+void *R_ImageZoneAlloc( size_t size )
+{
+	return Z_Malloc( (int)size, TAG_TEMP_WORKSPACE, qfalse );
+}
+
+void R_ImageZoneFree( void *p )
+{
+	Z_Free( p );
+}
+
+qboolean R_DecodeImage( const char *extension, const byte *data, int len, byte **pic, int *width, int *height,
+	ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize )
+{
+	*pic = NULL;
+	if ( !Q_stricmp( extension, "jpg" ) || !Q_stricmp( extension, "jpeg" ) )
+		return R_DecodeJPG( data, len, pic, width, height, allocFn, freeFn, err, errSize );
+	if ( !Q_stricmp( extension, "png" ) )
+		return R_DecodePNG( data, len, pic, width, height, allocFn, freeFn, err, errSize );
+	if ( !Q_stricmp( extension, "tga" ) )
+		return R_DecodeTGA( data, len, pic, width, height, allocFn, freeFn, err, errSize );
+	if ( err && errSize > 0 )
+		Q_strncpyz( err, "unknown image type", errSize );
+	return qfalse;
+}
+
+qboolean R_ReadImageFile( const char *shortname, void **data, int *len, char *extension, int extensionSize )
+{
+	static const char *exts[] = { "jpg", "png", "tga" };
+	char extensionlessName[MAX_QPATH];
+	char name[MAX_QPATH];
+	const char *own = COM_GetExtension( shortname );
+
+	*data = NULL;
+	*len = 0;
+	if ( own[0] && FindImageLoader( own ) ) {
+		*len = ri.FS_ReadFile( shortname, data );
+		if ( *data && *len > 0 ) {
+			Q_strncpyz( extension, own, extensionSize );
+			return qtrue;
+		}
+		if ( *data ) {
+			ri.FS_FreeFile( *data );
+			*data = NULL;
+		}
+	}
+
+	COM_StripExtension( shortname, extensionlessName, sizeof( extensionlessName ) );
+	for ( size_t i = 0; i < ARRAY_LEN( exts ); i++ ) {
+		if ( own[0] && !Q_stricmp( own, exts[i] ) )
+			continue;		// already tried
+		Com_sprintf( name, sizeof( name ), "%s.%s", extensionlessName, exts[i] );
+		*len = ri.FS_ReadFile( name, data );
+		if ( *data && *len > 0 ) {
+			Q_strncpyz( extension, exts[i], extensionSize );
+			return qtrue;
+		}
+		if ( *data ) {
+			ri.FS_FreeFile( *data );
+			*data = NULL;
+		}
+	}
+	*len = 0;
+	return qfalse;
+}
+
 /*
 =================
 Loads any of the supported image types into a cannonical

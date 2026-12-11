@@ -4,6 +4,12 @@ What changed in OpenJK-rpmod from version to version, newest first. What each fe
 
 OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the changes OpenJK itself made, see [its changelog](https://github.com/JACoders/OpenJK/blob/master/CHANGELOG.md).
 
+## 0.10.7 - in progress
+
+- [Added] `Skins load in the background`. Someone joining with a skin you haven't loaded yet, or changing to one, no longer freezes your game while its textures load: they're read and prepared on another thread and show a moment later, the model plain grey meanwhile. A player's 4096 skin froze the game a third of a second; now it's a few milliseconds. The loading screen still loads everything at once. `r_asyncImages 0` puts back the old way; `r_imageLoadTimes 1` prints what each texture cost. In both renderers; needs the release's renderer DLLs.
+- [Changed] `Model textures at most 2048`. A skin's or a model's texture bigger than 2048 is halved until it fits (`r_modelTextureMax`, 0 for no limit): a 4096 texture takes as much memory as sixteen of 1024, for detail seldom on screen, in a game with little memory to spare. The Vulkan renderer already stopped at 2048, but squeezed bigger ones in one go, grainy; they're halved step by step now, sharper. Needs the release's renderer DLLs.
+- [Fixed] `Broken textures`. A skin with a broken TGA in it no longer drops you from the server when it loads: it's left out, as a broken JPG or PNG is. A broken JPG could crash the game.
+
 ## 0.10.6 - Dec 7th 2026
 
 - [Added] `Chat Box: Telepathy tab`. Telepathy has a tab of its own after Tells (with all tabs shown, it's there by itself; else turn it on in the gear), and what you type there is thought to the mind you're linked with, as `/telepathy say` does (with no link, the tab says so). The chat log keeps telepathy apart too, with its own toggle. From players' feedback.

@@ -319,6 +319,10 @@ The console commands, keys and settings this client adds. What each feature does
 - `cl_lookLean <0-4>` how far players lean back and forward with their look (2; 1 as the game does it)
 - `r_spriteLights <0-4>` how much a saber's or a fire's light reaches the map's grass and bushes (surface sprites), with the Vulkan renderer (0.7; 0 none)
 - `r_maxChunks <n>` how many debris pieces (a burnt body's, a broken crate's) are drawn at once (96; 0 draws all), in both renderers
+- `r_asyncImages 0|1` model textures (skins) asked for after the loading screen load in the background instead of freezing the game (1), in both renderers
+- `r_asyncUploadMs <n>` the most milliseconds a frame spends finishing textures loaded in the background (4)
+- `r_modelTextureMax <n>` a model's textures are halved until no side is bigger (2048; 0 no limit)
+- `r_imageLoadTimes 1` prints each model texture's size and how long it took to read, prepare and upload
 
 - `rpc_removeExtraColorsInConsole 0` shows RPMod's extra colors in the console
 - `rpc_chatRangeConsole_mode <0-3>`, `rpc_chatRangeConsole_min`, `rpc_chatRangeConsole_max`, `rpc_chatRangeConsole_alpha` set the chat range in the console
