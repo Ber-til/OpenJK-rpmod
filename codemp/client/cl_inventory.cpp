@@ -140,7 +140,7 @@ static struct {
 	qboolean	lookEngine;		// its engine placed by hand: where, its jet's pitch and yaw, two glows apart, size
 	float		engineOrg[3], enginePitch, engineYaw, engineSpread, engineSize;
 
-	// a ship's fitting (C1B3R's /v2/space/fit): its slots, what's fitted, the components carried
+	// a ship's gear (C1B3R's /v2/space/fit): its slots, what's fitted, the components carried
 	qboolean	fitting;
 	int			fitOf;			// the ship (item id) the fitting below is
 	int			fitSlot;		// the slot picked, -1 none
@@ -153,6 +153,8 @@ static struct {
 	struct { char key[16]; float base, fitted; } fitStat[16];
 	int			numStats;
 	float		fitBudget[4];	// mass, its limit, energy drawn, energy there
+	char		fitLacks[4][16];	// the slots empty that it needs: reactor, engine (no launch), booster, shield
+	int			numLacks;
 
 	qboolean	mapping;		// a ship's page shows its map (RPMod admins)
 	int			mapOf;			// the ship (item id) its map was asked for
@@ -412,7 +414,7 @@ void CL_Inventory_Frame( void ) {
 	}
 	if ( HTTP_Poll( &invFitHttp ) ) {
 		if ( invFitHttp.status == 200 && !strncmp( invFitHttp.answer, "ok", 2 ) ) {
-			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = 0;
+			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = inv.numLacks = 0;
 			for ( const char *l = strchr( invFitHttp.answer, '\n' ); l; l = strchr( l, '\n' ) ) {
 				char line[512], *f[10];
 				int n = 0;
@@ -458,6 +460,8 @@ void CL_Inventory_Frame( void ) {
 					g.damage = (float)atof( f[3] );
 					g.refire = (float)atof( f[4] );
 					g.ammo = atoi( f[5] );
+				} else if ( !strcmp( f[0], "lacks" ) && n >= 2 && inv.numLacks < (int)ARRAY_LEN( inv.fitLacks ) ) {
+					Q_strncpyz( inv.fitLacks[inv.numLacks++], f[1], sizeof( inv.fitLacks[0] ) );
 				} else if ( !strcmp( f[0], "live" ) && n >= 2 ) {
 					CL_Space_Refit( f[1] );		// docked in it: it flies by the new numbers from now
 				}
@@ -1190,7 +1194,7 @@ static void INV_Fit( int item, const char *action, const char *slot, int compone
 }
 
 static const char *INV_StatName( const char *key ) {
-	static const char *names[][2] = { { "hull", "Hull" }, { "shield", "Shield" }, { "shieldRegen", "Shield regen" }, { "maxSpeed", "Speed" },
+	static const char *names[][2] = { { "hull", "Hull" }, { "armor", "Armor %" }, { "shield", "Shield" }, { "shieldRegen", "Shield regen" }, { "maxSpeed", "Speed" },
 		{ "accel", "Acceleration" }, { "turnRate", "Turning" }, { "boost", "Boost" }, { "boostTime", "Boost time" }, { "damage", "Damage" },
 		{ "refire", "Refire (ms)" }, { "heatShots", "Shots till hot" }, { "hyperTime", "Jump time %" } };
 
@@ -1210,7 +1214,7 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 		INV_Fit( it->id, "list", NULL, 0 );
 	}
 	if ( !inv.numSlots ) {
-		INV_Text( x, y + 2, w, invFitHttp.state == HTTP_BUSY ? "Asking C1B3R..." : "No fitting known", ivDim, inv.font, IV_TEXT, qfalse );
+		INV_Text( x, y + 2, w, invFitHttp.state == HTTP_BUSY ? "Asking C1B3R..." : "No gear known", ivDim, inv.font, IV_TEXT, qfalse );
 		return;
 	}
 	{
@@ -1242,7 +1246,7 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 		const char *takes = !strcmp( slot, "weapon2" ) ? "weapon" : slot;		// the second weapon slot takes weapons
 		int shown = 0;
 
-		INV_Text( x, y, w - 84, !strcmp( slot, "weapon2" ) ? "Fit into Weapon 2 (the right mouse button):" : va( "Fit into the %s:", slot ),
+		INV_Text( x, y, w - 84, !strcmp( slot, "weapon2" ) ? "Put in Weapon 2 (the right mouse button):" : va( "Put in the %s:", slot ),
 			ivYellow, inv.font, IV_SMALL, qfalse );
 		if ( inv.fitCompId[inv.fitSlot] && INV_Button( x + w - 80, y - 2, 80, "Take it out", qfalse, qtrue ) ) {
 			INV_Fit( it->id, "unfit", slot, 0 );
@@ -1270,6 +1274,19 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
 		return;
 	}
+	// what it can't do for an empty slot
+	if ( inv.numLacks ) {
+		std::string lacks;
+
+		for ( int i = 0; i < inv.numLacks; i++ ) {
+			const char *k = inv.fitLacks[i];
+
+			lacks += va( "%s%s", i ? "; " : "", !strcmp( k, "reactor" ) ? "no reactor: it can't launch" : !strcmp( k, "engine" ) ? "no engine: it can't launch"
+				: !strcmp( k, "booster" ) ? "no booster: no boost" : !strcmp( k, "shield" ) ? "no shield generator: no shields" : k );
+		}
+		INV_Text( x, y, w, lacks.c_str(), ivOrange, inv.font, IV_SMALL, qfalse );
+		y += 14;
+	}
 	// what it fires, then what it all makes of it: two columns, the unfitted number and the fitted one
 	if ( !inv.numGuns ) {
 		INV_Text( x, y, w, "Fires nothing: fit a weapon (lasers, ions, torpedoes, missiles)", ivOrange, inv.font, IV_SMALL, qfalse );
@@ -1285,7 +1302,7 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 		INV_Text( x, y, w, fires.c_str(), ivGreen, inv.font, IV_SMALL, qfalse );
 	}
 	y += 14;
-	INV_Text( x, y, w, "Click a slot to fit it. What it flies by, unfitted -> fitted:", ivYellow, inv.font, IV_SMALL, qfalse );
+	INV_Text( x, y, w, "Click a slot to change it. What it flies by, bare -> geared:", ivYellow, inv.font, IV_SMALL, qfalse );
 	y += 14;
 	for ( int i = 0; i < inv.numStats; i++ ) {
 		const auto &st = inv.fitStat[i];
@@ -1630,7 +1647,7 @@ static void INV_DrawDetail( void ) {
 				inv.crewOf = 0;
 				inv.crewScroll = 0;
 			}
-			if ( INV_Button( tx + bw3 + 2, ty, bw3, "Fit", inv.fitting, qtrue ) ) {
+			if ( INV_Button( tx + bw3 + 2, ty, bw3, "Gear", inv.fitting, qtrue ) ) {
 				inv.fitting = (qboolean)!inv.fitting;
 				inv.giving = inv.crewing = inv.looking = qfalse;
 				inv.mapping = qfalse;
@@ -2159,8 +2176,8 @@ static void INV_Inventory_f( void ) {
 		}
 		inv.giveTo = client;
 		INV_Act( "give", "/v2/inv/give", va( ",\"item\":%i,\"client\":%i", atoi( Cmd_Argv( 2 ) ), client ) );
-	} else if ( !Q_stricmp( arg, "fit" ) && Cmd_Argc() >= 3 ) {
-		// a ship's fitting shown; with a slot, a component fitted into it (none: taken out)
+	} else if ( ( !Q_stricmp( arg, "gear" ) || !Q_stricmp( arg, "fit" ) ) && Cmd_Argc() >= 3 ) {
+		// a ship's gear shown; with a slot, a component put in it (none: taken out). fit: its old name
 		const int ship = atoi( Cmd_Argv( 2 ) );
 
 		if ( !inv.open )
@@ -2191,7 +2208,7 @@ static void INV_Inventory_f( void ) {
 		Com_Printf( "usage: " INV_CMD "                       opens your inventory, or closes it\n" );
 		Com_Printf( "       " INV_CMD " staff                 opens it on the staff page (RPMod admins)\n" );
 		Com_Printf( "       " INV_CMD " list                  your items, as last asked\n" );
-		Com_Printf( "       " INV_CMD " fit <ship> [<slot> <component|none>]   a ship's fitting; a component fitted into a slot\n" );
+		Com_Printf( "       " INV_CMD " gear <ship> [<slot> <component|none>]  a ship's gear; a component put in a slot\n" );
 		Com_Printf( "       " INV_CMD " give <item> [client]  to the player you aim at, or that client\n" );
 		Com_Printf( "       " INV_CMD " show|hide <item>      on Inspect, or not\n" );
 	}

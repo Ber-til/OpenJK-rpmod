@@ -1248,7 +1248,8 @@ void CL_Space_LaunchFailed( const char *why ) {
 	if ( !quiet )
 		SP_Message( va( "not done: %s", why ) );
 	// asked to pick which ship of yours: the Inventory, to pick it
-	if ( !Q_stricmpn( why, "Pick", 4 ) && !( Key_GetCatcher() & KEYCATCH_INVENTORY ) )
+	// or told it lacks the gear to fly: there too, to put it in
+	if ( ( !Q_stricmpn( why, "Pick", 4 ) || !Q_stricmpn( why, "It has no", 9 ) ) && !( Key_GetCatcher() & KEYCATCH_INVENTORY ) )
 		Cbuf_AddText( "inventory\n" );
 }
 
@@ -1355,9 +1356,9 @@ static void SP_NoWeapon( int i ) {
 	if ( cls.realtime - sp.noWeaponSaid < 3000 )
 		return;
 	sp.noWeaponSaid = cls.realtime;
-	SP_Message( i == 0 ? "no weapon fitted: Inventory, the ship, Fit..." : sp.ship && sp.ship->numWeapons == 1
+	SP_Message( i == 0 ? "no weapon: Inventory, the ship, Gear" : sp.ship && sp.ship->numWeapons == 1
 		? "nothing for the right mouse button: a second weapon slot's (Weapon 2) isn't filled, or this ship has none"
-		: "no weapon fitted: Inventory, the ship, Fit..." );
+		: "no weapon: Inventory, the ship, Gear" );
 }
 
 static int SP_NearTurret( void );
@@ -2094,7 +2095,9 @@ static void SP_Fly( float dt ) {
 	}
 	// an ion bolt hit us: half the turn, no boost, for a moment
 	const qboolean ionized = (qboolean)( cls.realtime < sp.ionizedUntil );
-	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f && !ionized );
+	// no booster in its gear: no boost at all
+	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f && !ionized
+		&& s->boost > 1.0f && s->boostTime > 0.0f );
 	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
 	float turn = s->turnRate * dt * ( ionized ? 0.5f : 1.0f ), take, target, sideSpeed = 0.0f, moveSpeed = 0.0f;
 
@@ -4302,7 +4305,9 @@ void CL_Space_Draw( void ) {
 		{
 			static const vec4_t boostOn = { 0.9f, 0.75f, 0.3f, 0.9f }, boostOut = { 1.0f, 0.4f, 0.2f, 0.9f };
 
-			if ( SP_Piloting() ) {
+			if ( SP_Piloting() && ( sp.ship->boost <= 1.0f || sp.ship->boostTime <= 0.0f ) ) {
+				WG_TypedText( cx + 124, y - 2, 60, "No booster", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+			} else if ( SP_Piloting() ) {
 				WG_TypedText( cx + 124, y - 2, 60, "Boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
 				SP_Bar( cx + 124, y + 8, 50, 6, sp.boostLeft, sp.boostSpent ? boostOut : boostOn );
 			}
