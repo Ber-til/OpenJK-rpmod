@@ -411,6 +411,12 @@ void CL_HoloMap_Shutdown( void ) {
 	memset( hm.pictures, 0, sizeof( hm.pictures ) );
 }
 
+// a new map: the renderer's shaders are new, so the pictures' handles are someone else's now (the
+// minimap showed another texture, black or nothing). They're found again on disk; a chart being made goes on
+void CL_HoloMap_RendererRestarted( void ) {
+	memset( hm.pictures, 0, sizeof( hm.pictures ) );
+}
+
 static qboolean HM_LumpOk( const dheader_t *h, int lump, int size, int len ) {
 	const int ofs = LittleLong( h->lumps[lump].fileofs ), n = LittleLong( h->lumps[lump].filelen );
 

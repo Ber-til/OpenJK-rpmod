@@ -2583,6 +2583,10 @@ void CL_InitRenderer( void ) {
 	CL_WorldItems_RendererRestarted();
 	CL_MapEditor_WeatherRestarted();
 	CL_Dismember_RendererRestarted();
+	// the minimap's and the Holo Table's map pictures, the datapad's and the chat's pictures
+	CL_HoloTable_RendererRestarted();
+	HTML_PicturesRendererRestarted();
+	CL_Chat_RendererRestarted();
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;
 	g_consoleField.widthInChars = g_console_field_width;
 
