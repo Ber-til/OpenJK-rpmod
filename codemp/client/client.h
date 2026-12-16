@@ -1626,6 +1626,9 @@ void CL_Presets_DrawCharacter( const char *model, const char *saber1, const char
 const char *CL_Presets_CharacterError( void );
 void CL_Presets_FreeCharacter( void );
 void CL_Presets_Frame( void );
+class CGhoul2Info_v;
+void CL_G2_FreeLater( CGhoul2Info_v **g2 );
+void CL_G2_FreeLaterNow( void );
 void CL_Presets_RendererRestarted( void );
 void CL_RenderMenu_Shutdown( void );
 void CL_Update_Frame( void );

@@ -526,8 +526,7 @@ An item's model, turning
 */
 
 static void INV_FreeView( void ) {
-	if ( invView.g2 )
-		re->G2API_CleanGhoul2Models( &invView.g2 );
+	CL_G2_FreeLater( &invView.g2 );		// Launch closes it while its preview is still to be drawn
 	memset( &invView, 0, sizeof( invView ) );
 }
 

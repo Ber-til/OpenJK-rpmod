@@ -492,9 +492,7 @@ static void SP_Register( void ) {
 		spShip_t &s = it.second;
 
 		// a Ghoul2 model (JEDI_Vehicles'): an instance of it; 0 and none without the pack (a stand-in then)
-		if ( s.g2 )
-			re->G2API_CleanGhoul2Models( &s.g2 );
-		s.g2 = NULL;
+		CL_G2_FreeLater( &s.g2 );		// drawn this frame perhaps (our own copy points at it too)
 		s.hModel = 0;
 		if ( s.model.empty() )
 			continue;
@@ -808,7 +806,7 @@ static void SP_ReadContent( const char *answer, int what ) {
 				s.hyperSound.clear();
 				s.sEngine = s.sFlyby = s.sHyper = 0;
 				s.skins.clear();
-				s.g2 = NULL;
+				CL_G2_FreeLater( &s.g2 );	// read anew below (SP_Register): the old one was left behind
 				s.hSkin = 0;
 				s.zMid = 0.0f;
 				s.heatShots = 20.0f; s.heatSeconds = 4.0f; s.heatDelay = 500.0f;

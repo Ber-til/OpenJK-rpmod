@@ -925,10 +925,38 @@ void CL_Presets_FreeCharacter( void ) {
 	memset( &prOther, 0, sizeof( prOther ) );
 }
 
+// the same for every tool: a Ghoul2 instance let go of while the frame is made (a preview closed by its
+// own button, a ship's hull read again) may still be drawn at the frame's end, its surfaces reading its
+// bones then: freed on the next frame, not now (Launch in the Inventory crashed on a .glm ship)
+static CGhoul2Info_v *g2Later[128];
+static int g2NumLater;
+
+void CL_G2_FreeLater( CGhoul2Info_v **g2 ) {
+	if ( !g2 || !*g2 )
+		return;
+	if ( g2NumLater < (int)ARRAY_LEN( g2Later ) ) {
+		g2Later[g2NumLater++] = *g2;
+		*g2 = NULL;
+	} else {
+		re->G2API_CleanGhoul2Models( g2 );
+	}
+}
+
+// those let go of before now freed: the frame they were drawn in is done (or the renderer goes)
+void CL_G2_FreeLaterNow( void ) {
+	while ( g2NumLater > 0 ) {
+		if ( re )
+			re->G2API_CleanGhoul2Models( &g2Later[--g2NumLater] );
+		else
+			g2Later[--g2NumLater] = NULL;
+	}
+}
+
 // before anything's drawn: the models let go of last frame freed
 void CL_Presets_Frame( void ) {
 	while ( prNumDoomed > 0 )
 		re->G2API_CleanGhoul2Models( &prDoomed[--prNumDoomed] );
+	CL_G2_FreeLaterNow();
 	if ( prViewsDue ) {
 		prViewsDue = qfalse;
 		PR_FreeViews();

@@ -2540,6 +2540,7 @@ CL_ShutdownRef
 void CL_Dejarik_Shutdown( void );
 
 static void CL_ShutdownRef( qboolean restarting ) {
+	CL_G2_FreeLaterNow();		// the Ghoul2 instances let go of last frame, while their renderer's here
 	CL_Dejarik_Shutdown();		// its creatures' bodies, before the renderer that holds them goes
 	CL_HoloTable_Shutdown();	// the Holo Table's map pictures
 	CL_Vision_RendererRestart();
