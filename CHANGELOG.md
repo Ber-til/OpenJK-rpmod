@@ -13,6 +13,7 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Changed] `Model textures at most 2048`. A skin's or a model's texture bigger than 2048 is halved until it fits (`r_modelTextureMax`, 0 for no limit): a 4096 texture takes as much memory as sixteen of 1024, for detail seldom on screen, in a game with little memory to spare. The Vulkan renderer already stopped at 2048, but squeezed bigger ones in one go, grainy; they're halved step by step now, sharper. Needs the release's renderer DLLs.
 - [Fixed] `Broken textures`. A skin with a broken TGA in it no longer drops you from the server when it loads: it's left out, as a broken JPG or PNG is. A broken JPG could crash the game.
 - [Fixed] `Minimap after a map change`. Back on a map you'd been on before, the minimap no longer goes empty, black or shows some other texture: its picture is looked up again on each map, as are the Holo Table's fonts and map pictures, the datapad's web pictures and the chat's pictures, which could go wrong the same way.
+- [Fixed] `Moving parts on Vulkan`. With `r_vbo_models 1`, an MD3 whose shader moves its vertices (`deformVertexes`: parts sliding out and back, swaying, bulging) stood still; a worn holster model, a prop or anything else. Its colour pulses played, its movement didn't. Those surfaces, and MD3s animated in their frames, are now drawn the way they are with the setting off.
 
 ## 0.10.6 - Dec 7th 2026
 
