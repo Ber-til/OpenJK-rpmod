@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "tr_local.h"
 #include "../rd-common/tr_common.h"
 #include "glext.h"
+#include "../rd-common/tr_image_async.h"
 
 #include <map>
 
@@ -98,7 +99,7 @@ void GL_TextureMode( const char *string ) {
 					 R_Images_StartIteration();
 	while ( (glt   = R_Images_GetNextIteration()) != NULL)
 	{
-		if ( glt->mipmap ) {
+		if ( glt->mipmap && !glt->asyncBorrowed ) {	// OpenJK-rpmod: a borrowed texnum is the grey placeholder's
 			GL_Bind (glt);
 			qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter_min);
 			qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max);
@@ -555,7 +556,8 @@ static void R_Images_DeleteImageContents( image_t *pImage )
 	assert(pImage);	// should never be called with NULL
 	if (pImage)
 	{
-		qglDeleteTextures( 1, &pImage->texnum );
+		if ( !pImage->asyncBorrowed )	// OpenJK-rpmod: a texture still loading shows the grey placeholder's texnum
+			qglDeleteTextures( 1, &pImage->texnum );
 		Z_Free(pImage);
 	}
 }
@@ -563,6 +565,76 @@ static void R_Images_DeleteImageContents( image_t *pImage )
 
 
 
+
+/*
+===============
+R_UploadFormat
+
+The internal format Upload32 picks for an image with (samples 4) or without (3) alpha
+===============
+*/
+static int R_UploadFormat( int samples, qboolean isLightmap, qboolean allowTC )
+{
+	if ( samples == 3 )
+	{
+		if ( glConfig.textureCompression == TC_S3TC && allowTC )
+		{
+			return GL_RGB4_S3TC;
+		}
+		else if ( glConfig.textureCompression == TC_S3TC_DXT && allowTC )
+		{	// Compress purely color - no alpha
+			if ( r_texturebits->integer == 16 ) {
+				return GL_COMPRESSED_RGB_S3TC_DXT1_EXT;	//this format cuts to 16 bit
+			}
+			else {//if we aren't using 16 bit then, use 32 bit compression
+				return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+			}
+		}
+		else if ( isLightmap && r_texturebitslm->integer > 0 )
+		{
+			int lmBits = r_texturebitslm->integer & 0x30; // 16 or 32
+			// Allow different bit depth when we are a lightmap
+			if ( lmBits == 16 )
+				return GL_RGB5;
+			else
+				return GL_RGB8;
+		}
+		else if ( r_texturebits->integer == 16 )
+		{
+			return GL_RGB5;
+		}
+		else if ( r_texturebits->integer == 32 )
+		{
+			return GL_RGB8;
+		}
+		else
+		{
+			return 3;
+		}
+	}
+
+	if ( glConfig.textureCompression == TC_S3TC_DXT && allowTC)
+	{	// Compress both alpha and color
+		return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+	}
+	else if ( r_texturebits->integer == 16 )
+	{
+		return GL_RGBA4;
+	}
+	else if ( r_texturebits->integer == 32 )
+	{
+		return GL_RGBA8;
+	}
+	return 4;
+}
+
+// OpenJK-rpmod: the most a models/ texture's side may be (r_modelTextureMax), else 0
+static int R_ModelTextureMax( const char *name )
+{
+	if ( r_modelTextureMax && r_modelTextureMax->integer > 0 && name && !Q_stricmpn( name, "models/", 7 ) )
+		return r_modelTextureMax->integer;
+	return 0;
+}
 
 /*
 ===============
@@ -577,7 +649,7 @@ static void Upload32( unsigned *data,
 						 qboolean isLightmap,
 						 qboolean allowTC,
 						 int *pformat,
-						 word *pUploadWidth, word *pUploadHeight, bool bRectangle = false )
+						 word *pUploadWidth, word *pUploadHeight, bool bRectangle = false, int maxSize = 0 )
 {
 	GLuint uiTarget = GL_TEXTURE_2D;
 	if ( bRectangle )
@@ -622,6 +694,16 @@ static void Upload32( unsigned *data,
 			height >>= 1;
 		}
 
+		// OpenJK-rpmod: model textures capped (r_modelTextureMax): a 4096 skin costs 16 times a 1024 one
+		// in memory and in the time it freezes the game loading, for detail seldom on screen
+		if ( maxSize > 0 ) {
+			while ( ( width > maxSize || height > maxSize ) && ( width > 1 || height > 1 ) ) {
+				R_MipMap( (byte *)data, width, height );
+				width = width > 1 ? width >> 1 : 1;
+				height = height > 1 ? height >> 1 : 1;
+			}
+		}
+
 		//
 		// scan the texture for each channel's max values
 		// and verify if the alpha channel is being used or not
@@ -651,62 +733,7 @@ static void Upload32( unsigned *data,
 		}
 
 		// select proper internal format
-		if ( samples == 3 )
-		{
-			if ( glConfig.textureCompression == TC_S3TC && allowTC )
-			{
-				*pformat = GL_RGB4_S3TC;
-			}
-			else if ( glConfig.textureCompression == TC_S3TC_DXT && allowTC )
-			{	// Compress purely color - no alpha
-				if ( r_texturebits->integer == 16 ) {
-					*pformat = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;	//this format cuts to 16 bit
-				}
-				else {//if we aren't using 16 bit then, use 32 bit compression
-					*pformat = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-				}
-			}
-			else if ( isLightmap && r_texturebitslm->integer > 0 )
-			{
-				int lmBits = r_texturebitslm->integer & 0x30; // 16 or 32
-				// Allow different bit depth when we are a lightmap
-				if ( lmBits == 16 )
-					*pformat = GL_RGB5;
-				else
-					*pformat = GL_RGB8;
-			}
-			else if ( r_texturebits->integer == 16 )
-			{
-				*pformat = GL_RGB5;
-			}
-			else if ( r_texturebits->integer == 32 )
-			{
-				*pformat = GL_RGB8;
-			}
-			else
-			{
-				*pformat = 3;
-			}
-		}
-		else if ( samples == 4 )
-		{
-			if ( glConfig.textureCompression == TC_S3TC_DXT && allowTC)
-			{	// Compress both alpha and color
-				*pformat = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-			}
-			else if ( r_texturebits->integer == 16 )
-			{
-				*pformat = GL_RGBA4;
-			}
-			else if ( r_texturebits->integer == 32 )
-			{
-				*pformat = GL_RGBA8;
-			}
-			else
-			{
-				*pformat = 4;
-			}
-		}
+		*pformat = R_UploadFormat( samples, isLightmap, allowTC );
 
 		*pUploadWidth = width;
 		*pUploadHeight = height;
@@ -833,6 +860,10 @@ void R_Images_DeleteImage(image_t *pImage)
 void R_Images_Clear(void)
 {
 	image_t *pImage;
+
+	// OpenJK-rpmod: the images go: nothing may still be loading into them
+	R_AsyncImages_Stop();
+
 	//	int iNumImages =
 					  R_Images_StartIteration();
 	while ( (pImage = R_Images_GetNextIteration()) != NULL)
@@ -871,6 +902,9 @@ void RE_RegisterImages_Info_f( void )
 qboolean RE_RegisterImages_LevelLoadEnd(void)
 {
 	ri.Printf( PRINT_DEVELOPER, S_COLOR_RED "RE_RegisterImages_LevelLoadEnd():\n");
+
+	// OpenJK-rpmod: nothing may still be loading in the background into an image dumped here
+	R_AsyncImages_Finish();
 
 //	int iNumImages = AllocatedImages.size();	// more for curiosity, really.
 
@@ -1051,7 +1085,7 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 								allowTC,
 								&image->internalFormat,
 								&image->width,
-								&image->height, bRectangle );
+								&image->height, bRectangle, R_ModelTextureMax( name ) );
 
 	qglTexParameterf( uiTarget, GL_TEXTURE_WRAP_S, glWrapClampMode );
 	qglTexParameterf( uiTarget, GL_TEXTURE_WRAP_T, glWrapClampMode );
@@ -1070,6 +1104,244 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 	}
 
 	return image;
+}
+
+
+// OpenJK-rpmod: com_loadTimes: the textures loaded at once while a map loads, and what they cost
+static int	s_regImages, s_regImageMs, s_regAsyncImages, s_regAsyncMs;
+
+void R_LoadTimes_Images( void )
+{
+	if ( s_regImages && ri.Cvar_VariableIntegerValue( "com_loadTimes" ) )
+		ri.Printf( PRINT_ALL, "renderer: %d textures loaded at once: %d ms\n", s_regImages, s_regImageMs );
+	s_regImages = s_regImageMs = s_regAsyncImages = s_regAsyncMs = 0;
+}
+
+/*
+================================================================================
+OpenJK-rpmod: model textures loading in the background (rd-common/tr_image_async.h)
+
+A model texture asked for once the loading screen is over (a player joining with a new skin, the deferred
+players loading, a preview) is read here, queued for the worker, and given back at once as an image showing
+the grey placeholder's texture. Between frames R_AsyncImages_Frame gives it its own texture, uploaded from
+the mip chain the worker prepared.
+================================================================================
+*/
+
+void rygCompress( unsigned char *dst, unsigned char *src, int w, int h );	// tr_dxt.cpp
+int rygCompressedSize( int w, int h );
+
+static PFNGLCOMPRESSEDTEXIMAGE2DARBPROC qglCompressedTexImage2DARB_rpmod;
+static qboolean s_asyncCompressReady;
+
+#define ASYNC_ALLOW_TC	1		// job->rendererFlags: allowTC
+#define ASYNC_REGISTRATION_PENDING	48	// most textures queued or being prepared at once while a map loads
+
+static void R_AsyncFreeFile( void *fileData )
+{
+	ri.FS_FreeFile( fileData );
+}
+
+// the DXT path: the worker compresses, and the texture goes up as it is
+static qboolean R_AsyncCanCompress( void )
+{
+	if ( !s_asyncCompressReady ) {
+		s_asyncCompressReady = qtrue;
+		qglCompressedTexImage2DARB_rpmod = (PFNGLCOMPRESSEDTEXIMAGE2DARBPROC)ri.GL_GetProcAddress( "glCompressedTexImage2DARB" );
+		if ( qglCompressedTexImage2DARB_rpmod ) {
+			// stb_dxt fills its tables on its first block: here, on the main thread, before the worker can
+			byte block[4 * 4 * 4], out[16];
+			memset( block, 128, sizeof( block ) );
+			rygCompress( out, block, 4, 4 );
+		}
+	}
+	return qglCompressedTexImage2DARB_rpmod ? qtrue : qfalse;
+}
+
+// While a map loads, every mipmapped texture (the loading screen's own pictures aren't); after, a model's
+static qboolean R_AsyncWanted( const char *name, qboolean mipmap )
+{
+	if ( !r_asyncImages || !r_asyncImages->integer || !tr.asyncGreyImage || !mipmap || name[0] == '*' )
+		return qfalse;
+	if ( tr.asyncImagesAllowed )
+		return !Q_stricmpn( name, "models/", 7 ) ? qtrue : qfalse;
+	return tr.registered;
+}
+
+// *loadNow: the file's header couldn't be read, so it's loaded the usual way to find out what it is
+static image_t *R_QueueAsyncImage( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, qboolean *loadNow )
+{
+	const int start = ri.Milliseconds();
+	void *fileData;
+	int fileLen;
+	char extension[8];
+	int expectedWidth, expectedHeight;
+
+	*loadNow = qfalse;
+	if ( strlen( name ) >= MAX_QPATH )
+		return NULL;
+	if ( !R_ReadImageFile( name, &fileData, &fileLen, extension, sizeof( extension ) ) )
+		return NULL;		// as R_LoadImage finding nothing
+
+	// what R_FindImageFile refuses, refused at once as it was (from the header: decoding is the worker's)
+	if ( !R_ProbeImageSize( extension, (const byte *)fileData, fileLen, &expectedWidth, &expectedHeight ) ) {
+		ri.FS_FreeFile( fileData );
+		*loadNow = qtrue;
+		return NULL;
+	}
+	if ( ( expectedWidth & ( expectedWidth - 1 ) ) || ( expectedHeight & ( expectedHeight - 1 ) ) ) {
+		ri.Printf( PRINT_ALL, "Refusing to load non-power-2-dims(%d,%d) pic \"%s\"...\n", expectedWidth, expectedHeight, name );
+		ri.FS_FreeFile( fileData );
+		return NULL;
+	}
+
+	asyncImageJob_t *job = RI_AsyncImage_NewJob();
+	if ( !job ) {
+		ri.FS_FreeFile( fileData );
+		return NULL;
+	}
+
+	image_t *image = (image_t *)Z_Malloc( sizeof( image_t ), TAG_IMAGE_T, qtrue );
+	image->texnum = tr.asyncGreyImage->texnum;
+	image->asyncLoading = true;
+	image->asyncBorrowed = true;
+	image->iLastLevelUsedOn = RE_RegisterMedia_GetLevel();
+	image->mipmap = !!mipmap;
+	image->allowPicmip = !!allowPicmip;
+	image->width = tr.asyncGreyImage->width;
+	image->height = tr.asyncGreyImage->height;
+	image->internalFormat = tr.asyncGreyImage->internalFormat;
+	image->wrapClampMode = glWrapClampMode;
+	Q_strncpyz( image->imgName, GenerateImageMappingName( name ), sizeof( image->imgName ) );
+	AllocatedImages[ image->imgName ] = image;
+
+	job->image = image;
+	Q_strncpyz( job->name, name, sizeof( job->name ) );
+	Q_strncpyz( job->extension, extension, sizeof( job->extension ) );
+	job->fileData = fileData;
+	job->fileLen = fileLen;
+	job->picmip = allowPicmip ? r_picmip->integer : 0;
+	job->maxSize = glConfig.maxTextureSize;
+	if ( R_ModelTextureMax( name ) > 0 && ( job->maxSize <= 0 || R_ModelTextureMax( name ) < job->maxSize ) )
+		job->maxSize = R_ModelTextureMax( name );
+	job->mipmap = qtrue;
+	job->simpleMipMaps = r_simpleMipMaps->integer ? qtrue : qfalse;
+	job->colorMipLevels = r_colorMipLevels->integer ? qtrue : qfalse;
+	// Upload32's R_LightScaleTexture for a mipmapped image, as one table
+	job->lightScale = qtrue;
+	for ( int i = 0; i < 256; i++ ) {
+		if ( glConfig.deviceSupportsGamma || glConfigExt.doGammaCorrectionWithShaders )
+			job->light[i] = s_intensitytable[i];
+		else
+			job->light[i] = s_gammatable[s_intensitytable[i]];
+	}
+	// DXT5 where Upload32 would ask the driver for it (the driver compressing a big texture is slow);
+	// anything else goes up uncompressed and the driver does as before
+	if ( glConfig.textureCompression == TC_S3TC_DXT && allowTC && R_AsyncCanCompress() ) {
+		job->compress = rygCompress;
+		job->compressedSize = rygCompressedSize;
+		job->compressAlpha = qtrue;
+		job->compressOpaque = r_texturebits->integer != 16 ? qtrue : qfalse;
+	}
+	job->rendererFlags = allowTC ? ASYNC_ALLOW_TC : 0;
+	job->expectedWidth = expectedWidth;
+	job->expectedHeight = expectedHeight;
+	job->readMs = ri.Milliseconds() - start;
+
+	RI_AsyncImage_Queue( job, R_AsyncFreeFile );
+	return image;
+}
+
+// a prepared texture: its own texnum, every level uploaded
+static void R_AsyncImageDone( asyncImageJob_t *job )
+{
+	image_t *image = (image_t *)job->image;
+	const int start = ri.Milliseconds();
+
+	image->asyncLoading = false;
+	if ( !job->ok ) {
+		// stays the grey placeholder (asyncBorrowed), as a broken texture would have been missing
+		ri.Printf( PRINT_WARNING, "Couldn't load %s: %s\n", job->name, job->err );
+		return;
+	}
+
+	const int format = R_UploadFormat( job->hasAlpha ? 4 : 3, qfalse, ( job->rendererFlags & ASYNC_ALLOW_TC ) ? qtrue : qfalse );
+
+	image->texnum = 1024 + giTextureBindNum++;
+	image->asyncBorrowed = false;
+	image->internalFormat = job->compressed ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT : format;
+	image->width = job->width;
+	image->height = job->height;
+
+	if ( qglActiveTextureARB ) {
+		GL_SelectTexture( 0 );
+	}
+	GL_Bind( image );
+
+	for ( int level = 0; level < job->numLevels; level++ ) {
+		const byte *pixels = job->data + job->levelOffset[level];
+		if ( job->compressed )
+			qglCompressedTexImage2DARB_rpmod( GL_TEXTURE_2D, level, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+				job->levelWidth[level], job->levelHeight[level], 0, job->levelSize[level], pixels );
+		else
+			qglTexImage2D( GL_TEXTURE_2D, level, format, job->levelWidth[level], job->levelHeight[level], 0,
+				GL_RGBA, GL_UNSIGNED_BYTE, pixels );
+	}
+
+	qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter_min );
+	qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max );
+	if ( r_ext_texture_filter_anisotropic->integer > 1 && glConfig.maxTextureFilterAnisotropy > 0 )
+	{
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value );
+	}
+	qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, image->wrapClampMode );
+	qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, image->wrapClampMode );
+
+	qglBindTexture( GL_TEXTURE_2D, 0 );
+	glState.currenttextures[glState.currenttmu] = 0;	//mark it not bound
+
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer && !Q_stricmpn( job->name, "models/", 7 ) ) {
+		ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d%s, read %d ms, prepared %d ms, waited %d ms, uploaded %d ms\n",
+			job->name, job->sourceWidth, job->sourceHeight, job->width, job->height, job->compressed ? " DXT5" : "",
+			job->readMs, job->prepareMs, RI_AsyncImage_Milliseconds() - job->queuedAt - job->prepareMs, ri.Milliseconds() - start );
+	}
+}
+
+void R_AsyncImages_Frame( void )
+{
+	if ( !RI_AsyncImage_Count() )
+		return;
+	R_IssuePendingRenderCommands();
+	RI_AsyncImage_Take( r_asyncUploadMs ? r_asyncUploadMs->integer : 4, R_AsyncImageDone );
+}
+
+// the end of a map's registration: every texture still being prepared is finished now
+void R_AsyncImages_EndRegistration( void )
+{
+	const int start = ri.Milliseconds();
+	const int n = RI_AsyncImage_Count() ? RI_AsyncImage_Finish( R_AsyncImageDone ) : 0;
+	if ( s_regAsyncImages && ri.Cvar_VariableIntegerValue( "com_loadTimes" ) )
+		ri.Printf( PRINT_ALL, "renderer: %d textures prepared in the background (read and queued: %d ms), the last %d finished at the end: %d ms\n",
+			s_regAsyncImages, s_regAsyncMs, n, ri.Milliseconds() - start );
+}
+
+void R_AsyncImages_Finish( void )
+{
+	if ( !RI_AsyncImage_Count() )
+		return;
+	const int n = RI_AsyncImage_Finish( R_AsyncImageDone );
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer )
+		ri.Printf( PRINT_ALL, "%d textures loading in the background finished at once\n", n );
+}
+
+void R_AsyncImages_Stop( void )
+{
+	const int n = RI_AsyncImage_Count();
+	RI_AsyncImage_Stop();
+	if ( n && r_imageLoadTimes && r_imageLoadTimes->integer )
+		ri.Printf( PRINT_ALL, "%d textures loading in the background thrown away\n", n );
+	qglCompressedTexImage2DARB_rpmod = NULL;
+	s_asyncCompressReady = qfalse;
 }
 
 /*
@@ -1102,6 +1374,25 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 		return image;
 	}
 
+	// OpenJK-rpmod: a texture loads in the background: any while a map loads, a model's after
+	if ( R_AsyncWanted( name, mipmap ) ) {
+		const int findStart = ri.Milliseconds();
+		qboolean loadNow;
+		image = R_QueueAsyncImage( name, mipmap, allowPicmip, allowTC, glWrapClampMode, &loadNow );
+		if ( !loadNow ) {
+			if ( image && !tr.asyncImagesAllowed ) {
+				s_regAsyncImages++;
+				s_regAsyncMs += ri.Milliseconds() - findStart;
+				// what's finished goes up now, and the queue is kept short: the files and prepared textures of a
+				// whole map waiting at once took hundreds of MB of a 32-bit game
+				RI_AsyncImage_Throttle( ASYNC_REGISTRATION_PENDING, R_AsyncImageDone );
+			}
+			return image;
+		}
+	}
+
+	const int loadStart = ri.Milliseconds();
+
 	//
 	// load the pic from disk
 	//
@@ -1121,6 +1412,14 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 
 	image = R_CreateImage( ( char * ) name, pic, width, height, GL_RGBA, mipmap, allowPicmip, allowTC, glWrapClampMode );
 	Z_Free( pic );
+	if ( !tr.asyncImagesAllowed ) {
+		s_regImages++;
+		s_regImageMs += ri.Milliseconds() - loadStart;
+	}
+	if ( r_imageLoadTimes && r_imageLoadTimes->integer && !Q_stricmpn( name, "models/", 7 ) ) {
+		ri.Printf( PRINT_ALL, "%s: %dx%d -> %dx%d, loaded at once in %d ms\n", name, width, height,
+			image ? image->width : 0, image ? image->height : 0, ri.Milliseconds() - loadStart );
+	}
 	return image;
 }
 
@@ -1318,6 +1617,16 @@ void R_CreateBuiltinImages( void ) {
 	tr.whiteImage = R_CreateImage("*white", (byte *)data, 8, 8, GL_RGBA, qfalse, qfalse, qfalse, GL_REPEAT);
 
 	tr.screenImage = R_CreateImage("*screen", (byte *)data, 8, 8, GL_RGBA, qfalse, qfalse, qfalse, GL_REPEAT );
+
+	// OpenJK-rpmod: what a model texture loading in the background shows meanwhile (mipmapped, like them)
+	memset( data, 128, sizeof( data ) );
+	for ( x = 0; x < DEFAULT_SIZE; x++ ) {
+		for ( y = 0; y < DEFAULT_SIZE; y++ ) {
+			data[y][x][3] = 255;
+		}
+	}
+	tr.asyncGreyImage = R_CreateImage( "*asyncGrey", (byte *)data, 8, 8, GL_RGBA, qtrue, qfalse, qfalse, GL_REPEAT );
+	memset( data, 255, sizeof( data ) );
 
 	// Create the scene glow image. - AReis
 	tr.screenGlow = 1024 + giTextureBindNum++;

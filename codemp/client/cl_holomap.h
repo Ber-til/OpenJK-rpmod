@@ -42,4 +42,5 @@ qboolean	CL_HoloMap_WantLocal( const char *map, float sliceZ, holoMapView_t *out
 void		CL_HoloMap_Frame( void );		// some of the charting
 void		CL_HoloMap_Init( void );
 void		CL_HoloMap_Shutdown( void );
+void		CL_HoloMap_RendererRestarted( void );
 int			CL_HoloMap_List( char names[][MAX_QPATH], int max );	// the installed maps

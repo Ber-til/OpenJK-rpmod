@@ -416,7 +416,9 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 		// don't add third_person objects if not viewing through a portal
 		if ( !personalModel ) {
 #ifdef USE_VBO_MDV
-			if ( vk.vboMdvActive ) 
+			// the buffer holds one frame, as it is: a shader moving the vertices (deformVertexes)
+			// or a model animated in its frames is drawn from the CPU, or it'd stand still
+			if ( vk.vboMdvActive && !shader->numDeforms && model->numFrames == 1 )
 				R_AddDrawSurf( (surfaceType_t *)&model->vboSurfaces[i], shader, fogNum, qfalse );
 			else
 #endif

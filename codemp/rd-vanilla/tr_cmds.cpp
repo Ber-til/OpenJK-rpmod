@@ -411,6 +411,9 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		R_SetGammaCorrectionLUT();
 	}
 
+	// OpenJK-rpmod: model textures loaded in the background get their own texture, a few ms' worth a frame
+	R_AsyncImages_Frame();
+
 	// check for errors
 	if ( !r_ignoreGLErrors->integer ) {
 		R_IssuePendingRenderCommands();

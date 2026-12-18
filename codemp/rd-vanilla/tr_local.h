@@ -157,6 +157,10 @@ typedef struct image_s {
 
 	short		iLastLevelUsedOn;
 
+	// OpenJK-rpmod: model textures loading in the background (tr_image_async.h)
+	bool		asyncLoading;		// still loading
+	bool		asyncBorrowed;		// texnum is tr.asyncGreyImage's (loading, or it failed): never deleted through this image
+
 } image_t;
 
 //===============================================================================
@@ -1017,6 +1021,8 @@ typedef struct trGlobals_s {
 	int						frameSceneNum;	// zeroed at RE_BeginFrame
 
 	qboolean				worldMapLoaded;
+	qboolean				asyncImagesAllowed;	// OpenJK-rpmod: registration has ended, model textures may load in the background
+	image_t					*asyncGreyImage;	// what a texture loading in the background shows meanwhile
 	world_t					*world;
 	char					worldDir[MAX_QPATH];		// ie: maps/tim_dm2 (copy of world_t::name sans extension but still includes the path)
 
@@ -1161,6 +1167,12 @@ struct glconfigExt_t
 int		 R_Images_StartIteration(void);
 image_t *R_Images_GetNextIteration(void);
 void	 R_Images_Clear(void);
+// OpenJK-rpmod: model textures loading in the background
+void	R_AsyncImages_Frame( void );			// finishes some between frames
+void	R_LoadTimes_Images( void );				// com_loadTimes: prints the textures loaded at once since the last call
+void	R_AsyncImages_Finish( void );			// finishes them all now
+void	R_AsyncImages_EndRegistration( void );	// a map's registration is over: finishes them all now
+void	R_AsyncImages_Stop( void );				// throws them away and stops the worker
 void	 R_Images_DeleteLightMaps(void);
 void	 R_Images_DeleteImage(image_t *pImage);
 
@@ -1314,6 +1326,10 @@ extern	cvar_t	*r_mapOverBrightBits;
 
 extern	cvar_t	*r_debugSurface;
 extern	cvar_t	*r_simpleMipMaps;
+extern	cvar_t	*r_asyncImages;					// OpenJK-rpmod: textures load on other threads (a map's while it loads, skins mid-game)
+extern	cvar_t	*r_asyncUploadMs;				// most milliseconds a frame spends finishing them
+extern	cvar_t	*r_modelTextureMax;				// models/ textures halved until no side is larger (0: no cap)
+extern	cvar_t	*r_imageLoadTimes;				// prints each model texture's load times
 
 extern	cvar_t	*r_showImages;
 extern	cvar_t	*r_debugSort;

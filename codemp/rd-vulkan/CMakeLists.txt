@@ -113,6 +113,8 @@ set(MPVulkanRendererRdCommonFiles
 	"${MPDir}/rd-common/tr_image_jpg.cpp"
 	"${MPDir}/rd-common/tr_image_tga.cpp"
 	"${MPDir}/rd-common/tr_image_png.cpp"
+	"${MPDir}/rd-common/tr_image_async.cpp"
+	"${MPDir}/rd-common/tr_image_async.h"
 	"${MPDir}/rd-common/tr_noise.cpp"
 	"${MPDir}/rd-common/tr_public.h"
 	"${MPDir}/rd-common/tr_types.h")
@@ -224,3 +226,9 @@ set_property(TARGET ${MPVulkanRenderer} APPEND PROPERTY COMPILE_OPTIONS ${OPENJK
 set_target_properties(${MPVulkanRenderer} PROPERTIES INCLUDE_DIRECTORIES "${MPVulkanRendererIncludeDirectories}")
 set_target_properties(${MPVulkanRenderer} PROPERTIES PROJECT_LABEL "MP Vulkan Renderer")
 target_link_libraries(${MPVulkanRenderer} ${MPVulkanRendererLibraries})
+
+# OpenJK-rpmod: model textures load on a worker thread (rd-common/tr_image_async.cpp)
+if(NOT WIN32)
+	find_package(Threads REQUIRED)
+	target_link_libraries(${MPVulkanRenderer} ${CMAKE_THREAD_LIBS_INIT})
+endif()

@@ -97,6 +97,7 @@ typedef struct {
 	char			path[MAX_QPATH];
 	qhandle_t		model;
 	CGhoul2Info_v	*g2;
+	int				frames;			// an MD3's frames, looped when it has more than one
 	qboolean		ok;
 } hsModel_t;
 
@@ -127,6 +128,7 @@ static httpRequest_t hsViewHttp, hsGetHttp, hsSetHttp;
 static int hsDrawClient = -1;	// whose the items drawn now are (their saber's hilt), -1 your own
 static int hsViewFor = -1;
 static cvar_t *cl_holster;
+static cvar_t *cl_holsterAnimFps;
 
 /*
 ===============================================================================
@@ -149,8 +151,15 @@ static hsModel_t *HS_Model( const char *path ) {
 	memset( m, 0, sizeof( *m ) );
 	Q_strncpyz( m->path, path, sizeof( m->path ) );
 	// one this game hasn't: nothing drawn
-	if ( FS_ReadFile( path, NULL ) <= 0 )
+	void *buf = NULL;
+	int len = FS_ReadFile( path, &buf );
+	if ( len <= 0 || !buf )
 		return NULL;
+	// an MD3 animated in its frames (a shell opening and closing): how many, from its header
+	const md3Header_t *h = (const md3Header_t *)buf;
+	if ( len >= (int)sizeof( *h ) && LittleLong( h->ident ) == MD3_IDENT && LittleLong( h->version ) == MD3_VERSION )
+		m->frames = LittleLong( h->numFrames );
+	FS_FreeFile( buf );
 	if ( !Q_stricmp( COM_GetExtension( path ), "glm" ) ) {
 		if ( re->G2API_InitGhoul2Model( &m->g2, path, 0, 0, 0, 0, 0 ) < 0 || !m->g2 ) {
 			m->g2 = NULL;
@@ -161,6 +170,19 @@ static hsModel_t *HS_Model( const char *path ) {
 	}
 	m->ok = qtrue;
 	return m;
+}
+
+// an MD3 with frames played round and round at cl_holsterAnimFps, blended between two
+static void HS_Animate( const hsModel_t *m, refEntity_t *ent ) {
+	float fps = cl_holsterAnimFps ? cl_holsterAnimFps->value : 0.0f;
+
+	if ( m->g2 || m->frames < 2 || fps <= 0.0f )
+		return;
+	double at = (double)cls.realtime * fps / 1000.0;
+	double whole = floor( at );
+	ent->oldframe = (int)fmod( whole, (double)m->frames );
+	ent->frame = ( ent->oldframe + 1 ) % m->frames;
+	ent->backlerp = 1.0f - (float)( at - whole );
 }
 
 static void HS_FreeModels( void ) {
@@ -312,6 +334,7 @@ static void HS_AddItems( const hsItem_t *items, int num, void *ghoul2, const ref
 					VectorScale( ent.axis[a], it->scale, ent.axis[a] );
 				ent.nonNormalizedAxes = qtrue;
 			}
+			HS_Animate( m, &ent );
 		}
 		// lit as the body is, and only where it's drawn (a mirror, for your own in first person)
 		ent.renderfx = ( body->renderfx & ( RF_THIRD_PERSON | RF_FIRST_PERSON | RF_NOSHADOW ) ) | RF_LIGHTING_ORIGIN;
@@ -789,6 +812,7 @@ qboolean CL_Holster_ModelEntity( const char *path, refEntity_t *ent ) {
 		VectorSet( ent->modelScale, 1, 1, 1 );
 	} else {
 		ent->hModel = m->model;
+		HS_Animate( m, ent );
 	}
 	return qtrue;
 }
@@ -2537,6 +2561,7 @@ void CL_Holster_Init( void ) {
 	he.gzHot = he.gzPart = -1;
 	he.step = 1;
 	cl_holster = Cvar_Get( "cl_holster", "1", CVAR_ARCHIVE_ND, "Models players wear on their character (/holster), drawn on them; 0 none" );
+	cl_holsterAnimFps = Cvar_Get( "cl_holsterAnimFps", "10", CVAR_ARCHIVE_ND, "Frames a second an animated MD3 worn in the holster plays at, looped; 0 its first frame only" );
 	Cmd_AddCommand( HS_CMD, HS_Holster_f, "Models worn on your character (a hilt at the hip), seen by everyone with this client" );
 }
 

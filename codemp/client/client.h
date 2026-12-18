@@ -878,6 +878,9 @@ int CL_Aura_SenseLevel( void );					// your Force Sense level (RPMod's), on or n
 // cl_holotable.cpp: the Holo Table, a map to plan on together, and displays in the world
 void CL_HoloTable_Init( void );
 void CL_HoloTable_Shutdown( void );
+void CL_HoloTable_RendererRestarted( void );
+void CL_Chat_RendererRestarted( void );
+void HTML_PicturesRendererRestarted( void );
 void CL_HoloTable_Frame( void );
 void CL_HoloTable_Draw( void );			// the window
 void CL_HoloTable_DrawHud( void );		// at a table, the window closed: a line saying which

@@ -2385,3 +2385,9 @@ void CL_HoloTable_Init( void ) {
 void CL_HoloTable_Shutdown( void ) {
 	CL_HoloMap_Shutdown();
 }
+
+// a new map: the renderer's fonts and shaders are new, looked up again
+void CL_HoloTable_RendererRestarted( void ) {
+	ht.font = ht.titleFont = 0;
+	CL_HoloMap_RendererRestarted();
+}

@@ -81,6 +81,7 @@ void		RSS_Items( const std::string &xml, std::vector<rssItem_t> &out );
 // a picture from the web for the renderer: 0 while it comes (or if it can't), its size once known
 qhandle_t	HTML_Picture( const char *url, int *width, int *height );
 void		HTML_PictureFrame( void );
+void		HTML_PicturesRendererRestarted( void );
 
 // Chat's pictures: a shot made a JPEG (maxSide at most on a side); a picture's bytes for the renderer,
 // kept in the datapad's cache by name (from there if it's been made before; data NULL: only from there)

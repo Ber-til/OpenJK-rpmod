@@ -47,6 +47,7 @@ set(MPVanillaRendererFiles
 	"${MPDir}/rd-vanilla/tr_curve.cpp"
 	"${MPDir}/rd-vanilla/tr_decals.cpp"
 	"${MPDir}/rd-vanilla/tr_ghoul2.cpp"
+	"${MPDir}/rd-vanilla/tr_dxt.cpp"
 	"${MPDir}/rd-vanilla/tr_image.cpp"
 	"${MPDir}/rd-vanilla/tr_init.cpp"
 	"${MPDir}/rd-vanilla/tr_light.cpp"
@@ -90,6 +91,8 @@ set(MPVanillaRendererRdCommonFiles
 	"${MPDir}/rd-common/tr_image_jpg.cpp"
 	"${MPDir}/rd-common/tr_image_tga.cpp"
 	"${MPDir}/rd-common/tr_image_png.cpp"
+	"${MPDir}/rd-common/tr_image_async.cpp"
+	"${MPDir}/rd-common/tr_image_async.h"
 	"${MPDir}/rd-common/tr_noise.cpp"
 	"${MPDir}/rd-common/tr_public.h"
 	"${MPDir}/rd-common/tr_types.h")
@@ -166,3 +169,9 @@ set_property(TARGET ${MPVanillaRenderer} APPEND PROPERTY COMPILE_OPTIONS ${OPENJ
 set_target_properties(${MPVanillaRenderer} PROPERTIES INCLUDE_DIRECTORIES "${MPVanillaRendererIncludeDirectories}")
 set_target_properties(${MPVanillaRenderer} PROPERTIES PROJECT_LABEL "MP Vanilla Renderer")
 target_link_libraries(${MPVanillaRenderer} ${MPVanillaRendererLibraries})
+
+# OpenJK-rpmod: model textures load on a worker thread (rd-common/tr_image_async.cpp)
+if(NOT WIN32)
+	find_package(Threads REQUIRED)
+	target_link_libraries(${MPVanillaRenderer} ${CMAKE_THREAD_LIBS_INIT})
+endif()

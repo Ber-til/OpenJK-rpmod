@@ -732,11 +732,59 @@ static qboolean CL_G2API_GetBoltMatrix_NoRecNoRot( void *ghoul2, const int model
 	return re->G2API_GetBoltMatrix( *((CGhoul2Info_v *)ghoul2), modelIndex, boltIndex, matrix, angles, position, frameNum, modelList, scale );
 }
 
+// OpenJK-rpmod: com_loadTimes: what the cgame's register calls cost while a map loads
+#define CL_LOADTIME_BEGIN	const long long loadStart = Com_LoadTimes_Now()
+#define CL_LOADTIME_END( name )	if ( cls.state < CA_ACTIVE ) Com_LoadTimes_Add( name, loadStart )
+
+static qhandle_t CL_LT_RegisterShader( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = re->RegisterShader( name );
+	CL_LOADTIME_END( "cgame: shaders and their images" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterShaderNoMip( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = re->RegisterShaderNoMip( name );
+	CL_LOADTIME_END( "cgame: 2D pictures" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterModel( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = CL_ShaderManager_RegisterModel( name );
+	CL_LOADTIME_END( "cgame: models (with their textures)" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterSkin( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = CL_ShaderManager_RegisterSkin( name );
+	CL_LOADTIME_END( "cgame: skins (with their textures)" );
+	return h;
+}
+
+static void CL_LT_LoadWorld( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	re->LoadWorld( name );
+	CL_LOADTIME_END( "cgame: the map's world (surfaces, lightmaps, shaders, textures)" );
+}
+
+static sfxHandle_t CL_LT_RegisterSound( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	sfxHandle_t h = S_RegisterSound( name );
+	CL_LOADTIME_END( "cgame: sounds" );
+	return h;
+}
+
 static int CL_G2API_InitGhoul2Model( void **ghoul2Ptr, const char *fileName, int modelIndex, qhandle_t customSkin, qhandle_t customShader, int modelFlags, int lodBias ) {
 #ifdef _FULL_G2_LEAK_CHECKING
 		g_G2AllocServer = 0;
 #endif
-	return re->G2API_InitGhoul2Model( (CGhoul2Info_v **)ghoul2Ptr, fileName, modelIndex, customSkin, customShader, modelFlags, lodBias );
+	CL_LOADTIME_BEGIN;
+	int r = re->G2API_InitGhoul2Model( (CGhoul2Info_v **)ghoul2Ptr, fileName, modelIndex, customSkin, customShader, modelFlags, lodBias );
+	CL_LOADTIME_END( "cgame: Ghoul2 models (with their textures)" );
+	return r;
 }
 
 static qboolean CL_G2API_SetSkin( void *ghoul2, int modelIndex, qhandle_t customSkin, qhandle_t renderSkin ) {
@@ -1319,7 +1367,7 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return 0;
 
 	case CG_S_REGISTERSOUND:
-		return S_RegisterSound( (const char *)VMA(1) );
+		return CL_LT_RegisterSound( (const char *)VMA(1) );
 
 	case CG_S_STARTBACKGROUNDTRACK:
 		S_StartBackgroundTrack( (const char *)VMA(1), (const char *)VMA(2), args[3]?qtrue:qfalse );
@@ -1344,20 +1392,20 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return AS_GetBModelSound((const char *)VMA(1), args[2]);
 
 	case CG_R_LOADWORLDMAP:
-		re->LoadWorld( (const char *)VMA(1) );
+		CL_LT_LoadWorld( (const char *)VMA(1) );
 		return 0;
 
 	case CG_R_REGISTERMODEL:
-		return CL_ShaderManager_RegisterModel( (const char *)VMA(1) );
+		return CL_LT_RegisterModel( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSKIN:
-		return CL_ShaderManager_RegisterSkin( (const char *)VMA(1) );
+		return CL_LT_RegisterSkin( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSHADER:
-		return re->RegisterShader( (const char *)VMA(1) );
+		return CL_LT_RegisterShader( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSHADERNOMIP:
-		return re->RegisterShaderNoMip( (const char *)VMA(1) );
+		return CL_LT_RegisterShaderNoMip( (const char *)VMA(1) );
 
 	case CG_R_REGISTERFONT:
 		return re->RegisterFont( (const char *)VMA(1) );
@@ -2010,7 +2058,7 @@ void CL_BindCGame( void ) {
 		cgi.S_ClearLoopingSounds				= S_ClearLoopingSounds;
 		cgi.S_GetVoiceVolume					= CL_S_GetVoiceVolume;
 		cgi.S_MuteSound							= S_MuteSound;
-		cgi.S_RegisterSound						= S_RegisterSound;
+		cgi.S_RegisterSound						= CL_LT_RegisterSound;
 		cgi.S_Respatialize						= CL_S_Respatialize;
 		cgi.S_Shutup							= CL_S_Shutup;
 		cgi.S_StartBackgroundTrack				= S_StartBackgroundTrack;
@@ -2050,14 +2098,14 @@ void CL_BindCGame( void ) {
 		cgi.R_Language_UsesSpaces				= re->Language_UsesSpaces;
 		cgi.R_LerpTag							= re->LerpTag;
 		cgi.R_LightForPoint						= re->LightForPoint;
-		cgi.R_LoadWorld							= re->LoadWorld;
+		cgi.R_LoadWorld							= CL_LT_LoadWorld;
 		cgi.R_MarkFragments						= re->MarkFragments;
 		cgi.R_ModelBounds						= re->ModelBounds;
 		cgi.R_RegisterFont						= re->RegisterFont;
-		cgi.R_RegisterModel						= CL_ShaderManager_RegisterModel;
-		cgi.R_RegisterShader					= re->RegisterShader;
-		cgi.R_RegisterShaderNoMip				= re->RegisterShaderNoMip;
-		cgi.R_RegisterSkin						= CL_ShaderManager_RegisterSkin;
+		cgi.R_RegisterModel						= CL_LT_RegisterModel;
+		cgi.R_RegisterShader					= CL_LT_RegisterShader;
+		cgi.R_RegisterShaderNoMip				= CL_LT_RegisterShaderNoMip;
+		cgi.R_RegisterSkin						= CL_LT_RegisterSkin;
 		cgi.R_RemapShader						= CL_ShaderManager_RemapShader;
 		cgi.R_RenderScene						= CL_R_RenderScene;
 		cgi.R_SetColor							= re->SetColor;
