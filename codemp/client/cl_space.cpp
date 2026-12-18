@@ -75,6 +75,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_DEPART_MS	1300		// of it: the camera out and the ship speeding off, then the tunnel
 #define SP_JUMP_WAIT	4500		// C1B3R's SECTOR not in by this long into it: the jump didn't happen
 #define SP_DOCK_SPEED	400.0f
+#define SP_DOCK_TOUCH	800.0f		// up against a station: this near its hull docks too (C1B3R's DOCK_TOUCH)
 #define SP_PUFFS		700			// smoke, fire, sparks and fireballs at once, at most
 #define SP_DUST			90			// the specks of dust round the camera that show we move
 #define SP_DUST_BOX		1200.0f		// half the size of the box they're in
@@ -2002,6 +2003,12 @@ static const spThing_t *SP_NearestStation( const vec3_t pos, qboolean docking ) 
 	return best;
 }
 
+// how near a station's middle a ship docks from: within its docking distance (and a fifth), or up against
+// its hull, whichever is further (a station scaled up past its docking distance is still docked at); C1B3R's
+static float SP_DockReach( const spThing_t *st ) {
+	return Q_max( st->dock * 1.2f, st->solid + SP_DOCK_TOUCH ) + ( sp.ship ? sp.ship->radius : 0.0f );
+}
+
 static void SP_Dock( void ) {
 	const spThing_t *st = SP_NearestStation( sp.pos, qtrue );
 
@@ -2009,7 +2016,7 @@ static void SP_Dock( void ) {
 		SP_Message( "only from the helm, or in a ship of your own" );
 		return;
 	}
-	if ( !sp.docked && st && Distance( sp.pos, st->pos ) > st->dock * 1.2f + ( sp.ship ? sp.ship->radius : 0.0f ) ) {
+	if ( !sp.docked && st && Distance( sp.pos, st->pos ) > SP_DockReach( st ) ) {
 		SP_Message( "fly to the station first (it's on the sector map: M)" );
 		return;
 	}
@@ -4892,7 +4899,7 @@ void CL_Space_Draw( void ) {
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, "Docked at the station   F: undock", cyan, cls.menuFont, 0.65f, qtrue, qtrue );
 	else if ( cls.realtime < sp.safeUntil )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "Out of hyperspace: no fire for %i s", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
-	else if ( SP_NearestStation( sp.pos, qtrue ) && Distance( sp.pos, SP_NearestStation( sp.pos, qtrue )->pos ) < SP_NearestStation( sp.pos, qtrue )->dock + ( sp.ship ? sp.ship->radius : 0.0f ) )
+	else if ( SP_NearestStation( sp.pos, qtrue ) && Distance( sp.pos, SP_NearestStation( sp.pos, qtrue )->pos ) < SP_DockReach( SP_NearestStation( sp.pos, qtrue ) ) )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? "F: dock at the station" : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	if ( sp.jumpAt )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f - 40, SCREEN_WIDTH, "Hyperspace", white, cls.menuFont, 0.9f, qtrue, qtrue );

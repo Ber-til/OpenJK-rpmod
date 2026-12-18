@@ -93,7 +93,7 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
   - The jump is calculated first, longer the farther it goes (8 to 30 seconds, a bar at the top), then counted down from 10 with a beep each second. H again, **Call off the jump**, docking or `/space hyper cancel` calls it off. `/space hyper <sector>` asks for it at once
   - At zero the hyperdrive kicks in (an Imperial one for a TIE): the camera pulls out to the side as the ship speeds off, then follows it into hyperspace's vortex (w_ship's hyperspace, on a tube narrowing far ahead, its far end swirling too; the textures come with the client in `openjk-rpmod.pk3`), and drops out with a flash in the new sector. For 10 seconds you can't fire or be hit
   - A ship map's ship jumps with everyone aboard: they see the countdown, and its sky becomes the new sector's
-  - **F** near a station that docks, slowly, docks you at a berth beside it (the nearest, when a sector has several): the ship is repaired and out of the fight. F again undocks
+  - **F** near a station that docks (within its docking distance, or up against its hull, however big it is), slowly, docks you at a berth beside it (the nearest, when a sector has several): the ship is repaired and out of the fight. F again undocks
   - **M** shows the sector map, drawn as the galaxy map is: its edge glowing, rings a quarter of the way out with their distances, and a scale; stars glowing in their colour; planets as small lit spheres (and where they're landed on); stations, with how near they dock; asteroid fields as hazes of their rocks; beacons, distress signals pulsing, convoys and waypoints; the ships as arrows the way they fly, yours with its course ahead, wingmates and your target marked. Far planets and stars sit at its edge with how far they are. The wheel zooms in round your ship (up to x10; `/space map zoom <n>`); names are kept from overlapping
   - `/space course station` turns you toward the nearest station until you move the mouse
 - **Building sectors** (RPMod admins, and on the C1B3R web pages): a sector is blank space with what's placed in it, and what's changed is everyone's at once (games flying there fetch it within a couple of seconds)
@@ -786,7 +786,7 @@ An MMO-style chat box in place of the game's chat lines. From a player's idea.
 
 A minimap in place of the game's radar, drawn on your own game from the map's file (nothing through C1B3R).
 
-- `cl_drawMinimap 1` turns it on (or **Minimap** on the Setup menu's OPENJK-RPMOD page); off by default
+- `cl_drawMinimap 1` turns it on (or **Minimap** on the Setup menu's OPENJK-RPMOD page); off by default. Hidden while you fly in space (or man a ship's turret)
 - **The floor you're on:** the map from above, cut at your feet, as the Holo Table draws it. Climb stairs to another floor and it shows that one; go down and it shows the one below. A jump or a few steps don't change it
 - **You** in the middle, an arrow where you look; **others** as dots: those you can see now (any part of them, from your character's eyes or the camera: walls and closed doors hide them; glass, grates and anything else drawn see-through don't, even where the map marks them solid), and those your Force Sense finds (as their auras: through walls from Sense 2), dimmer. Someone cloaked or Mind Tricking you isn't seen: only a Sense that finds them shows them (through a Mind Trick, one as strong as it). Players blue, NPCs yellow; a smaller dot is a floor above or below
 - `cl_minimapRotate 1` turns it with you, round, ahead up; 0 keeps north up, square
