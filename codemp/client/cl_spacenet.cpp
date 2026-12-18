@@ -389,9 +389,17 @@ void CL_SpaceNet_Npc( void ) {
 		}
 		if ( Cmd_Argc() >= 6 )
 			body += va( ",\"count\":%i", atoi( Cmd_Argv( 5 ) ) );
-		if ( Cmd_Argc() >= 7 ) {
+		// then its pilots' skill, if named (else a mix), and a name
+		int nameAt = 6;
+
+		if ( Cmd_Argc() >= 7 && ( !Q_stricmp( Cmd_Argv( 6 ), "rookie" ) || !Q_stricmp( Cmd_Argv( 6 ), "veteran" ) || !Q_stricmp( Cmd_Argv( 6 ), "ace" ) ) ) {
+			body += ",\"skill\":";
+			CL_Presence_Json( body, Cmd_Argv( 6 ) );
+			nameAt = 7;
+		}
+		if ( Cmd_Argc() > nameAt ) {
 			body += ",\"name\":";
-			CL_Presence_Json( body, Cmd_ArgsFrom( 6 ) );
+			CL_Presence_Json( body, Cmd_ArgsFrom( nameAt ) );
 		}
 	} else if ( !Q_stricmp( action, "remove" ) ) {
 		const int id = Cmd_Argc() >= 4 ? atoi( Cmd_Argv( 3 ) ) : CL_Space_TargetId();
@@ -405,11 +413,12 @@ void CL_SpaceNet_Npc( void ) {
 	} else if ( !Q_stricmp( action, "clear" ) || !Q_stricmp( action, "list" ) ) {
 		CL_Presence_Json( body, action );
 	} else {
-		Com_Printf( "usage: space npc spawn <ship> [passive|aggressive] [count] [name]   put NPC ships ahead of you\n" );
+		Com_Printf( "usage: space npc spawn <ship> [passive|aggressive] [count] [rookie|veteran|ace] [name]   put NPC ships ahead of you\n" );
 		Com_Printf( "       space npc remove [id]     the NPC in your target box (or by its id) taken away\n" );
 		Com_Printf( "       space npc clear           every NPC in this sector taken away\n" );
 		Com_Printf( "       space npc list            the NPCs in this sector, nearest first\n" );
-		Com_Printf( "Passive ones roam and flee when shot; aggressive ones attack whoever comes within 4000 units\n" );
+		Com_Printf( "Passive ones roam and flee when shot; aggressive ones attack whoever comes within 4000 units, two at a time\n" );
+		Com_Printf( "Their pilots: rookie, veteran or ace (how well they aim and dodge); none named, a mix\n" );
 		return;
 	}
 	body += "}";
@@ -433,7 +442,7 @@ static void SN_NpcAnswer( void ) {
 	}
 	while ( at < all.size() ) {
 		size_t end = all.find( '\n', at );
-		char line[256], *f[7];
+		char line[256], *f[8];
 		int k = 0;
 
 		if ( end == std::string::npos )
@@ -442,7 +451,7 @@ static void SN_NpcAnswer( void ) {
 		at = end + 1;
 		if ( strncmp( line, "npc\t", 4 ) )
 			continue;
-		for ( char *p = line; p && k < 7; k++ ) {
+		for ( char *p = line; p && k < 8; k++ ) {
 			f[k] = p;
 			p = strchr( p, '\t' );
 			if ( p )
@@ -450,7 +459,7 @@ static void SN_NpcAnswer( void ) {
 		}
 		if ( k < 7 )
 			continue;
-		Com_Printf( "  %-5s %s^7 (%s, %s), hull %s%%, %s away\n", f[1], f[2], f[3], f[4], f[5], f[6] );
+		Com_Printf( "  %-5s %s^7 (%s, %s%s%s), hull %s%%, %s away\n", f[1], f[2], f[3], f[4], k >= 8 ? ", " : "", k >= 8 ? f[7] : "", f[5], f[6] );
 		n++;
 	}
 	if ( !n )

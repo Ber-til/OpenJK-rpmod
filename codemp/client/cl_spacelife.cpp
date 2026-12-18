@@ -840,8 +840,16 @@ static void SL_RadarDot( float rx, float ry, float rr, float range, const vec3_t
 	VectorSubtract( at, me, rel );
 	fy = -( rel[0] * cs + rel[1] * sn ) / range * rr;
 	fx = -( -rel[0] * sn + rel[1] * cs ) / range * rr;
-	fx = Com_Clamp( -rr + 2, rr - 2, fx );
-	fy = Com_Clamp( -rr + 2, rr - 2, fy );
+	// the radar's round: past its edge, on it (and as wide as the screen's shape makes a circle)
+	{
+		const float n = sqrtf( fx * fx + fy * fy );
+
+		if ( n > rr - 2 ) {
+			fx *= ( rr - 2 ) / n;
+			fy *= ( rr - 2 ) / n;
+		}
+	}
+	fx *= cls.widthRatioCoef > 0.0f ? cls.widthRatioCoef : 1.0f;
 	SCR_FillRect( rx + fx - size * 0.5f, ry + fy - size * 0.5f, size, size, color );
 }
 

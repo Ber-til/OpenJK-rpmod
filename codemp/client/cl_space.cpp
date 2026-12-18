@@ -175,6 +175,13 @@ typedef struct {
 	qboolean	blast;				// a ship blown up, else a hit's flash
 	int		kind;					// the weapon that hit (SPW_*)
 } spFlash_t;
+// the HUD's: a hit of ours (on the reticle, and an X where a ship we blew up was), or one on us (an arc
+// on the ring round the middle, the side it came from)
+typedef struct {
+	int			at;
+	vec3_t		pos;				// ours: where it hit; on us: the way it came from
+	qboolean	kill, shield;		// shield: its shield took it
+} spMark_t;
 
 // a bit of smoke, fire, a fireball or a spark: drawn from born (it may be later) for life ms
 typedef struct {
@@ -234,6 +241,16 @@ static struct {
 	qboolean	overheated;				// at 0: nothing fires till it's back to SP_HEAT_COOLED
 	std::vector<spBolt_t>	bolts;
 	std::vector<spFlash_t>	flashes;
+	// the HUD's
+	std::vector<spMark_t>	marks, hurts;	// hits of ours; hits on us
+	std::map<int, std::pair<int, int>>	hitBy;	// each ship's last hit: whose bolt, and when (a kill's credit)
+	float		pain;					// the red at the screen's edges, as it was at painAt
+	int			painAt;
+	int			targetFlashAt;			// our bolt hit the target: its box flashes (white, blue on its shield)
+	qboolean	targetFlashShield;
+	float		pipX, pipY;				// the lead pip, smoothed
+	int			pipAt;
+	int			hudFont;
 	int			turret;					// manning this turret of the map's ship (1 on), 0 none
 	qboolean	attackHeld;
 	int			target;					// the ship nearest the nose, -1 none
@@ -1028,6 +1045,11 @@ static void SP_Stop( void ) {
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.marks.clear();
+	sp.hurts.clear();
+	sp.hitBy.clear();
+	sp.pain = 0.0f;
+	sp.targetFlashAt = sp.pipAt = 0;
 	sp.puffs.clear();
 	sp.smokeNext.clear();
 	sp.flybyAt.clear();
@@ -1170,6 +1192,11 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.marks.clear();
+	sp.hurts.clear();
+	sp.hitBy.clear();
+	sp.pain = 0.0f;
+	sp.targetFlashAt = sp.pipAt = 0;
 	sp.puffs.clear();
 	sp.smokeNext.clear();
 	sp.flybyAt.clear();
@@ -1732,6 +1759,69 @@ static void SP_MoveBolts( void ) {
 	}
 }
 
+#define SP_MARKS_KEPT	8
+
+// the red at the screen's edges now: fading over 1.2 s
+static float SP_Pain( void ) {
+	return sp.pain * Com_Clamp( 0.0f, 1.0f, 1.0f - ( cls.realtime - sp.painAt ) / 1200.0f );
+}
+
+// a hit, for the HUD: ours on another ship (a kill: whoever hit it last within 5 s), or another's on us
+static void SP_HudHit( int target, const vec3_t pos, qboolean down, int by, const vec3_t dir ) {
+	spMark_t m;
+
+	memset( &m, 0, sizeof( m ) );
+	m.at = cls.realtime;
+	if ( target < 0 )
+		return;
+	if ( target == sp.id ) {
+		if ( down || !SP_Piloting() )
+			return;
+		m.shield = (qboolean)( sp.shield > 0.03f );
+		if ( VectorLengthSquared( dir ) > 0.01f ) {
+			VectorScale( dir, -1.0f, m.pos );
+		} else {
+			vec3_t me;
+
+			SP_OwnPos( me );
+			VectorSubtract( pos, me, m.pos );
+		}
+		VectorNormalize( m.pos );
+		if ( sp.hurts.size() >= SP_MARKS_KEPT )
+			sp.hurts.erase( sp.hurts.begin() );
+		sp.hurts.push_back( m );
+		if ( !m.shield ) {
+			sp.pain = Q_min( 1.0f, SP_Pain() + 0.35f );
+			sp.painAt = cls.realtime;
+		}
+		return;
+	}
+	qboolean ours = (qboolean)( by >= 0 && by == sp.id );
+
+	if ( down ) {
+		auto it = sp.hitBy.find( target );
+
+		ours = (qboolean)( it != sp.hitBy.end() && it->second.first == sp.id && cls.realtime - it->second.second < 5000 );
+		sp.hitBy.erase( target );
+	} else if ( by >= 0 ) {
+		sp.hitBy[target] = std::make_pair( by, cls.realtime );
+	}
+	if ( !ours )
+		return;
+	auto o = sp.others.find( target );
+
+	m.kill = down;
+	m.shield = (qboolean)( !down && o != sp.others.end() && o->second.shield > 0.03f );
+	VectorCopy( pos, m.pos );
+	if ( sp.marks.size() >= SP_MARKS_KEPT )
+		sp.marks.erase( sp.marks.begin() );
+	sp.marks.push_back( m );
+	if ( target == sp.target && !down ) {
+		sp.targetFlashAt = cls.realtime;
+		sp.targetFlashShield = m.shield;
+	}
+}
+
 void CL_Space_Hit( int target, const vec3_t pos, qboolean down, int kind ) {
 	spFlash_t f;
 
@@ -1753,7 +1843,10 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down, int kind ) {
 	}
 	if ( sp.flashes.size() < 64 )
 		sp.flashes.push_back( f );
-	// the bolt that hit is spent: the nearest one drawn to where it hit
+	// the bolt that hit is spent: the nearest one drawn to where it hit (whose it was, and its way, for the HUD)
+	int hitBy = -1;
+	vec3_t hitDir = { 0.0f, 0.0f, 0.0f };
+
 	if ( !down ) {
 		int best = -1;
 		float bestD = 1e9f;
@@ -1767,9 +1860,13 @@ void CL_Space_Hit( int target, const vec3_t pos, qboolean down, int kind ) {
 				best = (int)i;
 			}
 		}
-		if ( best >= 0 && bestD < 1500.0f )
+		if ( best >= 0 && bestD < 1500.0f ) {
+			hitBy = sp.bolts[best].owner;
+			VectorCopy( sp.bolts[best].dir, hitDir );
 			sp.bolts.erase( sp.bolts.begin() + best );
+		}
 	}
+	SP_HudHit( target, pos, down, hitBy, hitDir );
 	SP_Sound( down ? sp.sBlast : sp.sHit, pos, down ? 30000.0f : 5000.0f );
 	{
 		// the ship hit: how big, whether its shield took it, where it's going
@@ -1851,6 +1948,11 @@ void CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, 
 	sp.others.clear();
 	sp.bolts.clear();
 	sp.flashes.clear();
+	sp.marks.clear();
+	sp.hurts.clear();
+	sp.hitBy.clear();
+	sp.pain = 0.0f;
+	sp.targetFlashAt = sp.pipAt = 0;
 	sp.puffs.clear();
 	sp.smokeNext.clear();
 	sp.flybyAt.clear();
@@ -3878,10 +3980,10 @@ static void SP_Bar( float x, float y, float w, float h, float frac, const float 
 	SCR_FillRect( x + 1, y + 1, ( w - 2 ) * Com_Clamp( 0.0f, 1.0f, frac ), h - 2, color );
 }
 
-// an NPC's colour (aggressive red, passive yellow), or NULL for a player's ship
+// an NPC's colour (aggressive coral, passive yellow, traffic grey-blue), a wingmate's gold, or NULL for another player's ship
 static const float *SP_NpcColor( const spOther_t &o ) {
-	static const vec4_t hostile = { 1.0f, 0.25f, 0.2f, 0.95f }, passive = { 1.0f, 0.85f, 0.25f, 0.95f };
-	static const vec4_t traffic = { 0.6f, 0.8f, 1.0f, 0.9f }, wing = { 1.0f, 0.72f, 0.2f, 0.95f };
+	static const vec4_t hostile = { 1.0f, 0.48f, 0.39f, 1.0f }, passive = { 1.0f, 0.84f, 0.42f, 1.0f };
+	static const vec4_t traffic = { 0.62f, 0.72f, 0.84f, 0.9f }, wing = { 1.0f, 0.72f, 0.2f, 1.0f };
 
 	if ( !o.kind && o.wingmate )
 		return wing;
@@ -3932,107 +4034,625 @@ static void SP_Arrow( float x, float y, float dx, float dy, float size, const fl
 	SP_Line2D( bx + px, by + py, bx - px, by - py, 1.0f, color );
 }
 
-// the target we picked: a box round it, its name, hull and shield, and where to aim; out of view, an
-// arrow at the edge pointing the way
-static void SP_DrawTarget( void ) {
-	static const vec4_t box = { 1.0f, 0.45f, 0.3f, 0.9f }, dim = { 0.9f, 0.8f, 0.75f, 0.85f };
-	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
-	vec3_t cam, axis[3], pos, ang, rel;
-	float best = SP_TARGET_DOT, x, y, size, d;
+// the HUD's look: white with a dimmer second tone, light blue for ours, coral for the enemy, yellow for
+// warnings; dark glass panels that fade out from one light edge; capitals
+static const vec4_t hudText = { 0.93f, 0.95f, 0.97f, 1.0f }, hudDim = { 0.88f, 0.92f, 0.96f, 0.62f };
+static const vec4_t hudFaint = { 1.0f, 1.0f, 1.0f, 0.14f }, hudTrack = { 1.0f, 1.0f, 1.0f, 0.2f };
+static const vec4_t hudFoe = { 1.0f, 0.48f, 0.39f, 1.0f }, hudFoeHot = { 1.0f, 0.31f, 0.25f, 1.0f };
+static const vec4_t hudAlly = { 0.49f, 0.78f, 1.0f, 1.0f }, hudWarn = { 1.0f, 0.84f, 0.42f, 1.0f };
+static const vec4_t hudShield = { 0.42f, 0.78f, 1.0f, 1.0f };
 
-	(void)best;
+#define SP_HUD_RING		96.0f		// the gauges' radius round the middle
+#define SP_HUD_TEXT		1.7f		// arialnb's scale, times this: the sizes below read as the old HUD's did
+#define SP_HUD_HURT		130.0f		// the ring the hits on us show on
+
+static const char *spGunNames[SPW_KINDS] = { "Laser cannons", "Ion cannons", "Proton torpedoes", "Concussion missiles" };
+
+// the 640 wide screen, stretched to the real one: a circle's width by this
+static float SP_HudWide( void ) {
+	return cls.widthRatioCoef > 0.0f ? cls.widthRatioCoef : 1.0f;
+}
+
+static int SP_HudFont( void ) {
+	if ( !sp.hudFont )
+		sp.hudFont = re->RegisterFont( "arialnb" );
+	return sp.hudFont ? sp.hudFont : cls.menuFont;
+}
+
+static void SP_HudFade( const float *color, float alpha, vec4_t out ) {
+	VectorCopy( color, out );
+	out[3] = color[3] * alpha;
+}
+
+// capitals, without colour codes (the HUD colours them): x its left, middle or right (align -1, 0, 1);
+// its width back
+static float SP_HudText( float x, float y, const char *text, const float *color, float scale, int align ) {
+	char up[256];
+	int n = 0;
+	const int font = SP_HudFont();
+
+	for ( const char *p = text; *p && n < (int)sizeof( up ) - 1; p++ ) {
+		if ( p[0] == Q_COLOR_ESCAPE && p[1] ) {
+			p++;
+			continue;
+		}
+		up[n++] = (char)toupper( (byte)*p );
+	}
+	up[n] = '\0';
+	scale *= SP_HUD_TEXT;
+	const float w = (float)re->Font_StrLenPixels( up, font, scale );
+
+	if ( align == 0 )
+		x -= w * 0.5f;
+	else if ( align > 0 )
+		x -= w;
+	re->Font_DrawString( (int)x, (int)y, up, color, font | STYLE_DROPSHADOW, -1, scale );
+	return w;
+}
+
+static void SP_HudLine( float x0, float y0, float x1, float y1, float thick, const float *color ) {
+	const float dx = x1 - x0, dy = y1 - y0, len = sqrtf( dx * dx + dy * dy );
+
+	if ( len < 0.01f )
+		return;
+	re->SetColor( color );
+	re->DrawRotatePic2( ( x0 + x1 ) * 0.5f, ( y0 + y1 ) * 0.5f, len + thick * 0.5f, thick, 0, 0, 1, 1, RAD2DEG( atan2f( dy, dx ) ), cls.whiteShader );
+	re->SetColor( NULL );
+}
+
+// a piece of a circle round x y, from angle a0 to a1 (radians, clockwise from the right, as the screen's
+// down is)
+static void SP_HudArc( float x, float y, float r, float a0, float a1, float thick, const float *color ) {
+	const float k = SP_HudWide();
+	const int steps = Q_max( 2, (int)( fabsf( a1 - a0 ) * r / 3.0f ) );
+
+	if ( fabsf( a1 - a0 ) < 1e-3f )
+		return;
+	for ( int i = 0; i < steps; i++ ) {
+		const float b0 = a0 + ( a1 - a0 ) * i / steps, b1 = a0 + ( a1 - a0 ) * ( i + 1 ) / steps;
+
+		SP_HudLine( x + cosf( b0 ) * r * k, y + sinf( b0 ) * r, x + cosf( b1 ) * r * k, y + sinf( b1 ) * r, thick, color );
+	}
+}
+
+static void SP_HudRing( float x, float y, float r, float thick, const float *color ) {
+	SP_HudArc( x, y, r, 0.0f, 2.0f * (float)M_PI, thick, color );
+}
+
+// a filled circle, row by row
+static void SP_HudDisc( float x, float y, float r, const float *color ) {
+	const float k = SP_HudWide();
+
+	for ( float dy = -r; dy < r; dy += 0.5f ) {
+		const float m = dy + 0.25f, half = sqrtf( Q_max( 0.0f, r * r - m * m ) ) * k;
+
+		SCR_FillRect( x - half, y + dy, half * 2.0f, 0.5f, color );
+	}
+}
+
+// a glass panel, fading out from its light edge: side -1 the left one, 1 the right one; 0 none, fading
+// both ways from the middle
+static void SP_HudGlass( float x, float y, float w, float h, int side ) {
+	const int strips = 20;
+
+	for ( int i = 0; i < strips; i++ ) {
+		const float t = ( i + 0.5f ) / strips, from = side > 0 ? 1.0f - t : t;
+		float a;
+
+		if ( side )
+			a = from < 0.7f ? 0.7f - 0.3f * ( from / 0.7f ) : 0.4f * ( 1.0f - ( from - 0.7f ) / 0.3f );
+		else
+			a = 0.7f * Com_Clamp( 0.0f, 1.0f, Q_min( t, 1.0f - t ) / 0.18f );
+		const vec4_t c = { 0.024f, 0.04f, 0.063f, a };
+
+		SCR_FillRect( x + w * i / strips, y, w / strips, h, c );
+	}
+	if ( side < 0 )
+		SCR_FillRect( x, y, 1, h, hudText );
+	else if ( side > 0 )
+		SCR_FillRect( x + w - 1, y, 1, h, hudText );
+}
+
+// a slim meter: cut in seg blocks, or whole (seg 0)
+static void SP_HudMeter( float x, float y, float w, float h, float f, const float *color, int seg ) {
+	static const vec4_t back = { 1.0f, 1.0f, 1.0f, 0.2f };
+
+	f = Com_Clamp( 0.0f, 1.0f, f );
+	if ( seg <= 0 ) {
+		SCR_FillRect( x, y, w, h, hudFaint );
+		SCR_FillRect( x, y, w * f, h, color );
+		return;
+	}
+	const float gap = 1.5f, bw = ( w - gap * ( seg - 1 ) ) / seg;
+
+	for ( int i = 0; i < seg; i++ ) {
+		const float bx = x + i * ( bw + gap ), part = Com_Clamp( 0.0f, 1.0f, f * seg - i );
+
+		SCR_FillRect( bx, y, bw, h, back );
+		if ( part > 0.0f )
+			SCR_FillRect( bx, y, bw * part, h, color );
+	}
+}
+
+// a point in space, on the 640 x 480 screen; qfalse behind the camera
+static qboolean SP_HudProject( const vec3_t cam, vec3_t axis[3], const vec3_t p, float *x, float *y ) {
+	vec3_t rel;
+
+	VectorSubtract( p, cam, rel );
+	const float f = DotProduct( rel, axis[0] ), s = DotProduct( rel, axis[1] ), u = DotProduct( rel, axis[2] );
+
+	if ( f < 1.0f || sp.fovX <= 0.0f ) {
+		*x = -s;
+		*y = -u;
+		return qfalse;
+	}
+	*x = SCREEN_WIDTH * 0.5f * ( 1.0f - s / ( f * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) );
+	*y = SCREEN_HEIGHT * 0.5f * ( 1.0f - u / ( f * tanf( DEG2RAD( sp.fovY * 0.5f ) ) ) );
+	return qtrue;
+}
+
+// the ship whose guns we use (the one flown, or the map's ship a gunner's on), and how far its first gun reaches
+static const spShip_t *SP_HudGun( float *reach ) {
+	const spShip_t *mine = sp.ship ? sp.ship : sp.mapShip;
+
+	*reach = 0.0f;
+	if ( mine && mine->numWeapons > 0 && mine->weapons[0].speed > 0.0f )
+		*reach = mine->weapons[0].speed * SP_BoltLife( mine->weapons[0].kind ) * 0.001f;
+	return mine;
+}
+
+// the reticle: where the nose points (out where the guns reach), or the middle for a gunner and in the cockpit
+typedef struct {
+	qboolean	shown;
+	float		x, y;
+	qboolean	inRange, onTarget;		// the target within the guns' reach; and the reticle on its lead pip
+} spReticle_t;
+
+static void SP_HudReticleAt( spReticle_t *r ) {
+	vec3_t cam, axis[3], me, at;
+	float reach;
+
+	memset( r, 0, sizeof( *r ) );
+	r->x = SCREEN_WIDTH * 0.5f;
+	r->y = SCREEN_HEIGHT * 0.5f;
+	r->shown = qtrue;
+	if ( !SP_Piloting() || sp.cockpit || sp.turret )
+		return;
+	SP_HudGun( &reach );
+	SP_Camera( cam, axis );
+	SP_OwnPos( me );
+	VectorMA( me, reach > 0.0f ? Q_min( reach, 6000.0f ) : 4000.0f, sp.axis[0], at );
+	r->shown = SP_HudProject( cam, axis, at, &r->x, &r->y );
+}
+
+// the target we picked: corners round it, how far, its lead pip joined to it (white once the reticle's
+// on it), a ring while a torpedo or missile locks on; flashing as our bolts hit it. Out of view: an arrow
+// round the middle pointing the way to turn
+static void SP_DrawTarget( spReticle_t *ret ) {
+	vec3_t cam, axis[3], pos, ang, me, meVel, rel;
+	float x, y, reach;
+
 	// kept till it's gone: left, blown up, jumped, too far
 	if ( sp.target >= 0 && !SP_TargetOk( sp.target ) )
 		sp.target = -1;
 	if ( sp.target < 0 || !SP_ViewOurs() || sp.fovX <= 0.0f )
 		return;
-	{
-		const spOther_t &o = sp.others[sp.target];
-		auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
-		const float radius = ship != sp.ships.end() ? ship->second.radius : 128.0f;
-		float fwd, side, up;
+	const spOther_t &o = sp.others[sp.target];
+	auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
+	const float radius = ship != sp.ships.end() ? ship->second.radius : 128.0f;
+	const float *color = SP_NpcColor( o ) ? SP_NpcColor( o ) : hudText;
+	const float k = SP_HudWide();
+	const spShip_t *mine = SP_HudGun( &reach );
 
-		const float *color = SP_NpcColor( o ) ? SP_NpcColor( o ) : box;
+	SP_Camera( cam, axis );
+	SP_OtherAt( o, pos, ang );
+	SP_OwnPos( me );
+	SP_OwnVel( meVel );
+	const float d = Distance( pos, me );
 
-		SP_Camera( cam, axis );
-		SP_OtherAt( o, pos, ang );
+	if ( !SP_HudProject( cam, axis, pos, &x, &y ) || x < 8.0f || x > SCREEN_WIDTH - 8.0f || y < 8.0f || y > SCREEN_HEIGHT - 8.0f ) {
+		// out of view: an arrow round the middle, pointing the way to turn, and how far
+		float dx, dy, n;
+
 		VectorSubtract( pos, cam, rel );
-		fwd = DotProduct( rel, axis[0] );
-		side = DotProduct( rel, axis[1] );
-		up = DotProduct( rel, axis[2] );
-		x = fwd >= 1.0f ? SCREEN_WIDTH * 0.5f * ( 1.0f - side / ( fwd * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) ) : 0.0f;
-		y = fwd >= 1.0f ? SCREEN_HEIGHT * 0.5f * ( 1.0f - up / ( fwd * tanf( DEG2RAD( sp.fovY * 0.5f ) ) ) ) : 0.0f;
-		if ( fwd < 1.0f || x < 8.0f || x > SCREEN_WIDTH - 8.0f || y < 8.0f || y > SCREEN_HEIGHT - 8.0f ) {
-			// out of view: an arrow near the edge pointing the way to turn, and how far
-			float dx = -side, dy = -up, n = sqrtf( dx * dx + dy * dy );
-
-			if ( n < 1e-3f ) {
-				dx = 0.0f;
-				dy = 1.0f;		// straight behind: at the bottom
-			} else {
-				dx /= n;
-				dy /= n;
-			}
-			x = SCREEN_WIDTH * 0.5f + dx * SCREEN_WIDTH * 0.40f;
-			y = SCREEN_HEIGHT * 0.5f + dy * SCREEN_HEIGHT * 0.36f;
-			SP_Arrow( x, y, dx, dy, 16.0f, color );
-			WG_TypedText( x - 60, y + ( dy > 0.5f ? -26.0f : 12.0f ), 120, va( "%s  %i", SP_OtherName( o ), (int)VectorLength( rel ) ),
-				color, cls.menuFont, 0.45f, qtrue, qtrue );
-			return;
+		dx = -DotProduct( rel, axis[1] );
+		dy = -DotProduct( rel, axis[2] );
+		n = sqrtf( dx * dx + dy * dy );
+		if ( n < 1e-3f ) {
+			dx = 0.0f;
+			dy = 1.0f;		// straight behind: at the bottom
+		} else {
+			dx /= n;
+			dy /= n;
 		}
-		size = Com_Clamp( 10.0f, 120.0f, radius / ( fwd * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) * SCREEN_WIDTH * 0.5f );
-		d = VectorLength( rel );
-		SCR_FillRect( x - size, y - size, size * 0.5f, 1, box );
-		SCR_FillRect( x + size * 0.5f, y - size, size * 0.5f, 1, box );
-		SCR_FillRect( x - size, y + size, size * 0.5f, 1, box );
-		SCR_FillRect( x + size * 0.5f, y + size, size * 0.5f, 1, box );
-		SCR_FillRect( x - size, y - size, 1, size * 0.5f, box );
-		SCR_FillRect( x - size, y + size * 0.5f, 1, size * 0.5f, box );
-		SCR_FillRect( x + size, y - size, 1, size * 0.5f, box );
-		SCR_FillRect( x + size, y + size * 0.5f, 1, size * 0.5f + 1, box );
-		WG_TypedText( x - 80, y + size + 4, 160, va( "%s  %i", SP_OtherName( o ), (int)d ), SP_NpcColor( o ) ? SP_NpcColor( o ) : dim, cls.menuFont, 0.5f, qtrue, qtrue );
-		SP_Bar( x - 30, y + size + 16, 60, 3, o.hull, green );
-		SP_Bar( x - 30, y + size + 20, 60, 3, o.shield, blue );
-		// where to aim: where it'll be when our bolt gets there
-		{
-			const spShip_t *mine = sp.ship ? sp.ship : sp.mapShip;		// the ship flown (the one picked)
-			vec3_t me, meVel;
+		x = SCREEN_WIDTH * 0.5f + dx * SCREEN_HEIGHT * 0.36f * k;
+		y = SCREEN_HEIGHT * 0.5f + dy * SCREEN_HEIGHT * 0.36f;
+		SP_Arrow( x, y, dx, dy, 12.0f, color );
+		SP_HudText( x, y + ( dy > 0.5f ? -24.0f : 10.0f ), va( "%i", (int)d ), color, 0.4f, 0 );
+		return;
+	}
+	// in view: in reach of the guns or not (under the reticle)
+	ret->inRange = (qboolean)( reach > 0.0f && d <= reach );
+	// its corners, as big as it shows
+	VectorSubtract( pos, cam, rel );
+	const float fwd = Q_max( 1.0f, DotProduct( rel, axis[0] ) );
+	const float ry = Com_Clamp( 10.0f, 120.0f, radius / ( fwd * tanf( DEG2RAD( sp.fovY * 0.5f ) ) ) * SCREEN_HEIGHT * 0.5f ), rx = ry * k;
+	const float flash = sp.targetFlashAt ? 1.0f - ( cls.realtime - sp.targetFlashAt ) / 140.0f : 0.0f;
 
-			SP_OwnPos( me );
-			SP_OwnVel( meVel );
-			const spState_t &st = o.st[o.head];
-			vec3_t aim;
-			float t, lf, ls, lu, px, py;
+	for ( int pass = 0; pass < 2; pass++ ) {
+		const float grow = pass ? 3.0f * ( 1.0f - flash ) : 0.0f, ax = rx + grow * k, ay = ry + grow;
+		const float lx = Q_max( 4.0f, ax * 0.45f ), ly = Q_max( 4.0f, ay * 0.45f ), t = pass ? 1.5f : 1.0f;
+		vec4_t c;
 
-			// a torpedo or missile fitted: LOCK while the target's within 30 degrees of the nose (it'll home in on it)
-			if ( mine && SP_Piloting() ) {
-				qboolean homing = qfalse;
-				vec3_t to;
+		if ( pass && flash <= 0.0f )
+			break;
+		if ( pass )
+			SP_HudFade( sp.targetFlashShield ? hudShield : hudText, flash, c );
+		else
+			VectorCopy4( color, c );
+		for ( int sx = -1; sx <= 1; sx += 2 ) {
+			for ( int sy = -1; sy <= 1; sy += 2 ) {
+				const float cx = x + sx * ax, cy = y + sy * ay;
 
-				for ( int i = 0; i < mine->numWeapons; i++ )
-					homing = (qboolean)( homing || mine->weapons[i].homing > 0.0f );
-				VectorSubtract( pos, me, to );
-				if ( homing && VectorNormalize( to ) > 1.0f && DotProduct( to, sp.axis[0] ) > 0.866f )
-					WG_TypedText( x - 40, y - size - 16, 80, "LOCK", color, cls.menuFont, 0.55f, qtrue, qtrue );
+				SCR_FillRect( sx < 0 ? cx : cx - lx, sy < 0 ? cy : cy - t, lx, t, c );
+				SCR_FillRect( sx < 0 ? cx : cx - t, sy < 0 ? cy : cy - ly, t, ly, c );
 			}
-			if ( mine && mine->numWeapons > 0 && mine->weapons[0].speed > 0.0f ) {
-				t = Distance( pos, me ) / mine->weapons[0].speed;
-				VectorMA( pos, t, st.vel, aim );
-				VectorMA( aim, -t, meVel, aim );		// our own way, which the bolt keeps
-				VectorSubtract( aim, cam, rel );
-				lf = DotProduct( rel, axis[0] );
-				ls = DotProduct( rel, axis[1] );
-				lu = DotProduct( rel, axis[2] );
-				if ( lf > 1.0f ) {
-					px = SCREEN_WIDTH * 0.5f * ( 1.0f - ls / ( lf * tanf( DEG2RAD( sp.fovX * 0.5f ) ) ) );
-					py = SCREEN_HEIGHT * 0.5f * ( 1.0f - lu / ( lf * tanf( DEG2RAD( sp.fovY * 0.5f ) ) ) );
-					SCR_FillRect( px - 4, py - 0.5f, 3, 1.5f, color );
-					SCR_FillRect( px + 1.5f, py - 0.5f, 3, 1.5f, color );
-					SCR_FillRect( px - 0.5f, py - 4, 1.5f, 3, color );
-					SCR_FillRect( px - 0.5f, py + 1.5f, 1.5f, 3, color );
-					SCR_FillRect( px - 0.75f, py - 0.75f, 1.5f, 1.5f, color );
-				}
+		}
+	}
+	SP_HudText( x + rx + 4, y + ry - 8, va( "%i", (int)d ), color, 0.36f, -1 );
+
+	// a torpedo or missile fitted: the ring fills as the nose comes within 30 degrees (C1B3R's lock: it'll
+	// home in on it), and stays whole while it's there
+	if ( mine && SP_Piloting() ) {
+		qboolean homing = qfalse;
+		vec3_t to;
+
+		for ( int i = 0; i < mine->numWeapons; i++ )
+			homing = (qboolean)( homing || mine->weapons[i].homing > 0.0f );
+		VectorSubtract( pos, me, to );
+		if ( homing && VectorNormalize( to ) > 1.0f ) {
+			const float off = RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( to, sp.axis[0] ) ) ) );
+			const float ring = Q_max( rx / k, ry ) + 6.0f;
+
+			if ( off <= 30.0f ) {
+				SP_HudRing( x, y, ring, 1.5f, hudWarn );
+				SP_HudText( x, y - ring - 12, "Locked", hudWarn, 0.36f, 0 );
+			} else if ( off < 60.0f ) {
+				SP_HudArc( x, y, ring, -(float)M_PI * 0.5f, -(float)M_PI * 0.5f + ( 60.0f - off ) / 30.0f * 2.0f * (float)M_PI, 1.5f, hudWarn );
 			}
+		}
+	}
+
+	// the lead pip: where it'll be when our bolt gets there (our own way the bolt keeps), smoothed
+	if ( mine && mine->numWeapons > 0 && mine->weapons[0].speed > 0.0f ) {
+		const spState_t &st = o.st[o.head];
+		const float t = d / mine->weapons[0].speed;
+		vec3_t aim;
+		float px, py;
+
+		VectorMA( pos, t, st.vel, aim );
+		VectorMA( aim, -t, meVel, aim );
+		if ( SP_HudProject( cam, axis, aim, &px, &py ) ) {
+			const float kk = sp.pipAt && cls.realtime - sp.pipAt < 200 ? 1.0f - expf( -( cls.realtime - sp.pipAt ) * 0.012f ) : 1.0f;
+
+			sp.pipX += ( px - sp.pipX ) * kk;
+			sp.pipY += ( py - sp.pipY ) * kk;
+			sp.pipAt = cls.realtime;
+			px = sp.pipX;
+			py = sp.pipY;
+			const float ddx = ( ret->x - px ) / k, ddy = ret->y - py;
+			const qboolean close = (qboolean)( ret->shown && ddx * ddx + ddy * ddy < 7.0f * 7.0f );
+			const float *pc = close ? ( ret->inRange ? hudText : hudAlly ) : color;
+			vec4_t faint;
+
+			ret->onTarget = (qboolean)( close && ret->inRange );
+			if ( ret->onTarget )
+				SP_HudDisc( px, py, 2.2f, hudText );
+			SP_HudRing( px, py, 3.5f, close ? 1.5f : 1.0f, pc );
+			SP_HudLine( px - 6 * k, py, px - 2 * k, py, 1.0f, pc );
+			SP_HudLine( px + 2 * k, py, px + 6 * k, py, 1.0f, pc );
+			SP_HudFade( pc, 0.35f, faint );
+			SP_HudLine( x, y, px, py, 0.75f, faint );
+		} else {
+			sp.pipAt = 0;
+		}
+	}
+}
+
+// the reticle: a ring with four ticks, a dot in it; IN RANGE and ON TARGET under it; red with the guns out
+static void SP_HudReticle( const spReticle_t *r ) {
+	static const vec4_t on = { 1.0f, 1.0f, 1.0f, 0.18f };
+	const float k = SP_HudWide();
+	const qboolean dry = (qboolean)( sp.overheated || ( sp.heat < 0.0f && sp.ship && !sp.ship->numWeapons ) );
+	const float *c = dry ? hudFoeHot : hudText;
+	const float t0 = r->inRange ? 7.0f : 7.5f, t1 = r->inRange ? 14.0f : 12.0f;
+
+	if ( !r->shown )
+		return;
+	if ( r->onTarget )
+		SP_HudDisc( r->x, r->y, 5.5f, on );
+	SP_HudRing( r->x, r->y, 5.5f, r->onTarget ? 1.0f : 0.75f, c );
+	SP_HudLine( r->x + t0 * k, r->y, r->x + t1 * k, r->y, 0.75f, c );
+	SP_HudLine( r->x - t0 * k, r->y, r->x - t1 * k, r->y, 0.75f, c );
+	SP_HudLine( r->x, r->y + t0, r->x, r->y + t1, 0.75f, c );
+	SP_HudLine( r->x, r->y - t0, r->x, r->y - t1, 0.75f, c );
+	SP_HudDisc( r->x, r->y, 0.8f, c );
+	if ( r->inRange && sp.target >= 0 )
+		SP_HudText( r->x, r->y + 20, r->onTarget ? "On target" : "In range", r->onTarget ? hudText : hudDim, 0.32f, 0 );
+
+	// our hits: ticks round it (bigger and coral for a kill)
+	for ( const spMark_t &m : sp.marks ) {
+		const int life = m.kill ? 650 : 360;
+		const float tt = ( cls.realtime - m.at ) / (float)life;
+
+		if ( tt < 0.0f || tt > 1.0f )
+			continue;
+		const float pop = tt < 0.15f ? 1.0f + ( 0.15f - tt ) * 2.4f : 1.0f;
+		const float a = ( 7.0f + tt * 2.0f ) * pop, b = a + ( m.kill ? 7.5f : 4.5f ) * pop;
+		vec4_t col;
+
+		SP_HudFade( m.kill ? hudFoe : m.shield ? hudShield : hudText, tt < 0.6f ? 1.0f : ( 1.0f - tt ) / 0.4f, col );
+		for ( int sx = -1; sx <= 1; sx += 2 )
+			for ( int sy = -1; sy <= 1; sy += 2 )
+				SP_HudLine( r->x + sx * a * 0.7071f * k, r->y + sy * a * 0.7071f, r->x + sx * b * 0.7071f * k, r->y + sy * b * 0.7071f, m.kill ? 1.6f : 1.2f, col );
+	}
+}
+
+// where we blew one up: an X there, and a ring, for a moment
+static void SP_HudKills( void ) {
+	vec3_t cam, axis[3];
+	const float k = SP_HudWide();
+
+	SP_Camera( cam, axis );
+	for ( const spMark_t &m : sp.marks ) {
+		const float t = ( cls.realtime - m.at ) / 700.0f;
+		float x, y;
+		vec4_t c;
+
+		if ( !m.kill || t < 0.0f || t > 1.0f || !SP_HudProject( cam, axis, m.pos, &x, &y ) )
+			continue;
+		const float a = 5.0f + t * 9.0f;
+
+		SP_HudFade( hudFoe, 1.0f - t, c );
+		SP_HudLine( x - a * k, y - a, x + a * k, y + a, 1.5f, c );
+		SP_HudLine( x + a * k, y - a, x - a * k, y + a, 1.5f, c );
+		SP_HudRing( x, y, a * 1.6f, 0.75f, c );
+	}
+}
+
+// the hits on us: an arc on a ring round the middle, the side each came from (blue if the shield took it);
+// the screen's edges red with the hull's
+static void SP_HudHurt( void ) {
+	vec3_t cam, axis[3];
+	const float pain = SP_Pain();
+
+	SP_Camera( cam, axis );
+	for ( const spMark_t &h : sp.hurts ) {
+		const float t = ( cls.realtime - h.at ) / 1300.0f;
+		vec4_t c;
+
+		if ( t < 0.0f || t > 1.0f )
+			continue;
+		const float a = atan2f( -DotProduct( h.pos, axis[2] ), -DotProduct( h.pos, axis[1] ) );
+
+		SP_HudFade( h.shield ? hudShield : hudFoe, ( 1.0f - t ) * 0.9f, c );
+		SP_HudArc( SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.5f, SP_HUD_HURT, a - 0.22f, a + 0.22f, 2.5f, c );
+	}
+	if ( pain > 0.02f ) {
+		const int bands = 10;
+
+		for ( int i = 0; i < bands; i++ ) {
+			const float w = 4.0f, in = i * w;
+			const vec4_t c = { 0.67f, 0.04f, 0.0f, pain * 0.55f * ( 1.0f - i / (float)bands ) * ( 1.0f - i / (float)bands ) };
+
+			SCR_FillRect( in, in, SCREEN_WIDTH - in * 2, w, c );
+			SCR_FillRect( in, SCREEN_HEIGHT - in - w, SCREEN_WIDTH - in * 2, w, c );
+			SCR_FillRect( in, in + w, w, SCREEN_HEIGHT - in * 2 - w * 2, c );
+			SCR_FillRect( SCREEN_WIDTH - in - w, in + w, w, SCREEN_HEIGHT - in * 2 - w * 2, c );
+		}
+	}
+}
+
+// round the middle: throttle, speed and boost on the left (the speed beside them), shield, hull and the
+// guns' heat on the right, each filling from the bottom; the mouse's pull, a dot in a faint circle
+static void SP_HudGauges( void ) {
+	const float cx = SCREEN_WIDTH * 0.5f, cy = SCREEN_HEIGHT * 0.5f, R = SP_HUD_RING, k = SP_HudWide();
+	const float L0 = (float)M_PI * 0.82f, L1 = (float)M_PI * 1.18f, R0 = -(float)M_PI * 0.18f, R1 = (float)M_PI * 0.18f;
+	const spShip_t *s = sp.ship;
+	const qboolean canBoost = (qboolean)( s->boost > 1.0f && s->boostTime > 0.0f );
+	const qboolean boosting = (qboolean)( canBoost && ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f
+		&& !sp.boostSpent && sp.boostLeft > 0.0f && cls.realtime >= sp.ionizedUntil );
+	const float top = s->maxSpeed * ( canBoost ? s->boost : 1.0f );
+	static const vec4_t boostIdle = { 1.0f, 0.84f, 0.42f, 0.55f };
+
+	// left: throttle, speed, boost
+	SP_HudArc( cx, cy, R, L0, L1, 1.5f, hudFaint );
+	SP_HudArc( cx, cy, R, L0, L0 + ( L1 - L0 ) * Com_Clamp( 0.0f, 1.0f, sp.throttle ), 1.5f, hudDim );
+	SP_HudArc( cx, cy, R - 4, L0, L0 + ( L1 - L0 ) * Com_Clamp( 0.0f, 1.0f, top > 0.0f ? sp.speed / top : 0.0f ), 1.0f, boosting ? hudWarn : hudText );
+	if ( canBoost ) {
+		SP_HudArc( cx, cy, R - 7, L0, L1, 1.0f, hudFaint );
+		SP_HudArc( cx, cy, R - 7, L0, L0 + ( L1 - L0 ) * Com_Clamp( 0.0f, 1.0f, sp.boostLeft ), 1.0f,
+			sp.boostSpent ? hudFoeHot : boosting ? hudWarn : boostIdle );
+	}
+	SP_HudText( cx - R * k - 8, cy - 13, va( "%i", (int)sp.speed ), hudText, 0.6f, 1 );
+	SP_HudText( cx - R * k - 8, cy + 4, boosting ? "Boost" : canBoost ? "Speed" : "Speed  (no boost)", boosting ? hudWarn : hudDim, 0.32f, 1 );
+
+	// right: shield, hull, heat
+	SP_HudArc( cx, cy, R, R0, R1, 1.5f, hudFaint );
+	if ( s->shield > 0 )
+		SP_HudArc( cx, cy, R, R1 - ( R1 - R0 ) * Com_Clamp( 0.0f, 1.0f, sp.shield ), R1, 1.5f, hudShield );
+	SP_HudArc( cx, cy, R - 4, R0, R1, 1.0f, hudFaint );
+	SP_HudArc( cx, cy, R - 4, R1 - ( R1 - R0 ) * Com_Clamp( 0.0f, 1.0f, sp.hull ), R1, 1.0f, sp.hull < 0.3f ? hudFoeHot : hudText );
+	if ( sp.heat >= 0.0f ) {
+		SP_HudArc( cx, cy, R - 7, R0, R1, 1.0f, hudFaint );
+		SP_HudArc( cx, cy, R - 7, R1 - ( R1 - R0 ) * Com_Clamp( 0.0f, 1.0f, sp.heat ), R1, 1.0f, sp.overheated || sp.heat < 0.2f ? hudFoeHot : hudDim );
+	}
+
+	// the mouse's pull: how much turn it has asked for that the ship has yet to make
+	if ( !sp.cockpit ) {
+		const float sr = SCREEN_HEIGHT * 0.09f;
+		const float px = Com_Clamp( -1.0f, 1.0f, -sp.pendingYaw / 30.0f ), py = Com_Clamp( -1.0f, 1.0f, sp.pendingPitch / 30.0f );
+		const float x = cx + px * sr * k, y = cy + py * sr;
+
+		SP_HudRing( cx, cy, sr, 0.5f, hudFaint );
+		if ( fabsf( px ) + fabsf( py ) > 0.02f )
+			SP_HudLine( cx, cy, x, y, 0.5f, hudDim );
+		SP_HudDisc( x, y, 1.5f, hudText );
+	}
+}
+
+// what to look out for, over the middle: one on our tail, a torpedo or missile coming, the hull nearly gone,
+// the guns overheated, ionized
+static void SP_HudWarnings( void ) {
+	const qboolean blink = (qboolean)( ( cls.realtime / 250 ) & 1 );
+	vec3_t me;
+	float y = SCREEN_HEIGHT * 0.35f;
+	float six = 0.0f, missile = 0.0f;
+	qboolean torpedo = qfalse;
+
+	SP_OwnPos( me );
+	// on our six: behind us, near, its nose on us (an attacking NPC's, or a player's not in our wing)
+	for ( auto &it : sp.others ) {
+		const spOther_t &o = it.second;
+		vec3_t pos, ang, to, fwd;
+		float d;
+
+		if ( it.first == sp.id || o.kind == 1 || o.kind == 3 || o.wingmate || !SP_OtherAt( o, pos, ang ) )
+			continue;
+		VectorSubtract( pos, me, to );
+		d = VectorNormalize( to );
+		if ( d > 4000.0f || d < 1.0f || DotProduct( to, sp.axis[0] ) > -0.6f )
+			continue;
+		AngleVectors( ang, fwd, NULL, NULL );
+		if ( -DotProduct( fwd, to ) < 0.9f )
+			continue;
+		if ( !six || d < six )
+			six = d;
+	}
+	for ( const spBolt_t &b : sp.bolts ) {
+		if ( b.target != sp.id || ( b.kind != SPW_TORPEDO && b.kind != SPW_MISSILE ) )
+			continue;
+		const float d = Distance( b.pos, me );
+
+		if ( !missile || d < missile ) {
+			missile = d;
+			torpedo = (qboolean)( b.kind == SPW_TORPEDO );
+		}
+	}
+	if ( missile > 0.0f ) {
+		if ( blink )
+			SP_HudText( SCREEN_WIDTH * 0.5f, y, va( "%s incoming  -  %i", torpedo ? "Torpedo" : "Missile", (int)missile ), hudFoeHot, 0.5f, 0 );
+		y += 14;
+	} else if ( six > 0.0f ) {
+		SP_HudText( SCREEN_WIDTH * 0.5f, y, va( "Enemy on your six  -  %i", (int)six ), hudFoe, 0.5f, 0 );
+		y += 14;
+	}
+	if ( sp.hull < 0.25f ) {
+		if ( blink )
+			SP_HudText( SCREEN_WIDTH * 0.5f, y, "Hull critical", hudFoeHot, 0.5f, 0 );
+		y += 14;
+	}
+	if ( sp.overheated ) {
+		SP_HudText( SCREEN_WIDTH * 0.5f, y, "Weapons overheated", hudWarn, 0.5f, 0 );
+		y += 14;
+	}
+	if ( cls.realtime < sp.ionizedUntil ) {
+		if ( blink )
+			SP_HudText( SCREEN_WIDTH * 0.5f, y, "Systems ionized", hudShield, 0.5f, 0 );
+		y += 14;
+	}
+}
+
+// top middle: the target's name (its pilot's, then its kind of ship), how far, its hull in blocks and its shield
+static void SP_HudTargetPanel( void ) {
+	vec3_t me, pos, ang;
+
+	if ( sp.target < 0 || !SP_TargetOk( sp.target ) )
+		return;
+	const spOther_t &o = sp.others[sp.target];
+	auto ship = sp.ships.find( o.ship.empty() ? "shuttle" : o.ship );
+	const char *kind = ship != sp.ships.end() && !ship->second.name.empty() ? ship->second.name.c_str() : "Ship";
+	const float *color = SP_NpcColor( o ) ? SP_NpcColor( o ) : hudText;
+	const float w = 230.0f, x = SCREEN_WIDTH * 0.5f - w * 0.5f, y = 26.0f;
+	const char *what = o.kind == 3 ? "Traffic" : o.kind == 2 ? "Hostile" : o.kind == 1 ? "NPC" : o.wingmate ? "Wingmate" : "";
+
+	SP_OwnPos( me );
+	SP_OtherAt( o, pos, ang );
+	SP_HudGlass( x - 40, y, w + 80, what[0] ? 46 : 38, 0 );
+	SP_HudText( SCREEN_WIDTH * 0.5f, y + 5, o.name.empty() || !Q_stricmp( o.name.c_str(), kind ) ? kind : va( "%s  -  %s", o.name.c_str(), kind ), color, 0.5f, 0 );
+	SP_HudText( x + w + 4, y + 7, va( "%i", (int)Distance( me, pos ) ), hudDim, 0.36f, 1 );
+	SP_HudMeter( x + 20, y + 21, w - 40, 4, o.hull, SP_NpcColor( o ) ? color : hudText, 10 );
+	if ( ship == sp.ships.end() || ship->second.shield > 0 )
+		SP_HudMeter( x + 20, y + 28, w - 40, 1.5f, o.shield, hudShield, 0 );
+	if ( what[0] )
+		SP_HudText( SCREEN_WIDTH * 0.5f, y + 33, what, hudDim, 0.32f, 0 );
+}
+
+// bottom left: our ship, its hull as a number and in blocks, its shield under them
+static void SP_HudOwn( void ) {
+	const float x = 10.0f, y = SCREEN_HEIGHT - 92.0f, w = 200.0f;
+	const spShip_t *s = sp.ship;
+
+	SP_HudGlass( x, y, w, 62, -1 );
+	SP_HudText( x + 10, y + 6, s->name.empty() ? "Your ship" : s->name.c_str(), hudDim, 0.36f, -1 );
+	SP_HudText( x + 10, y + 18, va( "%i", (int)ceilf( sp.hull * 100.0f ) ), sp.hull < 0.3f ? hudFoeHot : hudText, 0.85f, -1 );
+	SP_HudMeter( x + 66, y + 24, w - 80, 4, sp.hull, sp.hull < 0.3f ? hudFoeHot : hudText, 10 );
+	if ( s->shield > 0 ) {
+		SP_HudMeter( x + 66, y + 31, w - 80, 1.5f, sp.shield, hudShield, 0 );
+		SP_HudText( x + 66, y + 37, va( "Hull  -  Shield %i%%", (int)ceilf( sp.shield * 100.0f ) ), hudDim, 0.32f, -1 );
+	} else {
+		SP_HudText( x + 66, y + 37, "Hull  -  no shield", hudDim, 0.32f, -1 );
+	}
+}
+
+// bottom right, beside the radar: the guns (their heat as a charge left), the shots of a torpedo or missile
+// launcher; over it, the maneuvers, each filling as it comes ready
+static void SP_HudWeapons( float right ) {
+	const float w = 150.0f, x = right - w, y = SCREEN_HEIGHT - 92.0f;
+	const spShip_t *s = sp.ship;
+
+	SP_HudGlass( x, y, w, 62, 1 );
+	if ( !s->numWeapons ) {
+		SP_HudText( right - 8, y + 6, "No weapon fitted", hudDim, 0.36f, 1 );
+	} else {
+		SP_HudText( right - 8, y + 6, spGunNames[s->weapons[0].kind], hudDim, 0.36f, 1 );
+		if ( sp.heat >= 0.0f ) {
+			const float pw = SP_HudText( right - 8, y + 16, va( "%i%%", (int)( sp.heat * 100.0f ) ), sp.overheated ? hudFoeHot : hudText, 0.65f, 1 );
+
+			SP_HudText( right - 14 - pw, y + 23, sp.overheated ? "Overheated" : "Charge", sp.overheated ? hudFoeHot : hudDim, 0.36f, 1 );
+			SP_HudMeter( x + 12, y + 40, w - 20, 1.5f, sp.heat, sp.overheated ? hudFoeHot : hudText, 0 );
+		}
+		// what fires off its own shots: how many are left, and its button
+		float ly = y + 47;
+
+		for ( int i = 0; i < s->numWeapons; i++ ) {
+			const spWeapon_t &wp = s->weapons[i];
+
+			if ( wp.ammo <= 0 )
+				continue;
+			SP_HudText( right - 8, ly, va( "%s %i/%i  -  %s", spAmmoNames[wp.kind], Q_max( 0, sp.ammo[i] ), wp.ammo, i ? "Mouse2" : "Mouse1" ),
+				sp.ammo[i] == 0 ? hudFoeHot : hudAlly, 0.32f, 1 );
+			ly -= 9;
+			if ( ly < y + 42 )
+				break;
+		}
+	}
+
+	// the maneuvers we have, over it: each filling as it comes ready, lit while flown
+	if ( sp.moves ) {
+		float my = y - 16;
+
+		for ( int m = SMV_COUNT - 1; m >= 0; m-- ) {
+			if ( !( sp.moves & ( 1u << m ) ) )
+				continue;
+			const int left = sp.moveReady[m] - cls.realtime;
+			const float done = left <= 0 ? 1.0f : 1.0f - left / (float)Q_max( 1, SMV_Cooldown( m ) );
+			const float *c = sp.move == m ? hudWarn : left <= 0 ? hudAlly : hudDim;
+			const float sw = SP_HudText( right - 8, my, sp.move == m ? "Flying" : left <= 0 ? "Ready" : va( "%i s", ( left + 999 ) / 1000 ), c, 0.32f, 1 );
+
+			SP_HudText( right - 16 - sw, my, SMV_Label( m ), sp.move == m ? hudWarn : hudText, 0.36f, 1 );
+			SP_HudMeter( right - 68, my + 10, 60, 1.0f, done, c, 0 );
+			my -= 17;
 		}
 	}
 }
@@ -4072,74 +4692,87 @@ static void SP_DrawHyper( void ) {
 	if ( sp.hyperState == 1 ) {
 		const float k = Com_Clamp( 0.0f, 1.0f, 1.0f - left / (float)Q_max( 1, sp.hyperTotal ) );
 
-		WG_TypedText( 0, 62, SCREEN_WIDTH, va( "Calculating the jump to %s   %i%%", name, (int)( k * 100.0f ) ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
-		SP_Bar( SCREEN_WIDTH * 0.5f - 110, 78, 220, 6, k, cyan );
+		WG_TypedText( 0, 86, SCREEN_WIDTH, va( "Calculating the jump to %s   %i%%", name, (int)( k * 100.0f ) ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
+		SP_Bar( SCREEN_WIDTH * 0.5f - 110, 102, 220, 6, k, cyan );
 	} else {
 		WG_TypedText( 0, 120, SCREEN_WIDTH, va( "Hyperspace in %i", Q_max( 1, ( left + 999 ) / 1000 ) ), cyan, cls.menuFont, 1.2f, qtrue, qtrue );
 		WG_TypedText( 0, 148, SCREEN_WIDTH, va( "to %s", name ), dim, cls.menuFont, 0.6f, qtrue, qtrue );
 	}
 	if ( SP_Piloting() )
-		WG_TypedText( 0, sp.hyperState == 1 ? 88 : 164, SCREEN_WIDTH, "H: the galaxy map, to call it off", dim, cls.menuFont, 0.45f, qtrue, qtrue );
+		WG_TypedText( 0, sp.hyperState == 1 ? 112 : 164, SCREEN_WIDTH, "H: the galaxy map, to call it off", dim, cls.menuFont, 0.45f, qtrue, qtrue );
 }
 
-// the radar: ships round us, seen from above, our nose (a gunner's view) up; their names beside it
+#define SP_RADAR_R		52.0f		// the radar's radius, bottom right
+#define SP_RADAR_RANGE	8000.0f
+
+// the radar's middle
+static void SP_RadarAt( float *x, float *y ) {
+	*x = SCREEN_WIDTH - 12.0f - SP_RADAR_R * SP_HudWide();
+	*y = SCREEN_HEIGHT - 30.0f - SP_RADAR_R;
+}
+
+// the radar: ships round us, seen from above, our nose (a gunner's view) up; the nearest named at the top right
 static void SP_DrawRadar( void ) {
-	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
-	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
-	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f };
+	static const vec4_t back = { 0.024f, 0.04f, 0.063f, 0.5f };
+	static const vec4_t above = { 0.75f, 0.9f, 1.0f, 0.95f }, level = { 0.93f, 0.95f, 0.97f, 0.95f }, below = { 0.55f, 0.65f, 0.8f, 0.95f };
+	const float rr = SP_RADAR_R, range = SP_RADAR_RANGE, k = SP_HudWide();
+	float rx, ry;
+	vec3_t me;
+	float camYaw = sp.ang[YAW];
 
-{
-		static const vec4_t ring = { 0.3f, 0.85f, 1.0f, 0.35f }, back = { 0.0f, 0.05f, 0.1f, 0.5f };
-		const float rx = SCREEN_WIDTH - 70, ry = SCREEN_HEIGHT - 70, rr = 55, range = 8000.0f;
-		vec3_t me;
-		float camYaw = sp.ang[YAW];
+	SP_RadarAt( &rx, &ry );
+	if ( !SP_Piloting() ) {
+		// a gunner's: from the ship they're on, up the way they look
+		vec3_t org, axis[3], va;
 
-		if ( !SP_Piloting() ) {
-			// a gunner's: from the ship they're on, up the way they look
-			vec3_t org, axis[3], va;
-
-			SP_Camera( org, axis );
-			vectoangles( axis[0], va );
-			camYaw = va[YAW];
-		}
-		SP_OwnPos( me );
-		const float yaw = DEG2RAD( camYaw ), cs = cosf( yaw ), sn = sinf( yaw );
-		int listed = 0;
-
-		SCR_FillRect( rx - rr, ry - rr, rr * 2, rr * 2, back );
-		SCR_FillRect( rx - rr, ry, rr * 2, 1, ring );
-		SCR_FillRect( rx, ry - rr, 1, rr * 2, ring );
-		SCR_FillRect( rx - 1, ry - 1, 3, 3, white );
-		for ( auto &it : sp.others ) {
-			vec3_t pos, ang, rel;
-			float fx, fy;
-
-			if ( it.first == sp.id || !SP_OtherAt( it.second, pos, ang ) )
-				continue;		// (a gunner's own ship is the middle)
-			VectorSubtract( pos, me, rel );
-			// in our heading's frame: ahead is up
-			fy = -( rel[0] * cs + rel[1] * sn ) / range * rr;
-			fx = -( -rel[0] * sn + rel[1] * cs ) / range * rr;
-			fx = Com_Clamp( -rr + 2, rr - 2, fx );
-			fy = Com_Clamp( -rr + 2, rr - 2, fy );
-			// NPCs by what they are (red or yellow); players' ships by their height, above or below
-			SCR_FillRect( rx + fx - 1.5f, ry + fy - 1.5f, 3, 3, SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : rel[2] > 200 ? cyan : rel[2] < -200 ? blue : green );
-			if ( it.first == sp.target ) {
-				// the target, ringed
-				SCR_FillRect( rx + fx - 4, ry + fy - 4, 8, 1, white );
-				SCR_FillRect( rx + fx - 4, ry + fy + 3, 8, 1, white );
-				SCR_FillRect( rx + fx - 4, ry + fy - 4, 1, 8, white );
-				SCR_FillRect( rx + fx + 3, ry + fy - 4, 1, 8, white );
-			}
-			if ( listed < 6 ) {
-				WG_TypedText( SCREEN_WIDTH - 240, SCREEN_HEIGHT - 150 - listed * 12, 160,
-					va( "%s  %i", SP_OtherName( it.second ), (int)VectorLength( rel ) ), SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : dim, cls.menuFont, 0.5f, qfalse, qtrue );
-				listed++;
-			}
-		}
-		// beacons and markers: distress signals, convoys, the waypoint
-		CL_SpaceLife_Radar( rx, ry, rr, range, me, cs, sn );
+		SP_Camera( org, axis );
+		vectoangles( axis[0], va );
+		camYaw = va[YAW];
 	}
+	SP_OwnPos( me );
+	const float yaw = DEG2RAD( camYaw ), cs = cosf( yaw ), sn = sinf( yaw );
+	int listed = 0;
+
+	SP_HudDisc( rx, ry, rr, back );
+	SP_HudRing( rx, ry, rr, 0.75f, hudDim );
+	SP_HudRing( rx, ry, rr * 0.5f, 0.5f, hudFaint );
+	SCR_FillRect( rx - rr * k, ry, rr * 2 * k, 0.5f, hudFaint );
+	SCR_FillRect( rx, ry - rr, 0.5f, rr * 2, hudFaint );
+	SP_HudText( rx, ry - rr - 12, va( "Radar  -  %ik", (int)( range / 1000.0f ) ), hudDim, 0.32f, 0 );
+	// us: a small arrow, nose up
+	SP_HudLine( rx, ry - 3, rx - 2.5f * k, ry + 2.5f, 1.0f, hudText );
+	SP_HudLine( rx, ry - 3, rx + 2.5f * k, ry + 2.5f, 1.0f, hudText );
+	for ( auto &it : sp.others ) {
+		vec3_t pos, ang, rel;
+		float fx, fy, n;
+
+		if ( it.first == sp.id || !SP_OtherAt( it.second, pos, ang ) )
+			continue;		// (a gunner's own ship is the middle)
+		VectorSubtract( pos, me, rel );
+		// in our heading's frame: ahead is up; past the edge, on it
+		fy = -( rel[0] * cs + rel[1] * sn ) / range * rr;
+		fx = -( -rel[0] * sn + rel[1] * cs ) / range * rr;
+		n = sqrtf( fx * fx + fy * fy );
+		if ( n > rr - 2 ) {
+			fx *= ( rr - 2 ) / n;
+			fy *= ( rr - 2 ) / n;
+		}
+		fx *= k;
+		// NPCs by what they are; players' ships by their height, above or below
+		const float *c = SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : rel[2] > 200 ? above : rel[2] < -200 ? below : level;
+		const float size = it.second.kind == 0 ? 3.5f : 3.0f;
+
+		SCR_FillRect( rx + fx - size * 0.5f * k, ry + fy - size * 0.5f, size * k, size, c );
+		if ( it.first == sp.target )
+			SP_HudRing( rx + fx, ry + fy, 4.0f, 0.75f, hudText );		// the target, ringed
+		if ( listed < 5 ) {
+			WG_TypedText( SCREEN_WIDTH - 170, 10 + listed * 12, 160, va( "%s  %i", SP_OtherName( it.second ), (int)VectorLength( rel ) ),
+				SP_NpcColor( it.second ) ? SP_NpcColor( it.second ) : hudDim, SP_HudFont(), 0.36f * SP_HUD_TEXT, qfalse, qtrue );
+			listed++;
+		}
+	}
+	// beacons and markers: distress signals, convoys, the waypoint
+	CL_SpaceLife_Radar( rx, ry, rr, range, me, cs, sn );
 }
 
 // a gunner's target: the ship nearest the crosshair, within ~12°; kept while it's within ~25°
@@ -4172,7 +4805,6 @@ void CL_Space_Draw( void ) {
 	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
 	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
 	static const vec4_t green = { 0.4f, 1.0f, 0.5f, 0.9f }, red = { 1.0f, 0.3f, 0.25f, 0.95f };
-	const float cx = SCREEN_WIDTH * 0.5f;
 
 	// the sun's glare and a planet's haze, over the view and under the HUD
 	if ( !SP_InCinematic() )
@@ -4213,103 +4845,47 @@ void CL_Space_Draw( void ) {
 			}
 			if ( sp.turret ) {
 				// the ship nearest the crosshair is the target (kept while it stays near it): its box, hull and shield
-				SP_TurretTarget();
-				SP_DrawTarget();
-				SP_DrawRadar();
-				// out over the ship: a crosshair where the shots go
-				const float cx2 = SCREEN_WIDTH * 0.5f, cy2 = SCREEN_HEIGHT * 0.5f;
+				// out over the ship: the reticle in the middle, where the shots go
+				spReticle_t ret;
 
-				SCR_FillRect( cx2 - 9, cy2, 6, 1, cyan );
-				SCR_FillRect( cx2 + 4, cy2, 6, 1, cyan );
-				SCR_FillRect( cx2, cy2 - 9, 1, 6, cyan );
-				SCR_FillRect( cx2, cy2 + 4, 1, 6, cyan );
+				SP_TurretTarget();
+				SP_HudReticleAt( &ret );
+				SP_DrawTarget( &ret );
+				SP_DrawRadar();
+				SP_HudReticle( &ret );
 				WG_TypedText( 0, SCREEN_HEIGHT - 30, SCREEN_WIDTH, "Turret: the mouse aims round the ship   Attack fires   Use lets go", dim, cls.menuFont, 0.55f, qtrue, qtrue );
 			}
 		}
 		return;
 	}
-	// the sector, and what was last said
-	if ( sp.sector )
-		WG_TypedText( 0, 8, SCREEN_WIDTH, sp.sector->name.c_str(), white, cls.menuFont, 0.8f, qtrue, qtrue );
+	// the sector, top left; what was last said, top middle
+	if ( sp.sector ) {
+		const float lw = SP_HudText( 12, 8, "Sector", hudDim, 0.36f, -1 );
+
+		SP_HudText( 18 + lw, 8, sp.sector->name.c_str(), hudText, 0.36f, -1 );
+	}
 	if ( sp.message[0] && cls.realtime - sp.messageTime < 4000 )
-		WG_TypedText( 0, 28, SCREEN_WIDTH, sp.message, dim, cls.menuFont, 0.6f, qtrue, qtrue );
+		WG_TypedText( 0, 8, SCREEN_WIDTH, sp.message, hudText, SP_HudFont(), 0.42f * SP_HUD_TEXT, qtrue, qtrue );
 	if ( CL_SpaceNet_Silence() > SP_LOST_MS )
 		WG_TypedText( 0, 120, SCREEN_WIDTH, "Signal lost...", red, cls.menuFont, 1.0f, qtrue, qtrue );
 
-	// in the cockpit, where the nose points
-	if ( sp.cockpit ) {
-		SCR_FillRect( cx - 8, SCREEN_HEIGHT * 0.5f, 6, 1, cyan );
-		SCR_FillRect( cx + 3, SCREEN_HEIGHT * 0.5f, 6, 1, cyan );
-		SCR_FillRect( cx, SCREEN_HEIGHT * 0.5f - 8, 1, 6, cyan );
-		SCR_FillRect( cx, SCREEN_HEIGHT * 0.5f + 3, 1, 6, cyan );
-	}
-
-	// speed and throttle, hull and shield
+	// round the middle: the gauges, the hits on us, the reticle, the target and where we blew one up
 	if ( sp.ship ) {
-		const float y = SCREEN_HEIGHT - 70;
+		spReticle_t ret;
+		float rx, ry;
 
-		WG_TypedText( cx - 120, y - 16, 240, va( "%i  /  %i", (int)sp.speed, (int)sp.ship->maxSpeed ), white, cls.menuFont, 0.65f, qtrue, qtrue );
-		SP_Bar( cx - 120, y, 240, 8, sp.ship->maxSpeed > 0 ? sp.speed / ( sp.ship->maxSpeed * sp.ship->boost ) : 0, cyan );
-		SP_Bar( cx - 120, y + 10, 240, 4, sp.throttle, dim );
-		WG_TypedText( cx - 120, y + 18, 60, "Hull", dim, cls.menuFont, 0.5f, qfalse, qtrue );
-		SP_Bar( cx - 80, y + 20, 200, 6, sp.hull, sp.hull < 0.3f ? red : green );
-		if ( sp.ship->shield > 0 ) {
-			WG_TypedText( cx - 120, y + 28, 60, "Shield", dim, cls.menuFont, 0.5f, qfalse, qtrue );
-			SP_Bar( cx - 80, y + 30, 200, 6, sp.shield, blue );
-		}
-		SP_HeatBar( cx - 80, y + ( sp.ship->shield > 0 ? 40 : 30 ), 200, 6, qtrue );
-		// what else it fires: torpedoes' and missiles' shots left; nothing fitted, said
-		{
-			const float ay = y + ( sp.ship->shield > 0 ? 40 : 30 ) - 3, ax = sp.heat >= 0.0f ? cx + 128 : cx - 80;
-			int shown = 0;
-
-			for ( int i = 0; i < sp.ship->numWeapons; i++ ) {
-				const spWeapon_t &w = sp.ship->weapons[i];
-
-				if ( w.ammo <= 0 )
-					continue;
-				WG_TypedText( ax + shown * 110, ay, 110, va( "%s %i/%i  (%s)", spAmmoNames[w.kind], Q_max( 0, sp.ammo[i] ), w.ammo, i ? "Mouse2" : "Mouse1" ),
-					sp.ammo[i] == 0 ? red : white, cls.menuFont, 0.42f, qfalse, qtrue );
-				shown++;
-			}
-			if ( !sp.ship->numWeapons && SP_Piloting() )
-				WG_TypedText( cx - 80, ay, 220, "No weapon fitted", dim, cls.menuFont, 0.42f, qfalse, qtrue );
-		}
-		// the maneuvers we have: each filling as it comes ready, lit while flown
-		if ( sp.moves && SP_Piloting() ) {
-			static const vec4_t ready = { 0.55f, 0.85f, 1.0f, 0.9f }, flown = { 1.0f, 0.85f, 0.35f, 0.95f }, wait = { 0.4f, 0.45f, 0.5f, 0.8f };
-			int count = 0;
-
-			for ( int m = 0; m < SMV_COUNT; m++ )
-				count += ( sp.moves >> m ) & 1;
-			// over the speed, so the key help under it stays clear
-			const float my = y - 34;
-			float mx = cx - count * 30.0f + 2;
-
-			for ( int m = 0; m < SMV_COUNT; m++ ) {
-				if ( !( sp.moves & ( 1u << m ) ) )
-					continue;
-				const int left = sp.moveReady[m] - cls.realtime;
-				const float done = left <= 0 ? 1.0f : 1.0f - left / (float)Q_max( 1, SMV_Cooldown( m ) );
-
-				SP_Bar( mx, my + 9, 56, 3, done, sp.move == m ? flown : left <= 0 ? ready : wait );
-				WG_TypedText( mx, my, 56, SMV_Label( m ), sp.move == m ? flown : left <= 0 ? ready : wait, cls.menuFont, 0.4f, qtrue, qtrue );
-				mx += 60;
-			}
-		}
-		// the boost bar, beside the speed: orange while it's run dry
-		{
-			static const vec4_t boostOn = { 0.9f, 0.75f, 0.3f, 0.9f }, boostOut = { 1.0f, 0.4f, 0.2f, 0.9f };
-
-			if ( SP_Piloting() && ( sp.ship->boost <= 1.0f || sp.ship->boostTime <= 0.0f ) ) {
-				WG_TypedText( cx + 124, y - 2, 60, "No boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
-			} else if ( SP_Piloting() ) {
-				WG_TypedText( cx + 124, y - 2, 60, "Boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
-				SP_Bar( cx + 124, y + 8, 50, 6, sp.boostLeft, sp.boostSpent ? boostOut : boostOn );
-			}
-		}
+		SP_HudReticleAt( &ret );
+		SP_HudHurt();
+		SP_HudGauges();
+		SP_DrawTarget( &ret );
+		SP_HudReticle( &ret );
+		SP_HudKills();
+		SP_HudWarnings();
+		SP_HudTargetPanel();
+		SP_HudOwn();
+		SP_RadarAt( &rx, &ry );
+		SP_HudWeapons( rx - SP_RADAR_R * SP_HudWide() - 12.0f );
 	}
-	SP_DrawTarget();
 
 	// docked, just out of hyperspace, near the station
 	if ( sp.docked )
@@ -4419,6 +4995,7 @@ void CL_Space_SkyScene( const refdef_t *fd ) {
 }
 
 void CL_Space_RendererRestarted( void ) {
+	sp.hudFont = 0;
 	SPP_Forget();
 	SG_Forget();
 	SM_Forget();

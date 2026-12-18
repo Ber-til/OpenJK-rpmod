@@ -267,7 +267,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/space build` (RPMod admins) opens or closes the build panel, to build the sector you fly in (N)
 - `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off
 - `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the middle mouse button, Backspace)
-- `/space npc spawn <ship> [passive|aggressive] [count] [name]` (RPMod admins) puts NPC ships ahead of you; `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
+- `/space npc spawn <ship> [passive|aggressive] [count] [rookie|veteran|ace] [name]` (RPMod admins) puts NPC ships ahead of you (their pilots' skill: none named, a mix); `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
 - `/space say <text>` talks to everyone flying in the sector (Y); `/space say link <text>` to the ship linked with yours; `/space hail` hails the ship in your target box; `/space answer yes|no|end` answers a hail (F1, F2) or ends the link
 - `/space land` near a planet that's landed on lands there (F)
 - `/space wing invite [id]|join|leave|kick <id>|follow` flies in a wing (invites the ship in your target box; J follows the leader); `/space say wing <text>` talks to it

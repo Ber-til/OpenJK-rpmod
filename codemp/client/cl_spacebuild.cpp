@@ -63,6 +63,7 @@ static const char *sbNebulaHex[] = { "#3a5cff", "#a040ff", "#ff40a0", "#ff5a3a",
 #define SB_KINDS	( (int)ARRAY_LEN( sbKinds ) )
 static const char *sbShapes[] = { "Ball", "Ring" };
 static const char *sbModes[] = { "Aggressive", "Passive" };
+static const char *sbSkills[] = { "Mixed", "Rookie", "Veteran", "Ace" };	// its pilots' skill (C1B3R's words, lower case)
 
 static const vec4_t sbBack = { 0.02f, 0.05f, 0.1f, 0.88f }, sbBorder = { 0.3f, 0.6f, 0.85f, 0.7f };
 static const vec4_t sbItem = { 0.08f, 0.14f, 0.22f, 0.95f }, sbItemOn = { 0.15f, 0.4f, 0.6f, 0.95f };
@@ -84,7 +85,7 @@ static struct {
 	int			kind;				// in sbKinds
 	int			pick[SB_KINDS];		// what of that kind (its catalog entries, or the ships)
 	float		scale, size, dock, spread, minScale, maxScale, respawn;
-	int			count, npcCount, shape, mode;
+	int			count, npcCount, shape, mode, npcSkill;
 	qboolean	solid;
 	float		distance, yaw, pitch;
 	unsigned	seed;
@@ -712,7 +713,8 @@ static void SB_Place( void ) {
 		break;
 	}
 	case SPT_NPC:
-		f += va( ",\"extra\":{\"mode\":\"%s\",\"count\":%i,\"respawn\":%g}", sb.mode ? "passive" : "aggressive", sb.npcCount, sb.respawn );
+		f += va( ",\"extra\":{\"mode\":\"%s\",\"count\":%i,\"respawn\":%g,\"skill\":\"%s\"}", sb.mode ? "passive" : "aggressive", sb.npcCount, sb.respawn,
+			Q_strlwr( va( "%s", sbSkills[Com_Clampi( 0, 3, sb.npcSkill )] ) ) );
 		break;
 	case SPT_BEACON:
 		f += va( ",\"extra\":{\"color\":\"%s\",\"name\":", sbBeaconHex[Com_Clampi( 0, (int)ARRAY_LEN( sbBeaconHex ) - 1, sb.beaconColor )] );
@@ -1166,6 +1168,14 @@ static float SB_DrawPlace( float y ) {
 
 			SB_Label( y, "Mode" );
 			WG_ChoiceList( &st, &m, SB_X + 92, y, SB_W - 100, SB_ROW - 2, &sb.mode, sbModes, 2, qtrue );
+		}
+		y += SB_ROW;
+		{
+			const wgStyle_t st = SB_Style( sbItem );
+			const wgMouse_t m = SB_Mouse();
+
+			SB_Label( y, "Pilots" );
+			WG_ChoiceList( &st, &m, SB_X + 92, y, SB_W - 100, SB_ROW - 2, &sb.npcSkill, sbSkills, 4, qtrue );
 		}
 		y += SB_ROW;
 		SB_IntNum( y, "How many", &sb.npcCount, 1, 1, 10 );
