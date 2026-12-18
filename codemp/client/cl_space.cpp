@@ -2093,7 +2093,7 @@ static void SP_Fly( float dt ) {
 	}
 	// an ion bolt hit us: half the turn, no boost, for a moment
 	const qboolean ionized = (qboolean)( cls.realtime < sp.ionizedUntil );
-	// no booster in its gear: no boost at all
+	// a ship that doesn't boost (its own numbers): none at all
 	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f && !ionized
 		&& s->boost > 1.0f && s->boostTime > 0.0f );
 	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
@@ -3396,11 +3396,12 @@ static void SP_AddEngine( const vec3_t pos, const vec3_t ang, const spShip_t *sh
 	const byte jet[4] = { (byte)( 120 + 100 * g ), (byte)( 70 + 80 * g ), (byte)( 40 + 60 * g ), 255 };
 	float size = ship ? ship->radius : 0.0f, spread = 0.0f;
 
-	if ( !ship || ship->radius <= 0.0f )
+	// only where its owner placed one (Looks): a glow guessed at the stern looked wrong on most hulls
+	if ( !ship || ship->radius <= 0.0f || !look || !look->hasEngine )
 		return;
 	AnglesToAxis( ang, axis );
-	if ( look && look->hasEngine ) {
-		// placed by hand (its look): on the hull in its model's units, its jet aimed from straight back
+	{
+		// on the hull in its model's units, its jet aimed from straight back
 		vec3_t dirAng, local;
 
 		VectorCopy( pos, stern );
@@ -3414,9 +3415,6 @@ static void SP_AddEngine( const vec3_t pos, const vec3_t ang, const spShip_t *sh
 			back[c] = local[0] * axis[0][c] + local[1] * axis[1][c] + local[2] * axis[2][c];
 		size = ship->radius * look->engineSize;
 		spread = look->engineSpread * ship->scale;
-	} else {
-		VectorScale( axis[0], -1.0f, back );
-		VectorMA( pos, -ship->radius * 0.8f, axis[0], stern );
 	}
 	// its glow lights the hull round it
 	SP_AddLight( stern, cam, 150.0f + 200.0f * g, glow[0] / 255.0f, glow[1] / 255.0f, glow[2] / 255.0f );
@@ -4304,7 +4302,7 @@ void CL_Space_Draw( void ) {
 			static const vec4_t boostOn = { 0.9f, 0.75f, 0.3f, 0.9f }, boostOut = { 1.0f, 0.4f, 0.2f, 0.9f };
 
 			if ( SP_Piloting() && ( sp.ship->boost <= 1.0f || sp.ship->boostTime <= 0.0f ) ) {
-				WG_TypedText( cx + 124, y - 2, 60, "No booster", dim, cls.menuFont, 0.45f, qfalse, qtrue );
+				WG_TypedText( cx + 124, y - 2, 60, "No boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
 			} else if ( SP_Piloting() ) {
 				WG_TypedText( cx + 124, y - 2, 60, "Boost", dim, cls.menuFont, 0.45f, qfalse, qtrue );
 				SP_Bar( cx + 124, y + 8, 50, 6, sp.boostLeft, sp.boostSpent ? boostOut : boostOn );

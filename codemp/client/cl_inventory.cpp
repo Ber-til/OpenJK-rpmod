@@ -154,8 +154,6 @@ static struct {
 	struct { char key[16]; float base, fitted; } fitStat[16];
 	int			numStats;
 	float		fitBudget[4];	// mass, its limit, energy drawn, energy there
-	char		fitLacks[4][16];	// the slots empty that it needs: reactor, engine (no launch), booster, shield
-	int			numLacks;
 
 	qboolean	mapping;		// a ship's page shows its map (RPMod admins)
 	int			mapOf;			// the ship (item id) its map was asked for
@@ -415,7 +413,7 @@ void CL_Inventory_Frame( void ) {
 	}
 	if ( HTTP_Poll( &invFitHttp ) ) {
 		if ( invFitHttp.status == 200 && !strncmp( invFitHttp.answer, "ok", 2 ) ) {
-			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = inv.numLacks = 0;
+			inv.numSlots = inv.numHave = inv.numStats = inv.numGuns = 0;
 			for ( const char *l = strchr( invFitHttp.answer, '\n' ); l; l = strchr( l, '\n' ) ) {
 				char line[512], *f[10];
 				int n = 0;
@@ -461,8 +459,6 @@ void CL_Inventory_Frame( void ) {
 					g.damage = (float)atof( f[3] );
 					g.refire = (float)atof( f[4] );
 					g.ammo = atoi( f[5] );
-				} else if ( !strcmp( f[0], "lacks" ) && n >= 2 && inv.numLacks < (int)ARRAY_LEN( inv.fitLacks ) ) {
-					Q_strncpyz( inv.fitLacks[inv.numLacks++], f[1], sizeof( inv.fitLacks[0] ) );
 				} else if ( !strcmp( f[0], "live" ) && n >= 2 ) {
 					CL_Space_Refit( f[1] );		// docked in it: it flies by the new numbers from now
 				}
@@ -1274,19 +1270,6 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
 		return;
 	}
-	// what it can't do for an empty slot
-	if ( inv.numLacks ) {
-		std::string lacks;
-
-		for ( int i = 0; i < inv.numLacks; i++ ) {
-			const char *k = inv.fitLacks[i];
-
-			lacks += va( "%s%s", i ? "; " : "", !strcmp( k, "reactor" ) ? "no reactor: it can't launch" : !strcmp( k, "engine" ) ? "no engine: it can't launch"
-				: !strcmp( k, "booster" ) ? "no booster: no boost" : !strcmp( k, "shield" ) ? "no shield generator: no shields" : k );
-		}
-		INV_Text( x, y, w, lacks.c_str(), ivOrange, inv.font, IV_SMALL, qfalse );
-		y += 14;
-	}
 	// what it fires, then what it all makes of it: two columns, the unfitted number and the fitted one
 	if ( !inv.numGuns ) {
 		INV_Text( x, y, w, "Fires nothing: fit a weapon (lasers, ions, torpedoes, missiles)", ivOrange, inv.font, IV_SMALL, qfalse );
@@ -1400,12 +1383,12 @@ static void INV_DrawLooks( const invItem_t *it, float x, float y, float w, float
 		const float cw = ( w - 4 ) / 4.0f, cx = x + ( c % 4 ) * ( cw + 1.33f ), cy = y + ( c / 4 ) * 15;
 
 		INV_Box( cx, cy, cw, 13, i == inv.partSel ? ivOrange : INV_InRect( cx, cy, cw, 13 ) ? ivItemHover : ivItem );
-		INV_Text( cx + 2, cy, cw - 4, i == INV_ENGINE ? ( inv.lookEngine ? "Engine" : "Engine (auto)" ) : INV_PartName( inv.lookPart[i].model ),
+		INV_Text( cx + 2, cy, cw - 4, i == INV_ENGINE ? ( inv.lookEngine ? "Engine" : "Engine (none)" ) : INV_PartName( inv.lookPart[i].model ),
 			i == INV_ENGINE ? ivYellow : ivWhite, inv.font, IV_SMALL * 0.9f, qfalse );
 		if ( INV_Clicked( cx, cy, cw, 13 ) ) {
 			inv.partSel = i == inv.partSel ? -1 : i;
 			if ( inv.partSel == INV_ENGINE && !inv.lookEngine ) {
-				// placed by hand from now: where the automatic one is, near the stern, pointing straight back
+				// one placed from now (none's drawn without): near the stern, pointing straight back
 				const float back = Q_max( fabsf( invView.mins[0] ), fabsf( invView.mins[1] ) );
 
 				inv.lookEngine = qtrue;
@@ -1417,10 +1400,10 @@ static void INV_DrawLooks( const invItem_t *it, float x, float y, float w, float
 		}
 	}
 	y += ( ( inv.numParts + 4 ) / 4 ) * 15 + 2;
-	// the engine picked: moved, aimed (yaw, pitch), split in two (roll), sized, back to automatic (remove)
+	// the engine picked: moved, aimed (yaw, pitch), split in two (roll), sized, removed
 	if ( inv.partSel == INV_ENGINE && inv.lookEngine ) {
 		static const char *labels[] = { "Back", "Fore", "Left", "Right", "Down", "Up", "Aim L", "Aim R", "Aim up", "Aim dn", "Join", "Split",
-			"Smaller", "Bigger", "", "Auto" };
+			"Smaller", "Bigger", "", "Remove" };
 		const float sw = ( w - 7 ) / 8.0f;
 
 		for ( int b = 0; b < 16 && y + 16 * ( b / 8 + 1 ) <= bottom - 20; b++ ) {
@@ -1843,7 +1826,7 @@ static void INV_DrawStaff( void ) {
 
 		INV_Text( x, y + 2, label, ship ? "Ship type" : comp ? "Ship component" : "Model", ivOrange, inv.font, IV_TEXT, qfalse );
 		INV_Field( fx, y, fw, IV_CTRL_H, inv.model, 4, ship ? "xwing, z95, tiefighter, jedi_shuttle..."
-			: comp ? "engine_mk2, shield_mk1, reactor_mk1, droid_mk1..." : "models/... (optional)", qfalse );
+			: comp ? "shield_mk1, armor_mk2, weapon_mk1, droid_mk1..." : "models/... (optional)", qfalse );
 	}
 	y += IV_CTRL_H + 14;
 
@@ -1854,7 +1837,7 @@ static void INV_DrawStaff( void ) {
 		else if ( !inv.name[0] && Q_stricmp( invKinds[inv.kind], "component" ) )
 			INV_Message( "Give it a name", qtrue );
 		else if ( !Q_stricmp( invKinds[inv.kind], "component" ) && !inv.model[0] )
-			INV_Message( "Which component? Its type: engine_mk2, shield_mk1, reactor_mk1...", qtrue );
+			INV_Message( "Which component? Its type: shield_mk1, armor_mk2, weapon_mk1...", qtrue );
 		else if ( !Q_stricmp( invKinds[inv.kind], "ship" ) && !inv.model[0] )
 			INV_Message( "Which ship? Its type: xwing, z95, tiefighter, jedi_shuttle...", qtrue );
 		else
