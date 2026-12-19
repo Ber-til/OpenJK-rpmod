@@ -367,6 +367,11 @@ typedef struct refexport_s {
 		// each with its own texture coordinates (st): the round minimap turned, unsheared on a wide screen.
 		// NULL on renderers without it
 		void				(*DrawQuadPic)							( const float xy[4][2], const float st[4][2], qhandle_t hShader );
+		// space's second lights, for the models drawn again over a ship with RF_SPACEFILL (lit only by the
+		// fill: a nebula's glow, its colour 0 to 1 from fillDir) or RF_SPACERIM (lit only from behind the
+		// model as seen, tilted toward fillDir: its edges, in rim's colour); NULL fill or rim: off.
+		// NULL on renderers without it
+		void				(*SpaceShellLight)						( const float *fill, const float *fillDir, const float *rim );
 	} ext;
 
 } refexport_t;

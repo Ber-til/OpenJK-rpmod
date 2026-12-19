@@ -163,6 +163,7 @@ void		SPB_MapShips( std::vector<smShip_t> &out );	// every ship we know of in th
 qboolean	SPB_MapOpen( void );
 void		SPB_SkyVec( float s, float t, int face, vec3_t out );	// a sky box face's point (s, t from -1 to 1)
 void		SPB_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba );
+void		SPB_AddSpriteTurned( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba, float rotation );
 qboolean	SPB_View( vec3_t cam, vec3_t axis[3], float *fovX, float *fovY );	// the view space is seen from
 void		SPB_Follow( qboolean on );					// the autopilot keeps our wing slot (CL_SpaceLife_FollowSlot)
 qboolean	SPB_Following( void );
@@ -198,6 +199,11 @@ void		SLK_Light( const spSector_t *s, const vec3_t cam );	// the models of the n
 void		SLK_LightOff( void );
 const qhandle_t *SLK_Nebula( const spSector_t *s );	// its six sky faces (made a face a frame), NULL not yet or none
 void		SLK_AddDust( const spSector_t *s, const vec3_t cam );
+void		SLK_AddFineStars( const spSector_t *s, const vec3_t cam );	// faint points over the sky's stars
+void		SLK_AddClouds( const spSector_t *s, const vec3_t cam );	// the nebula's clouds round the camera, flown through
+float		SLK_CloudAt( const spSector_t *s, const vec3_t at );	// how thick its clouds are there, 0 to 1
+qboolean	SLK_Shells( qhandle_t *fill, qhandle_t *rim );
+qhandle_t	SLK_Halo( void );						// the glow round bright things' shader, 0 if not drawn (cl_spaceGlow)	// the ships' light shells' shaders, qfalse if not drawn
 void		SLK_Draw2D( const spSector_t *s );			// the sun's glare, a planet's haze: over the view, under the HUD
 void		SLK_Forget( void );
 

@@ -1664,6 +1664,8 @@ typedef struct trGlobals_s {
 	// OpenJK-rpmod: space's light for scenes with no world (re->ext.SpaceLight): 0 to 1 colours, toward the sun
 	qboolean				spaceLightOn;
 	vec3_t					spaceAmbient, spaceDirected, spaceDir;
+	qboolean				spaceShellOn;		// RF_SPACEFILL / RF_SPACERIM's lights (re->ext.SpaceShellLight)
+	vec3_t					spaceFill, spaceFillDir, spaceRim;
 
 	image_t					*defaultImage;
 	image_t					*scratchImage[NUM_SCRATCH_IMAGES];
@@ -2390,6 +2392,7 @@ int RE_ShaderSeeThrough( const char *name );	// OpenJK-rpmod
 void RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void RE_MakeShader( const char *text );
 void RE_SpaceLight( const float *ambient, const float *directed, const float *dir );	// OpenJK-rpmod
+void RE_SpaceShellLight( const float *fill, const float *fillDir, const float *rim );	// OpenJK-rpmod
 qboolean RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );	// OpenJK-rpmod
 
 /*

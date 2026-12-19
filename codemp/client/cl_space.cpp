@@ -61,6 +61,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_NEAR			1400.0f		// nearer than this, drawn where it is
 #define SP_FAR			1950.0f		// everything farther squeezed in before this
 #define SP_BOX			900.0f		// the sky's polygons round the camera
+#define SP_SHELL_RANGE	15000.0f	// ships nearer than this get their light shells (cl_spaceShipLight)
 #define SP_INTERP_MS	100			// other ships drawn this far behind
 #define SP_EXTRAP_MS	250			// and run on at most this far past their last word
 #define SP_GONE_MS		3000		// not in a snapshot this long: gone
@@ -3162,6 +3163,22 @@ static void SP_AddShip( const spShip_t *s, const spLook_t *constLook, const vec3
 	}
 	ent.customSkin = SP_SkinOf( s, look );
 	re->AddRefEntityToScene( &ent );
+	// near enough to see: drawn again, lit by the nebula's glow, and round its edges
+	{
+		qhandle_t fill, rim;
+
+		if ( VectorLength( rel ) < SP_SHELL_RANGE && SLK_Shells( &fill, &rim ) ) {
+			refEntity_t shell = ent;
+
+			shell.customSkin = 0;
+			shell.customShader = fill;
+			shell.renderfx = RF_NOSHADOW | RF_SPACEFILL;
+			re->AddRefEntityToScene( &shell );
+			shell.customShader = rim;
+			shell.renderfx = RF_NOSHADOW | RF_SPACERIM;
+			re->AddRefEntityToScene( &shell );
+		}
+	}
 	if ( look && look->paint[3] && sp.hPaint ) {
 		refEntity_t paint = ent;
 
@@ -3354,6 +3371,7 @@ static void SP_AddBackground( const vec3_t cam ) {
 		if ( nebula )
 			SP_AddBox( nebula, 0 );
 	}
+	SLK_AddFineStars( sp.sector, cam );
 	SPP_AddStars( sp.sector, cam );		// the planets are passes of their own (SPP_RenderPlanets)
 }
 
@@ -3414,6 +3432,19 @@ static void SP_AddSpriteEx( const vec3_t at, const vec3_t cam, float radius, qha
 	for ( int i = 0; i < 4; i++ )
 		ent.shaderRGBA[i] = rgba[i];
 	re->AddRefEntityToScene( &ent );
+}
+
+// a soft glow round something bright, its colour scaled by k (cl_spaceGlow)
+static void SP_AddHalo( const vec3_t at, const vec3_t cam, float radius, const byte *rgb, float k ) {
+	const qhandle_t halo = SLK_Halo();
+	byte rgba[4];
+
+	if ( !halo || k <= 0.01f )
+		return;
+	for ( int i = 0; i < 3; i++ )
+		rgba[i] = (byte)Com_Clampi( 0, 255, (int)( rgb[i] * k ) );
+	rgba[3] = 255;
+	SP_AddSprite( at, cam, radius, halo, rgba );
 }
 
 // smoke, fire, fireballs and sparks: moved on, grown, faded; those done forgotten
@@ -3533,6 +3564,7 @@ static void SP_AddEngine( const vec3_t pos, const vec3_t ang, const spShip_t *sh
 
 		VectorMA( stern, spread > 0.0f ? ( n ? 0.5f : -0.5f ) * spread : 0.0f, axis[1], at );
 		SP_AddSprite( at, cam, size * ( 0.18f + 0.22f * g + ( boost ? 0.12f : 0.0f ) ) * ( spread > 0.0f ? 0.7f : 1.0f ), sp.hEngine, glow );
+		SP_AddHalo( at, cam, size * ( 0.55f + 0.6f * g + ( boost ? 0.35f : 0.0f ) ) * ( spread > 0.0f ? 0.7f : 1.0f ), glow, 0.18f + 0.22f * g );
 		if ( g > 0.05f ) {
 			VectorMA( at, size * ( 0.4f + 1.4f * g + ( boost ? 0.8f : 0.0f ) ), back, tail );
 			SP_AddLine( at, tail, cam, size * ( 0.12f + 0.1f * g ) * ( spread > 0.0f ? 0.7f : 1.0f ), sp.hEngine, jet );
@@ -3788,17 +3820,20 @@ static void SP_AddCombat( const vec3_t cam ) {
 			SP_AddLine( b.pos, tail, cam, torpedo ? 18.0f : 10.0f, sp.hBoltGlow, torpedo ? torpedoTrail : missileTrail );
 			SP_AddSprite( b.pos, cam, ( torpedo ? 70.0f : 38.0f ) * flicker, sp.hFlash, torpedo ? torpedoHead : missileHead );
 			SP_AddSprite( b.pos, cam, ( torpedo ? 26.0f : 14.0f ) * flicker, sp.hFlash, boltCore );
+			SP_AddHalo( b.pos, cam, ( torpedo ? 240.0f : 130.0f ) * flicker, torpedo ? torpedoHead : missileHead, 0.35f );
 			break;
 		}
 		case SPW_ION:
 			VectorMA( b.pos, -Q_min( 260.0f, b.speed * t ), b.dir, tail );
 			SP_AddLine( b.pos, tail, cam, 14.0f, sp.hIonGlow, ionGlow );
 			SP_AddLine( b.pos, tail, cam, 4.0f, sp.hIonCore, boltCore );
+			SP_AddHalo( b.pos, cam, 110.0f, ionGlow, 0.55f );
 			break;
 		default:
 			VectorMA( b.pos, -Q_min( 220.0f, b.speed * t ), b.dir, tail );
 			SP_AddLine( b.pos, tail, cam, 10.0f, sp.hBoltGlow, boltGlow );
 			SP_AddLine( b.pos, tail, cam, 3.0f, sp.hBoltCore, boltCore );
+			SP_AddHalo( b.pos, cam, 90.0f, boltGlow, 0.55f );
 			break;
 		}
 	}
@@ -3816,6 +3851,8 @@ static void SP_AddCombat( const vec3_t cam ) {
 			ion ? sp.hIonGlow : sp.hFlash, rgba );
 		if ( f.blast )
 			SP_AddSprite( f.pos, cam, 80.0f + 300.0f * k, sp.hFlash, rgba );
+		// and its light spilling round it
+		SP_AddHalo( f.pos, cam, f.blast ? 600.0f + 900.0f * k : heavy ? 360.0f + 400.0f * k : 160.0f + 120.0f * k, rgba, 0.45f );
 	}
 }
 
@@ -3868,6 +3905,7 @@ static void SP_AddObjects( const vec3_t cam, int skip ) {
 		return;
 	}
 	SP_AddThings( cam );
+	SLK_AddClouds( sp.sector, cam );
 	SLK_AddDust( sp.sector, cam );
 	CL_SpaceLife_AddScene( cam );
 	if ( SP_Piloting() )
@@ -5131,6 +5169,10 @@ void SPB_SkyVec( float s, float t, int face, vec3_t out ) {
 
 void SPB_AddSprite( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba ) {
 	SP_AddSprite( at, cam, radius, shader, rgba );
+}
+
+void SPB_AddSpriteTurned( const vec3_t at, const vec3_t cam, float radius, qhandle_t shader, const byte *rgba, float rotation ) {
+	SP_AddSpriteEx( at, cam, radius, shader, rgba, rotation, 0.0f );
 }
 
 void SPB_Halt( void ) {
