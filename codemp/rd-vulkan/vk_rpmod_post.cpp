@@ -72,6 +72,7 @@ static cvar_t	*r_sunShafts;
 static cvar_t	*r_sunShaftsIntensity;
 static cvar_t	*r_motionBlur;
 static cvar_t	*r_dofBokeh;
+static cvar_t	*r_unfocusedLite, *rp_comUnfocused;
 
 #define RP_MAX_HAZE			12		// heat haze's sources a view, six a pass
 #define RP_MAX_WET			4		// rain boxes a view whose ground is wet
@@ -329,6 +330,45 @@ void vk_rpmod_register_cvars( void ) {
 	ri.Cvar_CheckRange( r_motionBlur, 0, 1, qfalse );
 	r_dofBokeh = ri.Cvar_Get( "r_dofBokeh", "1", CVAR_ARCHIVE_ND, "Bokeh in the cinematic camera's depth of field: bright points blur into round discs, from 0 (off, as in OpenGL) to 1" );
 	ri.Cvar_CheckRange( r_dofBokeh, 0, 1, qfalse );
+	r_unfocusedLite = ri.Cvar_Get( "r_unfocusedLite", "1", CVAR_ARCHIVE_ND, "While the game's window isn't the one in front: 1 turns off the costly effects (ambient occlusion, real shadows, reflections, water, volumetric light, sun shafts, SMAA...) until it's in front again, to leave the graphics card to the window you play in; 0 keeps them. How fast it draws meanwhile is com_maxfpsUnfocused" );
+	ri.Cvar_CheckRange( r_unfocusedLite, 0, 1, qtrue );
+	rp_comUnfocused = ri.Cvar_Get( "com_unfocused", "0", CVAR_ROM, "" );
+}
+
+/*
+===============
+the costly effects off while the window isn't in front (r_unfocusedLite): their settings read as 0
+for the drawing, each frame (a setting changed meanwhile is set again from its text), and back from
+their text once it's in front; what's saved to the config is the text, so it never changes
+===============
+*/
+void vk_rpmod_unfocused_frame( void ) {
+	static cvar_t **const costly[] = {
+		&r_ssao, &r_softParticles, &r_fxaa, &r_smaa, &r_water, &r_wetSurfaces, &r_heatHaze, &r_skySharpen,
+		&r_aerialHaze, &r_volumetric, &r_ssr, &r_shadowMaps, &r_sharpen, &r_sunShafts, &r_motionBlur
+	};
+	static qboolean lite = qfalse;
+	const qboolean now = (qboolean)( r_unfocusedLite && rp_comUnfocused && r_unfocusedLite->integer && rp_comUnfocused->integer );
+	size_t i;
+
+	if ( !now && !lite )
+		return;
+	for ( i = 0; i < ARRAY_LEN( costly ); i++ ) {
+		cvar_t *c = *costly[i];
+
+		if ( !c )
+			continue;
+		if ( now ) {
+			c->integer = 0;
+			c->value = 0.0f;
+		} else {
+			c->integer = atoi( c->string );
+			c->value = (float)atof( c->string );
+		}
+	}
+	if ( !now )
+		rp.prevValid = qfalse; // motion blur: the last view kept is from before
+	lite = now;
 }
 
 /*
@@ -626,6 +666,7 @@ static void RP_CreateImageSized( VkFormat format, uint32_t width, uint32_t heigh
 	alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	alloc.allocationSize = req.size;
 	alloc.memoryTypeIndex = vk_find_memory_type( req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );
+	vk_rpmod_memTag = va( "effects: %s", name ); // OpenJK-rpmod: for /vkmem
 	VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, memory ) );
 	VK_CHECK( qvkBindImageMemory( vk.device, *image, *memory, 0 ) );
 
@@ -797,6 +838,7 @@ static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, co
 	alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	alloc.allocationSize = req.size;
 	alloc.memoryTypeIndex = vk_find_memory_type( req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );
+	vk_rpmod_memTag = va( "effects: %s", name ); // OpenJK-rpmod: for /vkmem
 	VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, memory ) );
 	VK_CHECK( qvkBindImageMemory( vk.device, *image, *memory, 0 ) );
 
@@ -810,6 +852,7 @@ static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, co
 	qvkGetBufferMemoryRequirements( vk.device, staging, &req );
 	alloc.allocationSize = req.size;
 	alloc.memoryTypeIndex = vk_find_memory_type( req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT );
+	vk_rpmod_memTag = "effects: upload (for a moment)";
 	VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, &stagingMemory ) );
 	VK_CHECK( qvkBindBufferMemory( vk.device, staging, stagingMemory, 0 ) );
 	VK_CHECK( qvkMapMemory( vk.device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &data ) );
@@ -893,6 +936,7 @@ static void RP_CreateShadowImage( VkFormat format, VkImageUsageFlags usage, VkIm
 	alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	alloc.allocationSize = req.size;
 	alloc.memoryTypeIndex = vk_find_memory_type( req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );
+	vk_rpmod_memTag = va( "effects: %s", name ); // OpenJK-rpmod: for /vkmem
 	VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, memory ) );
 	VK_CHECK( qvkBindImageMemory( vk.device, *image, *memory, 0 ) );
 
@@ -3058,7 +3102,8 @@ static void RP_UploadTable( VkImage image, const void *bytes, size_t size, uint3
 		alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 		alloc.allocationSize = req.size;
 		alloc.memoryTypeIndex = vk_find_memory_type( req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT );
-		VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, &stagingMemory ) );
+		vk_rpmod_memTag = "effects: upload (for a moment)";
+	VK_CHECK( qvkAllocateMemory( vk.device, &alloc, NULL, &stagingMemory ) );
 		VK_CHECK( qvkBindBufferMemory( vk.device, staging, stagingMemory, 0 ) );
 		VK_CHECK( qvkMapMemory( vk.device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &data ) );
 		Com_Memcpy( data, bytes, size );

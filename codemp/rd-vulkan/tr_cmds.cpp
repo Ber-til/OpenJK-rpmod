@@ -365,6 +365,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 
 	backEnd.doneBloom = qfalse;
 	backEnd.rpWorldViews = 0; // OpenJK-rpmod
+	vk_rpmod_unfocused_frame(); // OpenJK-rpmod: the costly effects off while the window isn't in front
 
 	tr.frameCount++;
 	tr.frameSceneNum = 0;

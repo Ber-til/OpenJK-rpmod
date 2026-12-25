@@ -1149,6 +1149,7 @@ void		vk_end_render_pass( void );
 // occlusion, soft particles and the passes over the view
 #define VK_RPMOD_SETS 19	// its image sets, in the descriptor pool
 void		vk_rpmod_register_cvars( void );
+void		vk_rpmod_unfocused_frame( void );	// the costly effects off while the window isn't in front
 void		vk_rpmod_light_modules( void );						// OpenJK-rpmod: surface relief (r_relief)
 void		vk_rpmod_sprite_modules( void );					// OpenJK-rpmod: surface sprites lit by dynamic lights (r_spriteLights)
 void		vk_rpmod_light_params( float *depth, float *shine );
@@ -1251,6 +1252,12 @@ void		R_DebugGraphics( void );
 #endif
 #endif
 
+// OpenJK-rpmod: what the renderer holds in memory, for /vkmem (vk_rpmod_memory.cpp)
+extern const char	*vk_rpmod_memTag;	// the name of the next memory asked for
+void		vk_rpmod_memory_hook( void );
+void		vk_rpmod_memory_f( void );
+void		vk_rpmod_attachments_report( void );
+
 #ifdef USE_VK_OBJECT_TRACKER
 	void		vk_dump_tracked_objects( void );
 
@@ -1264,14 +1271,15 @@ void		R_DebugGraphics( void );
 	#define VK_CREATE_BUFFER( device, info, outBuffer, name )				vk_create_tracked_buffer( device, info, outBuffer, name, __FILE__, __LINE__, __func__ )
 	#define	VK_DESTROY_BUFFER( device, buffer )								vk_destroy_tracked_buffer( device, buffer )
 
-	#define	VK_ALLOCATE_MEMORY( device, info, outMemory, name )				vk_allocate_tracked_memory( device, info, outMemory, name, __FILE__, __LINE__, __func__ )
-	#define	VK_ALLOCATE_MEMORY_CHECK( device, info, outMemory, name )		vk_allocate_tracked_memory_checked( device, info, outMemory, name, __FILE__, __LINE__, __func__ )
+	#define	VK_ALLOCATE_MEMORY( device, info, outMemory, name )				( vk_rpmod_memTag = (name), vk_allocate_tracked_memory( device, info, outMemory, name, __FILE__, __LINE__, __func__ ) )
+	#define	VK_ALLOCATE_MEMORY_CHECK( device, info, outMemory, name )		( vk_rpmod_memTag = (name), vk_allocate_tracked_memory_checked( device, info, outMemory, name, __FILE__, __LINE__, __func__ ) )
 
 	#define	VK_FREE_MEMORY( device, memory )								vk_free_tracked_memory( device, memory )
 #else
 	#define VK_CREATE_BUFFER(device, info, outBuffer, name)				VK_CHECK( qvkCreateBuffer( device, info, NULL, outBuffer ) )
 	#define VK_DESTROY_BUFFER(device, buffer)							qvkDestroyBuffer( device, buffer, NULL )
-	#define VK_ALLOCATE_MEMORY(device, info, outMemory, name)			qvkAllocateMemory( device, info, NULL, outMemory )
-	#define VK_ALLOCATE_MEMORY_CHECK(device, info, outMemory, name)		VK_CHECK( qvkAllocateMemory( device, info, NULL, outMemory ) )
+	// OpenJK-rpmod: the name kept with the memory, for /vkmem (vk_rpmod_memory.cpp)
+	#define VK_ALLOCATE_MEMORY(device, info, outMemory, name)			( vk_rpmod_memTag = (name), qvkAllocateMemory( device, info, NULL, outMemory ) )
+	#define VK_ALLOCATE_MEMORY_CHECK(device, info, outMemory, name)		VK_CHECK( ( vk_rpmod_memTag = (name), qvkAllocateMemory( device, info, NULL, outMemory ) ) )
 	#define VK_FREE_MEMORY(device, memory)								qvkFreeMemory( device, memory, NULL )
 #endif // USE_VK_OBJECT_TRACKER

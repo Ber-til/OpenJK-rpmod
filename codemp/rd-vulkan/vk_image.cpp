@@ -1293,7 +1293,7 @@ static void allocate_and_bind_image_memory( VkImage image ) {
 		alloc_info.allocationSize = size;
 		alloc_info.memoryTypeIndex = vk_find_memory_type(memory_requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-		result = VK_ALLOCATE_MEMORY(vk.device, &alloc_info, &memory, "imag memory" );
+		result = VK_ALLOCATE_MEMORY(vk.device, &alloc_info, &memory, "textures" ); // OpenJK-rpmod: was "imag memory"
 		
 		if (result < 0) {
 			ri.Error(ERR_DROP, "%s", va("GPU memory heap overflow: Code %i", result));
