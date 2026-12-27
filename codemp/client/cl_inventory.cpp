@@ -126,6 +126,7 @@ static struct {
 	int			sel;			// the item picked, by id
 	int			discardAsk;		// Throw away pressed on this item: its id, waiting to be sure (0 none)
 	int			scroll;
+	int			tab;			// INV_TAB_*: the list's items, ships or components
 
 	qboolean	giving;			// the picked item's page shows whom to give it to
 	int			giveTo;			// a client number, -1 none
@@ -738,23 +739,162 @@ static qboolean INV_Row( float x, float y, float w, const invItem_t *it, qboolea
 	INV_Box( x, y, w, IV_ROW_H - 2, on ? ivItemOn : hover ? ivItemHover : ivItem );
 	INV_Icon( it->kind, x + 3, y + 3, IV_ROW_H - 8 );
 	INV_Text( x + IV_ROW_H, y + 2, w - IV_ROW_H - 4, it->name, on || hover ? ivWhite : ivOrange, inv.titleFont, IV_ITEM, qfalse );
-	INV_Text( x + IV_ROW_H, y + 14, w - IV_ROW_H - 4, va( "%s%s", it->kind, it->shown ? "  -  on Inspect" : "" ), ivDim, inv.font, IV_SMALL, qfalse );
+	INV_Text( x + IV_ROW_H, y + 14, w - IV_ROW_H - 4, va( "%s%s", !Q_stricmp( it->kind, "component" ) && it->shipType[0] ? it->shipType : it->kind, it->shown ? "  -  on Inspect" : "" ), ivDim, inv.font, IV_SMALL, qfalse );
 	return INV_Clicked( x, y, w, IV_ROW_H - 2 );
 }
 
-// a list of items in its box, scrolled: the one clicked, -1 none
-static int INV_List( float x, float y, float w, float h, const invItem_t *items, int num, int *scroll, int on ) {
-	const int visible = (int)( h / IV_ROW_H );
-	const qboolean bar = WG_Scrollbar( x + w - WG_SCROLL_W, y, h, num, visible, scroll, inv.cursorX, inv.cursorY, &inv.click, inv.clickX, inv.clickY );
-	const float rw = w - ( bar ? WG_SCROLL_W + 2 : 0 );
+/*
+===============================================================================
+
+The list's tabs: Items (everything else), Ships, and under Ships its Components, by their slot
+
+===============================================================================
+*/
+
+enum { INV_TAB_ITEMS, INV_TAB_SHIPS, INV_TAB_COMPONENTS };
+
+// the components' categories, in the Gear's order: a component's type starts with its slot's word (shield_mk1)
+static const char *invCategories[][2] = {
+	{ "booster", "Boosters" }, { "shield", "Shield generators" }, { "armor", "Armor" }, { "frame", "Frames" },
+	{ "capacitor", "Capacitors" }, { "weapon", "Weapons" }, { "droid", "Droid interfaces" }, { "", "Other" },
+};
+#define INV_NUM_CATEGORIES	( (int)ARRAY_LEN( invCategories ) )
+#define IV_HEAD_H			16.0f		// a category's header row
+
+static int INV_Category( const invItem_t *it ) {
+	static const char *weapons[] = { "weapon", "laser", "ion", "torpedo", "missile" };		// every kind of gun is a weapon
+	const char *type = it->shipType;
+	const size_t len = strcspn( type, "_" );
+
+	for ( size_t i = 0; i < ARRAY_LEN( weapons ); i++ )
+		if ( len == strlen( weapons[i] ) && !Q_stricmpn( type, weapons[i], (int)len ) )
+			return 5;
+	for ( int c = 0; c < INV_NUM_CATEGORIES - 1; c++ )
+		if ( len == strlen( invCategories[c][0] ) && !Q_stricmpn( type, invCategories[c][0], (int)len ) )
+			return c;
+	return INV_NUM_CATEGORIES - 1;
+}
+
+static int INV_TabOf( const invItem_t *it ) {
+	return !Q_stricmp( it->kind, "ship" ) ? INV_TAB_SHIPS : !Q_stricmp( it->kind, "component" ) ? INV_TAB_COMPONENTS : INV_TAB_ITEMS;
+}
+
+static int INV_TabCount( int tab ) {
+	int n = 0;
+
+	for ( int i = 0; i < inv.num; i++ )
+		n += INV_TabOf( &inv.items[i] ) == tab;
+	return n;
+}
+
+// a row of the list: an item (its index in inv.items), or a category's header (item -1)
+typedef struct {
+	int		item;
+	int		category;
+} invViewRow_t;
+
+static qboolean INV_ViewBefore( const invItem_t *a, const invItem_t *b ) {
+	const int t = Q_stricmp( a->shipType, b->shipType );
+
+	return (qboolean)( t ? t < 0 : Q_stricmp( a->name, b->name ) < 0 );
+}
+
+// the tab's rows: in C1B3R's order, components by category (a header over each), then type, then name
+static int INV_BuildView( int tab, invViewRow_t *out, int max ) {
+	int n = 0;
+
+	if ( tab != INV_TAB_COMPONENTS ) {
+		for ( int i = 0; i < inv.num && n < max; i++ )
+			if ( INV_TabOf( &inv.items[i] ) == tab )
+				out[n++] = { i, -1 };
+		return n;
+	}
+	for ( int c = 0; c < INV_NUM_CATEGORIES; c++ ) {
+		const int head = n;
+
+		for ( int i = 0; i < inv.num && n < max; i++ ) {
+			const invItem_t *it = &inv.items[i];
+			int at;
+
+			if ( INV_TabOf( it ) != INV_TAB_COMPONENTS || INV_Category( it ) != c )
+				continue;
+			if ( n == head ) {
+				out[n++] = { -1, c };
+				if ( n >= max )
+					break;
+			}
+			// kept in order as it goes in
+			for ( at = n; at > head + 1 && INV_ViewBefore( it, &inv.items[out[at - 1].item] ); at-- )
+				out[at] = out[at - 1];
+			out[at] = { i, c };
+			n++;
+		}
+	}
+	return n;
+}
+
+static float INV_ViewRowH( const invViewRow_t *r ) {
+	return r->item < 0 ? IV_HEAD_H : IV_ROW_H;
+}
+
+// the tab's list in its box, scrolled by rows: the item clicked (its index in inv.items), -1 none
+static int INV_ViewList( float x, float y, float w, float h, const invViewRow_t *rows, int num, int *scroll, int on ) {
+	const float bottom = y + h;
+	float tail = 0.0f;
+	int maxScroll = num;
+	qboolean bar;
+	float rw;
 	int clicked = -1;
 
-	*scroll = Com_Clampi( 0, Q_max( 0, num - visible ), *scroll );
-	for ( int i = *scroll; i < num && i < *scroll + visible; i++, y += IV_ROW_H ) {
-		if ( INV_Row( x, y, rw, &items[i], (qboolean)( items[i].id == on ) ) )
-			clicked = i;
+	// the furthest it scrolls: the last rows just filling the box
+	while ( maxScroll > 0 && tail + INV_ViewRowH( &rows[maxScroll - 1] ) <= h ) {
+		maxScroll--;
+		tail += INV_ViewRowH( &rows[maxScroll] );
+	}
+	bar = WG_Scrollbar( x + w - WG_SCROLL_W, y, h, num, num - maxScroll, scroll, inv.cursorX, inv.cursorY, &inv.click, inv.clickX, inv.clickY );
+	rw = w - ( bar ? WG_SCROLL_W + 2 : 0 );
+	*scroll = Com_Clampi( 0, maxScroll, *scroll );
+	for ( int r = *scroll; r < num; r++ ) {
+		const float rh = INV_ViewRowH( &rows[r] );
+
+		if ( y + rh > bottom + 0.5f )
+			break;
+		if ( rows[r].item < 0 ) {
+			INV_Text( x + 2, y + 3, rw - 4, invCategories[rows[r].category][1], ivYellow, inv.font, IV_SMALL, qfalse );
+		} else if ( INV_Row( x, y, rw, &inv.items[rows[r].item], (qboolean)( inv.items[rows[r].item].id == on ) ) ) {
+			clicked = rows[r].item;
+		}
+		y += rh;
 	}
 	return clicked;
+}
+
+// the tabs over the list: Items and Ships, and under Ships, Ships and Components; how far down they reach
+static float INV_DrawTabs( float x, float y, float w ) {
+	const int ships = INV_TabCount( INV_TAB_SHIPS ), comps = INV_TabCount( INV_TAB_COMPONENTS );
+	const float half = ( w - 4 ) * 0.5f;
+	const qboolean space = (qboolean)( inv.tab != INV_TAB_ITEMS );
+	int want = inv.tab;
+
+	if ( INV_Button( x, y, half, va( "Items (%i)", INV_TabCount( INV_TAB_ITEMS ) ), (qboolean)!space, qtrue ) )
+		want = INV_TAB_ITEMS;
+	if ( INV_Button( x + half + 4, y, half, va( "Ships (%i)", ships + comps ), space, qtrue ) && !space )
+		want = INV_TAB_SHIPS;
+	y += IV_CTRL_H + 4;
+	if ( space ) {
+		const float sub = ( w - 16 - 4 ) * 0.5f;
+
+		if ( INV_Button( x + 16, y, sub, va( "Ships (%i)", ships ), (qboolean)( inv.tab == INV_TAB_SHIPS ), qtrue ) )
+			want = INV_TAB_SHIPS;
+		if ( INV_Button( x + 16 + sub + 4, y, sub, va( "Components (%i)", comps ), (qboolean)( inv.tab == INV_TAB_COMPONENTS ), qtrue ) )
+			want = INV_TAB_COMPONENTS;
+		y += IV_CTRL_H + 4;
+	}
+	if ( want != inv.tab ) {
+		inv.tab = want;
+		inv.scroll = 0;
+	}
+	return y;
 }
 
 /*
@@ -1776,11 +1916,28 @@ static void INV_DrawMine( void ) {
 			ivDim, inv.font, IV_TEXT, qtrue );
 		return;
 	}
-	if ( !INV_Item( inv.sel ) )
-		inv.sel = inv.items[0].id;
 	{
-		const int clicked = INV_List( IV_LIST_X, IV_TOP, IV_LIST_W, IV_LIST_H, inv.items, inv.num, &inv.scroll, inv.sel );
+		static invViewRow_t rows[INV_MAX + INV_NUM_CATEGORIES];
+		const float top = INV_DrawTabs( IV_LIST_X, IV_TOP, IV_LIST_W );
+		const int num = INV_BuildView( inv.tab, rows, (int)ARRAY_LEN( rows ) );
+		const invItem_t *picked = INV_Item( inv.sel );
+		int first = -1, clicked;
 
+		for ( int r = 0; r < num && first < 0; r++ )
+			if ( rows[r].item >= 0 )
+				first = rows[r].item;
+		// the one picked is in the tab shown, else its first
+		if ( !picked || INV_TabOf( picked ) != inv.tab ) {
+			inv.sel = first >= 0 ? inv.items[first].id : 0;
+			inv.giving = inv.crewing = inv.fitting = inv.looking = qfalse;
+			inv.mapping = qfalse;
+		}
+		if ( first < 0 ) {
+			INV_Text( IV_LIST_X, top + 40, IV_LIST_W, inv.tab == INV_TAB_SHIPS ? "No ships yet (staff grant them)"
+				: inv.tab == INV_TAB_COMPONENTS ? "No components yet (staff grant them)" : "Nothing else", ivDim, inv.font, IV_TEXT, qtrue );
+			return;
+		}
+		clicked = INV_ViewList( IV_LIST_X, top, IV_LIST_W, IV_TOP + IV_LIST_H - top, rows, num, &inv.scroll, inv.sel );
 		if ( clicked >= 0 && inv.items[clicked].id != inv.sel ) {
 			inv.sel = inv.items[clicked].id;
 			inv.giving = qfalse;
@@ -2210,6 +2367,13 @@ static void INV_Inventory_f( void ) {
 			INV_Close();
 		else
 			INV_Open();
+	} else if ( !Q_stricmp( arg, "items" ) || !Q_stricmp( arg, "ships" ) || !Q_stricmp( arg, "components" ) ) {
+		// opened on that tab (the Space entry and /space launch open it on Ships)
+		if ( !inv.open )
+			INV_Open();
+		inv.page = INV_MINE;
+		inv.tab = !Q_stricmp( arg, "ships" ) ? INV_TAB_SHIPS : !Q_stricmp( arg, "components" ) ? INV_TAB_COMPONENTS : INV_TAB_ITEMS;
+		inv.scroll = 0;
 	} else if ( !Q_stricmp( arg, "staff" ) ) {
 		INV_Open();
 		inv.page = INV_STAFF;
@@ -2234,6 +2398,7 @@ static void INV_Inventory_f( void ) {
 		if ( !inv.open )
 			INV_Open();
 		inv.page = INV_MINE;
+		inv.tab = INV_TAB_SHIPS;
 		inv.sel = ship;
 		inv.fitting = qtrue;
 		inv.crewing = inv.giving = inv.looking = qfalse;
@@ -2248,6 +2413,7 @@ static void INV_Inventory_f( void ) {
 		if ( !inv.open )
 			INV_Open();
 		inv.page = INV_MINE;
+		inv.tab = INV_TAB_SHIPS;
 		inv.sel = atoi( Cmd_Argv( 2 ) );
 		inv.looking = qtrue;
 		inv.crewing = inv.giving = inv.fitting = qfalse;
@@ -2260,6 +2426,7 @@ static void INV_Inventory_f( void ) {
 		INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", atoi( Cmd_Argv( 2 ) ), !Q_stricmp( arg, "show" ) ) );
 	} else {
 		Com_Printf( "usage: " INV_CMD "                       opens your inventory, or closes it\n" );
+		Com_Printf( "       " INV_CMD " items|ships|components  opens it on that tab\n" );
 		Com_Printf( "       " INV_CMD " staff                 opens it on the staff page (RPMod admins)\n" );
 		Com_Printf( "       " INV_CMD " list                  your items, as last asked\n" );
 		Com_Printf( "       " INV_CMD " gear <ship> [<slot> <component|none>]  a ship's gear; a component put in a slot\n" );

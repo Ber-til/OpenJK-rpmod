@@ -1027,7 +1027,7 @@ static void SP_Launch( const char *ship, const char *sector ) {
 	// only a ship of your own (or one you crew), picked in the Inventory: no public shuttle
 	if ( !ship || !ship[0] ) {
 		SP_Message( "pick a ship in your Inventory and Launch it (or take a ship map's helm)" );
-		Cbuf_AddText( "inventory\n" );
+		Cbuf_AddText( "inventory ships\n" );
 		return;
 	}
 	sp.wantShip = ship;
@@ -1291,7 +1291,7 @@ void CL_Space_LaunchFailed( const char *why ) {
 	// asked to pick which ship of yours: the Inventory, to pick it
 	// or told it lacks the gear to fly: there too, to put it in
 	if ( ( !Q_stricmpn( why, "Pick", 4 ) || !Q_stricmpn( why, "It has no", 9 ) ) && !( Key_GetCatcher() & KEYCATCH_INVENTORY ) )
-		Cbuf_AddText( "inventory\n" );
+		Cbuf_AddText( "inventory ships\n" );
 }
 
 // a disconnect: the flight's gone with the session
