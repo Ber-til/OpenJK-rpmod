@@ -1192,7 +1192,7 @@ static void INV_Fit( int item, const char *action, const char *slot, int compone
 static const char *INV_StatName( const char *key ) {
 	static const char *names[][2] = { { "hull", "Hull" }, { "armor", "Armor %" }, { "shield", "Shield" }, { "shieldRegen", "Shield regen" }, { "maxSpeed", "Speed" },
 		{ "accel", "Acceleration" }, { "turnRate", "Turning" }, { "boost", "Boost" }, { "boostTime", "Boost time" }, { "damage", "Damage" },
-		{ "refire", "Refire (ms)" }, { "heatShots", "Shots till hot" }, { "hyperTime", "Jump time %" } };
+		{ "refire", "Refire (ms)" }, { "heatShots", "Shots till hot" }, { "hyperTime", "Jump time %" }, { "massLimit", "Mass limit" } };
 
 	for ( size_t i = 0; i < ARRAY_LEN( names ); i++ )
 		if ( !Q_stricmp( key, names[i][0] ) )
