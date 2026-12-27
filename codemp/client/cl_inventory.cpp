@@ -124,6 +124,7 @@ static struct {
 	invItem_t	items[INV_MAX];
 	int			num;
 	int			sel;			// the item picked, by id
+	int			discardAsk;		// Throw away pressed on this item: its id, waiting to be sure (0 none)
 	int			scroll;
 
 	qboolean	giving;			// the picked item's page shows whom to give it to
@@ -375,6 +376,11 @@ void CL_Inventory_Frame( void ) {
 		} else if ( !strcmp( invActWhat, "take" ) ) {
 			INV_Message( "Taken", qfalse );
 			INV_AskTheirs();
+		} else if ( !strcmp( invActWhat, "discard" ) ) {
+			const int n = strchr( invActHttp.answer, '\t' ) ? atoi( strchr( invActHttp.answer, '\t' ) + 1 ) : 1;
+
+			INV_Message( n > 1 ? va( "Thrown away: %i items", n ) : "Thrown away", qfalse );
+			inv.fitOf = 0;		// a component gone may have been in a ship's gear
 		}
 		// what changed comes back as cmd:char too; asked now, so it shows at once
 		inv.known = qfalse;
@@ -1114,6 +1120,30 @@ static void INV_Use( const invItem_t *it ) {
 }
 
 // one anyone can drop in the world (not the ones every character has)
+// what can be thrown away from here: ships and ship components (anything else, staff take)
+static qboolean INV_Discardable( const invItem_t *it ) {
+	return (qboolean)( !Q_stricmp( it->kind, "ship" ) || !Q_stricmp( it->kind, "component" ) );
+}
+
+// a component's others of its type (its "type" is read as shipType), this one not counted
+static int INV_Alike( const invItem_t *it ) {
+	int n = 0;
+
+	if ( Q_stricmp( it->kind, "component" ) || !it->shipType[0] )
+		return 0;
+	for ( int i = 0; i < inv.num; i++ ) {
+		const invItem_t *o = &inv.items[i];
+
+		if ( o->id != it->id && !Q_stricmp( o->kind, "component" ) && !Q_stricmp( o->shipType, it->shipType ) )
+			n++;
+	}
+	return n;
+}
+
+static void INV_Discard( int item, qboolean same ) {
+	INV_Act( "discard", "/v2/inv/discard", va( ",\"item\":%i%s", item, same ? ",\"same\":1" : "" ) );
+}
+
 static qboolean INV_Placeable( const invItem_t *it ) {
 	return (qboolean)( !it->starter && Q_stricmp( it->kind, "ship" ) );
 }
@@ -1679,12 +1709,36 @@ static void INV_DrawDetail( void ) {
 		if ( INV_Button( tx, ty, tw, it->shown ? "Shown on Inspect" : "Hidden from Inspect", it->shown, qtrue ) )
 			INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", it->id, it->shown ? 0 : 1 ) );
 		ty += IV_CTRL_H + 4;
-		if ( INV_Button( tx, ty, tw, "Give...", inv.giving, qtrue ) ) {
-			inv.giving = (qboolean)!inv.giving;
-			inv.crewing = inv.fitting = inv.looking = qfalse;
-			inv.mapping = qfalse;
-			inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
-			inv.giveScroll = 0;
+		if ( INV_Discardable( it ) && inv.discardAsk == it->id ) {
+			// sure? this one, every spare one like it (a component), or keep it
+			const int alike = INV_Alike( it );
+			const int n = alike ? 3 : 2;
+			const float bw = ( tw - 2.0f * ( n - 1 ) ) / n;
+
+			if ( INV_Button( tx, ty, bw, alike ? "This one" : "Sure: throw it away", qtrue, qtrue ) ) {
+				inv.discardAsk = 0;
+				INV_Discard( it->id, qfalse );
+				return;
+			}
+			if ( alike && INV_Button( tx + bw + 2, ty, bw, "Every spare one", qtrue, qtrue ) ) {
+				inv.discardAsk = 0;
+				INV_Discard( it->id, qtrue );		// C1B3R keeps the ones fitted into a ship
+				return;
+			}
+			if ( INV_Button( tx + ( n - 1 ) * ( bw + 2 ), ty, bw, "Keep it", qfalse, qtrue ) )
+				inv.discardAsk = 0;
+		} else {
+			const float gw = INV_Discardable( it ) ? ( tw - 2.0f ) * 0.5f : tw;
+
+			if ( INV_Button( tx, ty, gw, "Give...", inv.giving, qtrue ) ) {
+				inv.giving = (qboolean)!inv.giving;
+				inv.crewing = inv.fitting = inv.looking = qfalse;
+				inv.mapping = qfalse;
+				inv.giveTo = CL_AimedPlayer( INV_GIVE_RANGE );
+				inv.giveScroll = 0;
+			}
+			if ( INV_Discardable( it ) && INV_Button( tx + gw + 2, ty, gw, "Throw away", qfalse, qtrue ) )
+				inv.discardAsk = it->id;
 		}
 	}
 
@@ -2199,6 +2253,9 @@ static void INV_Inventory_f( void ) {
 		inv.crewing = inv.giving = inv.fitting = qfalse;
 		inv.mapping = qfalse;
 		inv.lookOf = 0;
+	} else if ( !Q_stricmp( arg, "discard" ) && Cmd_Argc() >= 3 ) {
+		// a ship or component thrown away; all: every spare component of its type too
+		INV_Discard( atoi( Cmd_Argv( 2 ) ), (qboolean)!Q_stricmp( Cmd_Argv( 3 ), "all" ) );
 	} else if ( !Q_stricmp( arg, "show" ) || !Q_stricmp( arg, "hide" ) ) {
 		INV_Act( "show", "/v2/inv/show", va( ",\"item\":%i,\"shown\":%i", atoi( Cmd_Argv( 2 ) ), !Q_stricmp( arg, "show" ) ) );
 	} else {
@@ -2208,6 +2265,7 @@ static void INV_Inventory_f( void ) {
 		Com_Printf( "       " INV_CMD " gear <ship> [<slot> <component|none>]  a ship's gear; a component put in a slot\n" );
 		Com_Printf( "       " INV_CMD " give <item> [client]  to the player you aim at, or that client\n" );
 		Com_Printf( "       " INV_CMD " show|hide <item>      on Inspect, or not\n" );
+		Com_Printf( "       " INV_CMD " discard <item> [all]  throws a ship or component away; all: every spare one of its type too\n" );
 	}
 }
 
