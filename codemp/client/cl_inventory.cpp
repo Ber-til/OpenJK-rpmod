@@ -1249,22 +1249,36 @@ static void INV_DrawFit( const invItem_t *it, float x, float y, float w, float b
 			return;
 		}
 		y += 16;
-		for ( int i = 0; i < inv.numHave && y + 26 <= bottom; i++ ) {
-			const auto &h = inv.fitHave[i];
-			const qboolean here = (qboolean)( h.id == inv.fitCompId[inv.fitSlot] );
+		{
+			// those of that slot, scrolled when they don't all fit under the slots
+			int match[ARRAY_LEN( inv.fitHave )];
+			const int visible = Q_max( 1, (int)( ( bottom - y + 2 ) / 28 ) );
 
-			if ( Q_stricmp( h.slot, takes ) )
-				continue;
-			shown++;
-			INV_Box( x, y, w, 26, here ? ivItemHover : INV_InRect( x, y, w, 26 ) ? ivItemHover : ivItem );
-			INV_Text( x + 4, y + 1, w - 8, va( "%s%s", h.name, here ? "  (fitted)" : h.where ? va( "  (in ship #%i)", h.where ) : "" ),
-				ivWhite, inv.font, IV_SMALL, qfalse );
-			INV_Text( x + 4, y + 13, w - 8, va( "mass %g, energy %g: %s", h.mass, h.energy, h.says ), ivDim, inv.font, IV_SMALL * 0.9f, qfalse );
-			if ( !here && INV_Clicked( x, y, w, 26 ) ) {
-				INV_Fit( it->id, "fit", slot, h.id );
-				return;
+			for ( int i = 0; i < inv.numHave; i++ ) {
+				if ( !Q_stricmp( inv.fitHave[i].slot, takes ) )
+					match[shown++] = i;
 			}
-			y += 28;
+			if ( shown ) {
+				const qboolean bar = WG_Scrollbar( x + w - WG_SCROLL_W, y, visible * 28 - 2, shown, visible, &inv.fitScroll, inv.cursorX, inv.cursorY,
+					&inv.click, inv.clickX, inv.clickY );
+				const float rw = w - ( bar ? WG_SCROLL_W + 2 : 0 );
+
+				inv.fitScroll = Com_Clampi( 0, Q_max( 0, shown - visible ), inv.fitScroll );
+				for ( int r = inv.fitScroll; r < shown && r < inv.fitScroll + visible; r++ ) {
+					const auto &h = inv.fitHave[match[r]];
+					const qboolean here = (qboolean)( h.id == inv.fitCompId[inv.fitSlot] );
+
+					INV_Box( x, y, rw, 26, here ? ivItemHover : INV_InRect( x, y, rw, 26 ) ? ivItemHover : ivItem );
+					INV_Text( x + 4, y + 1, rw - 8, va( "%s%s", h.name, here ? "  (fitted)" : h.where ? va( "  (in ship #%i)", h.where ) : "" ),
+						ivWhite, inv.font, IV_SMALL, qfalse );
+					INV_Text( x + 4, y + 13, rw - 8, va( "mass %g, energy %g: %s", h.mass, h.energy, h.says ), ivDim, inv.font, IV_SMALL * 0.9f, qfalse );
+					if ( !here && INV_Clicked( x, y, rw, 26 ) ) {
+						INV_Fit( it->id, "fit", slot, h.id );
+						return;
+					}
+					y += 28;
+				}
+			}
 		}
 		if ( !shown )
 			INV_Text( x, y, w, "This character carries none (staff grant components)", ivDim, inv.font, IV_SMALL, qfalse );
