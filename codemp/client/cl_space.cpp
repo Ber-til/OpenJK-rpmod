@@ -293,7 +293,7 @@ static struct {
 	qhandle_t	hHyper, hTunnel;
 	sfxHandle_t	sHyperEnd, sBeep, sMove;
 
-	// maneuvers (pilot skills)
+	// maneuvers (every pilot has them all, as C1B3R says at the launch)
 	unsigned	moves;					// those the pilot may fly: a bit each (SMV_*)
 	int			move;					// the one being flown, -1 none
 	qboolean	moveRight;
@@ -1238,7 +1238,7 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 	sp.groundHealth = cl.snap.ps.stats[STAT_HEALTH];
 	VectorCopy( cl.snap.ps.origin, sp.groundOrigin );
 	memset( sp.held, 0, sizeof( sp.held ) );
-	// the maneuvers our pilot's skills give
+	// the maneuvers our pilot may fly (C1B3R's launch answer: all of them)
 	sp.moves = 0;
 	sp.move = -1;
 	memset( sp.moveReady, 0, sizeof( sp.moveReady ) );
@@ -1418,7 +1418,7 @@ static void SP_Maneuver( const char *name, const char *side ) {
 		return;
 	}
 	if ( !( sp.moves & ( 1u << m ) ) ) {
-		SP_Message( va( "you haven't learnt the %s (/character skills)", SMV_Label( m ) ) );
+		SP_Message( va( "C1B3R doesn't let this flight fly the %s", SMV_Label( m ) ) );
 		return;
 	}
 	if ( sp.docked || sp.jumpAt || sp.move >= 0 )

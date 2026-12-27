@@ -18,8 +18,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 ===========================================================================
 */
 
-// cl_spacemoves.cpp -- maneuvers: the shape of each, flown by cl_space.cpp's SP_Fly. Pilot skills (C1B3R's
-// skills.py) give them; /space move <name> [left|right] flies one; C1B3R checks it (its MOVES, in the same
+// cl_spacemoves.cpp -- maneuvers: the shape of each, flown by cl_space.cpp's SP_Fly. Every pilot has
+// them all; /space move <name> [left|right] flies one; C1B3R checks it (its MOVES, in the same
 // order: a maneuver is its number there) and makes the ship dodge, or NPCs on its tail lose it
 
 #include "client.h"

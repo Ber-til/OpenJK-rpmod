@@ -248,7 +248,7 @@ void		SB_Draw( void );
 void		SB_Frame( void );
 qboolean	SB_Camera( vec3_t org, vec3_t axis[3] );	// building: its free camera (qfalse: the ship's view)
 
-// cl_spacemoves.cpp: maneuvers (pilot skills), in C1B3R's order (space.py MOVES)
+// cl_spacemoves.cpp: maneuvers, in C1B3R's order (space.py MOVES)
 enum { SMV_JUKE, SMV_ROLL, SMV_BREAK, SMV_CARTWHEEL, SMV_KOIOGRAN, SMV_DIVE, SMV_COUNT };
 typedef struct {
 	float	roll, pitch, yaw;		// degrees, added up from its start

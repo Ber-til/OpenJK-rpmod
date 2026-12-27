@@ -55,7 +55,7 @@ static const spkDef_t spkDefs[SPK_NUM] = {
 	{ "cl_spaceKeyScan",			"Scan",						"g",			"Held 3 seconds on the target", NULL },
 	{ "cl_spaceKeyFollow",			"Follow the wing's leader",	"j",			NULL, NULL },
 	{ "cl_spaceKeyBuild",			"Build mode (admins)",		"n",			NULL, NULL },
-	{ "cl_spaceKeyJukeLeft",		"Juke left",				"",				"Maneuvers fly only if your pilot has them (Skills)", "space move juke left" },
+	{ "cl_spaceKeyJukeLeft",		"Juke left",				"",				"Maneuvers: the ship flies it by itself, each with its own wait", "space move juke left" },
 	{ "cl_spaceKeyJukeRight",		"Juke right",				"",				NULL, "space move juke right" },
 	{ "cl_spaceKeyRollManLeft",		"Barrel roll left",			"",				NULL, "space move roll left" },
 	{ "cl_spaceKeyRollManRight",	"Barrel roll right",		"",				NULL, "space move roll right" },

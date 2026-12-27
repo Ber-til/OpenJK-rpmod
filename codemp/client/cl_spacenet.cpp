@@ -747,7 +747,7 @@ static void SN_Space_f( void ) {
 		Com_Printf( "       space land                      aboard a ship map's ship: it's brought back\n" );
 		Com_Printf( "       space boost on|off              boosting, as Shift held does (for a bind)\n" );
 		Com_Printf( "       space turret                    at a turret spot aboard: man it, or let it go (Use does it too)\n" );
-		Com_Printf( "       space move <maneuver> [left|right]   fly a maneuver you have (Skills): juke, roll, break, cartwheel, koiogran, dive\n" );
+		Com_Printf( "       space move <maneuver> [left|right]   fly a maneuver: juke, roll, break, cartwheel, koiogran, dive\n" );
 		Com_Printf( "       space shipmap <item> [set|helm|turret [arc]|clearturrets|clear]   RPMod admins: this map as the inside of a ship item\n" );
 		Com_Printf( "       space fire [2]                  one shot of the ship's weapon, or its second (Mouse1 and Mouse2 hold them down)\n" );
 		Com_Printf( "       space dock                      at the station, slowly: dock (repaired), or undock (F)\n" );
