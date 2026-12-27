@@ -9,6 +9,32 @@
 void		CL_Sha256( const void *data, size_t len, uint8_t out[32] );
 void		CL_HmacSha256( const uint8_t *key, size_t keyLen, const void *data, size_t len, uint8_t out[32] );
 
+// cl_spacekeys.cpp: the keys flown with, each action's own (cl_spaceKey<Action>), apart from the binds walked with
+typedef enum {
+	SPK_THROTTLE_UP, SPK_THROTTLE_DOWN, SPK_STOP, SPK_ROLL_LEFT, SPK_ROLL_RIGHT, SPK_BOOST, SPK_FIRE, SPK_FIRE2,
+	SPK_TARGET, SPK_TARGET_ATTACKER, SPK_TARGET_AIM, SPK_TARGET_NONE, SPK_LOOK_BACK, SPK_VIEW, SPK_DOCK, SPK_HYPER,
+	SPK_MAP, SPK_TALK, SPK_SCAN, SPK_FOLLOW, SPK_BUILD,
+	SPK_JUKE_L, SPK_JUKE_R, SPK_ROLLMAN_L, SPK_ROLLMAN_R, SPK_BREAK_L, SPK_BREAK_R, SPK_CARTWHEEL_L, SPK_CARTWHEEL_R,
+	SPK_KOIOGRAN, SPK_DIVE_L, SPK_DIVE_R,
+	SPK_NUM
+} spKey_t;
+void		CL_SpaceKeys_Init( void );
+int			SPK_Norm( int key );					// a letter as its capital, the right Shift/Ctrl/Alt as the left
+int			SPK_Twin( int key );					// the other way that key comes, -1 none
+void		SPK_Keys( int action, int keys[2] );	// its keys (normalized), -1 none
+qboolean	SPK_Is( int key, int action );
+int			SPK_Action( int key );					// the first action the key is for, -1 none
+const char	*SPK_Command( int action );				// a maneuver's command, NULL the flight's own
+const char	*SPK_Name( int action );				// "W", "W or Q", "(unbound)"
+// the Controls page's Space tab
+int			CL_SpaceKeys_Count( void );
+const char	*CL_SpaceKeys_Row( int i, const char **label, const char **desc );	// its cvar, NULL past the end
+qboolean	CL_SpaceKeys_Is( const char *cvar );
+int			CL_SpaceKeys_Get( const char *cvar, int keys[2] );
+void		CL_SpaceKeys_Set( const char *cvar, int key );
+void		CL_SpaceKeys_Clear( const char *cvar );
+void		CL_SpaceKeys_Defaults( void );
+
 // cl_space.cpp: the flight (view, controls, HUD), and space drawn where a ship map's sky is
 void		CL_Space_Init( void );
 void		CL_Space_Frame( void );

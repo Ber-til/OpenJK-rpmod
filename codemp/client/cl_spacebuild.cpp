@@ -904,7 +904,7 @@ qboolean SB_KeyEvent( int key, qboolean down ) {
 	}
 	if ( key == A_TAB )
 		return qtrue;
-	if ( key == A_CAP_N || key == A_LOW_N ) {
+	if ( SPK_Is( key, SPK_BUILD ) ) {
 		SB_Close();
 		return qtrue;
 	}

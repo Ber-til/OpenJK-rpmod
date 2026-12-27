@@ -32,6 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <vector>
 #include "client.h"
 #include "cl_escpages.h"
+#include "cl_space.h"
 #include "qcommon/stringed_ingame.h"
 
 typedef enum { PR_CHOICE, PR_SLIDER, PR_BIND, PR_FIELD } prType_t;
@@ -223,9 +224,12 @@ typedef struct {
 static const prTab_t prSetupTabs[] = {
 	{ "Video", prVideo }, { "More Video", prMoreVideo }, { "Sound", prSound }, { "Options", prOptions }, { "Defaults", NULL },
 };
+// the Space tab's rows are cl_spacekeys.cpp's: the keys flown with, apart from the binds walked with
+static const prDef_t prSpace[] = { TERM };
+
 static const prTab_t prControlTabs[] = {
 	{ "Move", prMove }, { "Interact", prInteract }, { "Weapons", prWeapons }, { "Force 1", prForce1 }, { "Force 2", prForce2 },
-	{ "Mouse", prMouse }, { "Other", prOther },
+	{ "Mouse", prMouse }, { "Other", prOther }, { "Space", prSpace },
 };
 
 // a row as the page has it, the renderer's made from cl_rendermenu.cpp's table
@@ -396,6 +400,8 @@ Key bindings
 static int PR_Keys( const char *cmd, int keys[2] ) {
 	int n = 0;
 
+	if ( CL_SpaceKeys_Is( cmd ) )
+		return CL_SpaceKeys_Get( cmd, keys );
 	keys[0] = keys[1] = -1;
 	for ( int k = 0; k < MAX_KEYS; k++ ) {
 		const char *b = Key_GetBinding( k );
@@ -410,6 +416,10 @@ static int PR_Keys( const char *cmd, int keys[2] ) {
 }
 
 static void PR_Unbind( const char *cmd ) {
+	if ( CL_SpaceKeys_Is( cmd ) ) {
+		CL_SpaceKeys_Clear( cmd );
+		return;
+	}
 	for ( int k = 0; k < MAX_KEYS; k++ ) {
 		const char *b = Key_GetBinding( k );
 
@@ -423,6 +433,10 @@ static void PR_Bind( const char *cmd, int key ) {
 	int keys[2];
 	const int n = PR_Keys( cmd, keys );
 
+	if ( CL_SpaceKeys_Is( cmd ) ) {
+		CL_SpaceKeys_Set( cmd, key );
+		return;
+	}
 	if ( !( n == 0 || ( n == 1 && keys[0] != key ) ) )
 		PR_Unbind( cmd );
 	Key_SetBinding( key, cmd );
@@ -513,6 +527,22 @@ static void PR_BuildRows( void ) {
 	{
 		const prTab_t *tab = PR_Tab( pr.tab );
 
+		if ( tab && tab->rows == prSpace ) {
+			for ( int i = 0; i < CL_SpaceKeys_Count(); i++ ) {
+				const char *label, *desc;
+				const char *cvar = CL_SpaceKeys_Row( i, &label, &desc );
+				prRow_t row;
+
+				row.type = PR_BIND;
+				row.label = label;
+				row.cvar = cvar;
+				row.desc = desc;
+				row.min = row.max = 0;
+				row.flags = 0;
+				pr.rows.push_back( row );
+			}
+			return;
+		}
 		for ( const prDef_t *d = tab ? tab->rows : NULL; d && d->label; d++ ) {
 			prRow_t row;
 
@@ -857,6 +887,9 @@ void CL_EscPages_Draw( int page, float x, float y, float w, float h ) {
 			note = pr.say;
 		} else if ( pr.capture >= 0 ) {
 			note = "Press a key for it   Esc: cancel   Backspace: no key";
+		} else if ( page == ESCPAGE_CONTROLS && tab && tab->rows == prSpace ) {
+			note = pr.sel < (int)pr.shown.size() && !pr.rows[pr.shown[pr.sel]].desc.empty() ? pr.rows[pr.shown[pr.sel]].desc.c_str()
+				: "Flying: click a row, then press its key (a key does one thing in flight; on foot your binds stay)";
 		} else if ( page == ESCPAGE_CONTROLS ) {
 			note = "Click a row, then press its key";
 		} else if ( page == ESCPAGE_RENDERER && pr.sel < (int)pr.shown.size() ) {

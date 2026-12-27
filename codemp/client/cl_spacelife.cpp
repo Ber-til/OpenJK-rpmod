@@ -205,7 +205,7 @@ static void SL_Hail( void ) {
 	const int id = CL_Space_TargetId();
 
 	if ( id <= 0 ) {
-		SL_Line( SL_INFO, "target a ship first (T), then hail it" );
+		SL_Line( SL_INFO, va( "target a ship first (%s), then hail it", SPK_Name( SPK_TARGET ) ) );
 		return;
 	}
 	if ( SL_Post( sl.hail, "/v2/space/hail", va( ",\"id\":%i", id ), NULL ) )
@@ -266,7 +266,7 @@ static void SL_ScanBegin( void ) {
 	const int id = CL_Space_TargetId();
 
 	if ( id <= 0 ) {
-		SL_Line( SL_INFO, "target a ship first (T), then hold G to scan it" );
+		SL_Line( SL_INFO, va( "target a ship first (%s), then hold %s to scan it", SPK_Name( SPK_TARGET ), SPK_Name( SPK_SCAN ) ) );
 		return;
 	}
 	if ( SL_Post( sl.scanBegin, "/v2/space/scan", va( ",\"id\":%i,\"step\":\"begin\"", id ), NULL ) ) {
@@ -375,7 +375,7 @@ void CL_SpaceLife_Hook( char **argv, int argc, const char *message ) {
 		sl.linkId = atoi( argv[1] );
 		sl.linkName = f[0];
 		sl.to = SL_TO_LINK;
-		SL_Line( SL_LINK, va( "linked with %s: Y talks to them (Tab: the sector)", f[0].c_str() ) );
+		SL_Line( SL_LINK, va( "linked with %s: %s talks to them (Tab: the sector)", f[0].c_str(), SPK_Name( SPK_TALK ) ) );
 	} else if ( !Q_stricmp( argv[0], "declined" ) ) {
 		SL_Line( SL_INFO, va( "%s didn't answer the hail", message ) );
 	} else if ( !Q_stricmp( argv[0], "unlinked" ) ) {
@@ -678,24 +678,24 @@ qboolean CL_SpaceLife_Key( int key, qboolean down ) {
 		sl.skipChar = qfalse;
 		return qtrue;
 	}
-	if ( key == A_CAP_G || key == A_LOW_G ) {
+	if ( SPK_Is( key, SPK_SCAN ) ) {
 		if ( SB_IsOpen() )
 			return qfalse;		// building: G tilts the ghost
 		if ( down && !sl.scanId )
 			SL_ScanBegin();
 		else if ( !down && sl.scanId && !sl.scanFinishing ) {
 			sl.scanId = 0;
-			SL_Line( SL_INFO, "scan stopped: hold G for 3 seconds" );
+			SL_Line( SL_INFO, va( "scan stopped: hold %s for 3 seconds", SPK_Name( SPK_SCAN ) ) );
 		}
 		return qtrue;
 	}
 	if ( !down )
 		return qfalse;
-	if ( sl.scanCard.size() && key == A_BACKSPACE ) {
+	if ( sl.scanCard.size() && SPK_Is( key, SPK_TARGET_NONE ) ) {
 		sl.scanCard.clear();		// the card put away (Backspace also lets go of the target)
 		return qfalse;
 	}
-	if ( ( key == A_CAP_Y || key == A_LOW_Y ) && !CL_Space_BuildTyping() ) {
+	if ( SPK_Is( key, SPK_TALK ) && !CL_Space_BuildTyping() ) {
 		sl.typing = qtrue;
 		sl.skipChar = qtrue;
 		sl.text[0] = '\0';
@@ -713,7 +713,7 @@ qboolean CL_SpaceLife_Key( int key, qboolean down ) {
 		sl.inviteFrom = 0;
 		return qtrue;
 	}
-	if ( sl.landNum && ( key == A_CAP_F || key == A_LOW_F ) ) {
+	if ( sl.landNum && SPK_Is( key, SPK_DOCK ) ) {
 		SL_Land();
 		return qtrue;
 	}
@@ -820,7 +820,7 @@ void CL_SpaceLife_Draw( void ) {
 			slWing, cls.menuFont, 0.42f, qfalse, qtrue );
 	}
 	if ( sl.landNum && !sl.landingAt ) {
-		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 76, SCREEN_WIDTH, va( "F: land on %s%s%s", sl.landName.c_str(),
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 76, SCREEN_WIDTH, va( "%s: land on %s%s%s", SPK_Name( SPK_DOCK ), sl.landName.c_str(),
 			sl.landPlace.empty() ? "" : ", ", sl.landPlace.c_str() ), slCyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	}
 	if ( sl.landingAt ) {
@@ -830,7 +830,7 @@ void CL_SpaceLife_Draw( void ) {
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f - 8, SCREEN_WIDTH, va( "Landing on %s...", sl.landName.c_str() ), slWhite, cls.menuFont, 0.8f, qtrue, qtrue );
 	}
 	if ( sl.linkId && !sl.typing )
-		WG_TypedText( 8, SCREEN_HEIGHT - 136, 300, va( "Linked: %s (Y to talk)", sl.linkName.c_str() ), slLink, cls.menuFont, 0.42f, qfalse, qtrue );
+		WG_TypedText( 8, SCREEN_HEIGHT - 136, 300, va( "Linked: %s (%s to talk)", sl.linkName.c_str(), SPK_Name( SPK_TALK ) ), slLink, cls.menuFont, 0.42f, qfalse, qtrue );
 }
 
 static void SL_RadarDot( float rx, float ry, float rr, float range, const vec3_t me, float cs, float sn, const vec3_t at, const float *color, float size ) {
@@ -942,7 +942,7 @@ qboolean CL_SpaceLife_Command( const char *what ) {
 			const int id = Cmd_Argc() >= 4 ? atoi( Cmd_Argv( 3 ) ) : CL_Space_TargetId();
 
 			if ( id <= 0 )
-				SL_Line( SL_INFO, "target a ship first (T), then invite it into your wing" );
+				SL_Line( SL_INFO, va( "target a ship first (%s), then invite it into your wing", SPK_Name( SPK_TARGET ) ) );
 			else
 				SL_Wing( "invite", id );
 		} else if ( !Q_stricmp( a, "join" ) && sl.inviteFrom ) {

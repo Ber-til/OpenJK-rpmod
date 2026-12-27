@@ -451,7 +451,7 @@ static void SG_DrawCard( const sgNow_t &now ) {
 	}
 	y = SG_CARD_Y + SG_CARD_H - 88;
 	if ( s && now.here ) {
-		const char *line = s == now.here ? "You are here" : now.docked ? "Undock first (F)"
+		const char *line = s == now.here ? "You are here" : now.docked ? va( "Undock first (%s)", SPK_Name( SPK_DOCK ) )
 			: va( "Jump: about %i s, then 10", (int)SG_Seconds( *now.here, *s ) );
 
 		WG_TypedText( x + 8, y, w - 16, line, sgCyan, cls.menuFont, 0.5f, qtrue, qtrue );
@@ -459,7 +459,7 @@ static void SG_DrawCard( const sgNow_t &now ) {
 	y += 18;
 	SG_Button( 0, y, "Calculate jump (Enter)", (qboolean)( s && now.here && s != now.here && !now.docked && !now.jumping ) );
 	SG_Button( 1, y + 22, "Call off the jump", (qboolean)( now.state != 0 ) );
-	SG_Button( 2, y + 44, "Close (H)", qtrue );
+	SG_Button( 2, y + 44, va( "Close (%s)", SPK_Name( SPK_HYPER ) ), qtrue );
 }
 
 // the factions that hold something, and how many systems each
@@ -704,7 +704,7 @@ qboolean SG_Key( int key, qboolean down ) {
 	}
 	if ( !down )
 		return qfalse;
-	if ( key == A_CAP_H || key == A_LOW_H ) {
+	if ( SPK_Is( key, SPK_HYPER ) ) {
 		SG_Open( qfalse );
 		return qtrue;
 	}

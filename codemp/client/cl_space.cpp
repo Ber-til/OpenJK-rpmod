@@ -343,8 +343,10 @@ static qboolean SP_Piloting( void ) {
 
 // the view all ours: a free flight, or the helm's view from outside
 // B held while flying: the ship seen from outside, from behind (or the way back, from behind already)
+static qboolean SP_Act( int action );
+
 static qboolean SP_LookBack( void ) {
-	return (qboolean)( ( sp.mode == SP_FLYING || ( sp.mode == SP_ABOARD && sp.atHelm ) ) && ( sp.held[A_CAP_B] || sp.held[A_LOW_B] ) );
+	return (qboolean)( ( sp.mode == SP_FLYING || ( sp.mode == SP_ABOARD && sp.atHelm ) ) && SP_Act( SPK_LOOK_BACK ) );
 }
 
 static qboolean SP_ViewOurs( void ) {
@@ -390,8 +392,18 @@ static void SP_Message( const char *text ) {
 	Com_Printf( "space: %s\n", text );
 }
 
-static qboolean SP_Held( int capKey, int lowKey ) {
-	return (qboolean)( sp.held[capKey] || ( lowKey >= 0 && sp.held[lowKey] ) );
+// a flight action's key held (cl_spacekeys.cpp's: either of its keys, however it comes)
+static qboolean SP_Act( int action ) {
+	int keys[2];
+
+	SPK_Keys( action, keys );
+	for ( int i = 0; i < 2; i++ ) {
+		const int twin = keys[i] >= 0 ? SPK_Twin( keys[i] ) : -1;
+
+		if ( keys[i] >= 0 && ( sp.held[keys[i]] || ( twin >= 0 && sp.held[twin] ) ) )
+			return qtrue;
+	}
+	return qfalse;
 }
 
 /*
@@ -1256,16 +1268,16 @@ void CL_Space_Launched( const char *sector, const char *ship, int id, const vec3
 		if ( sp.atHelm ) {
 			Key_SetCatcher( Key_GetCatcher() | KEYCATCH_SPACE );
 			SP_Message( va( "at the helm of the %s, %s%s", name && name[0] ? name : sp.ship->name.c_str(), sp.sector->name.c_str(),
-				docked ? ": docked (F to undock)" : "" ) );
+				docked ? va( ": docked (%s to undock)", SPK_Name( SPK_DOCK ) ) : "" ) );
 		}
 		return;
 	}
 	sp.mode = SP_FLYING;
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_SPACE );
 	if ( name && name[0] )
-		SP_Message( va( "%s^7 (%s), %s%s", name, sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? ": docked (F to undock)" : "" ) );
+		SP_Message( va( "%s^7 (%s), %s%s", name, sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? va( ": docked (%s to undock)", SPK_Name( SPK_DOCK ) ) : "" ) );
 	else
-		SP_Message( va( "%s, %s%s", sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? ": docked (F to undock)" : "" ) );
+		SP_Message( va( "%s, %s%s", sp.ship->name.c_str(), sp.sector->name.c_str(), docked ? va( ": docked (%s to undock)", SPK_Name( SPK_DOCK ) ) : "" ) );
 }
 
 void CL_Space_LaunchFailed( const char *why ) {
@@ -1979,7 +1991,7 @@ void CL_Space_Docked( qboolean docked, int why ) {
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
 		return;
 	if ( docked != sp.docked )
-		SP_Message( docked ? "docked at the station: repaired. F to undock" : "undocked: no fire either way for 3 seconds" );
+		SP_Message( docked ? va( "docked at the station: repaired. %s to undock", SPK_Name( SPK_DOCK ) ) : "undocked: no fire either way for 3 seconds" );
 	else if ( why > 0 && why < (int)ARRAY_LEN( whys ) )
 		SP_Message( whys[why] );
 	// C1B3R keeps a ship just out of its berth from firing or being hurt for 3 seconds (SP_UNDOCK_SAFE_MS)
@@ -2026,7 +2038,7 @@ static void SP_Dock( void ) {
 		return;
 	}
 	if ( !sp.docked && st && Distance( sp.pos, st->pos ) > SP_DockReach( st ) ) {
-		SP_Message( "fly to the station first (it's on the sector map: M)" );
+		SP_Message( va( "fly to the station first (it's on the sector map: %s)", SPK_Name( SPK_MAP ) ) );
 		return;
 	}
 	CL_SpaceNet_Dock( (qboolean)!sp.docked );
@@ -2212,7 +2224,7 @@ static void SP_Fly( float dt ) {
 	// an ion bolt hit us: half the turn, no boost, for a moment
 	const qboolean ionized = (qboolean)( cls.realtime < sp.ionizedUntil );
 	// a ship that doesn't boost (its own numbers): none at all
-	const qboolean wantBoost = (qboolean)( ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f && !ionized
+	const qboolean wantBoost = (qboolean)( ( SP_Act( SPK_BOOST ) || sp.boostHeld ) && sp.throttle > 0.0f && !ionized
 		&& s->boost > 1.0f && s->boostTime > 0.0f );
 	const qboolean boost = (qboolean)( wantBoost && !sp.boostSpent );
 	float turn = s->turnRate * dt * ( ionized ? 0.5f : 1.0f ), take, target, sideSpeed = 0.0f, moveSpeed = 0.0f;
@@ -2245,10 +2257,10 @@ static void SP_Fly( float dt ) {
 		take = Com_Clamp( -turn, turn, sp.pendingPitch );
 		sp.pendingPitch -= take;
 		SP_Turn( 1, take );
-		// roll: A and D
-		if ( SP_Held( A_CAP_A, A_LOW_A ) )
+		// roll (A and D, unless rebound)
+		if ( SP_Act( SPK_ROLL_LEFT ) )
 			SP_Turn( 0, -s->rollRate * dt * ( ionized ? 0.5f : 1.0f ) );
-		if ( SP_Held( A_CAP_D, A_LOW_D ) )
+		if ( SP_Act( SPK_ROLL_RIGHT ) )
 			SP_Turn( 0, s->rollRate * dt * ( ionized ? 0.5f : 1.0f ) );
 	}
 	SP_AxisAngles();
@@ -2256,16 +2268,16 @@ static void SP_Fly( float dt ) {
 	sp.pendingYaw = Com_Clamp( -s->turnRate, s->turnRate, sp.pendingYaw );
 	sp.pendingPitch = Com_Clamp( -s->turnRate, s->turnRate, sp.pendingPitch );
 
-	// throttle: W and S; X stops
-	if ( SP_Held( A_CAP_W, A_LOW_W ) )
+	// throttle (W and S, X stops, unless rebound)
+	if ( SP_Act( SPK_THROTTLE_UP ) )
 		sp.throttle = Com_Clamp( 0.0f, 1.0f, sp.throttle + 0.6f * dt );
-	if ( SP_Held( A_CAP_S, A_LOW_S ) )
+	if ( SP_Act( SPK_THROTTLE_DOWN ) )
 		sp.throttle = Com_Clamp( 0.0f, 1.0f, sp.throttle - 0.6f * dt );
-	if ( SP_Held( A_CAP_X, A_LOW_X ) )
+	if ( SP_Act( SPK_STOP ) )
 		sp.throttle = 0.0f;
 	// following the wing's leader: W, S or X take over; else the throttle keeps to their speed and how far the slot is
 	if ( sp.course == 4 ) {
-		if ( SP_Held( A_CAP_W, A_LOW_W ) || SP_Held( A_CAP_S, A_LOW_S ) || SP_Held( A_CAP_X, A_LOW_X ) ) {
+		if ( SP_Act( SPK_THROTTLE_UP ) || SP_Act( SPK_THROTTLE_DOWN ) || SP_Act( SPK_STOP ) ) {
 			sp.course = 0;
 			SP_Message( "follow off" );
 		} else {
@@ -2595,9 +2607,9 @@ void CL_Space_Frame( void ) {
 			CL_SpaceNet_SendPose( sp.pos, sp.ang, sp.vel, sp.throttle );
 		// Mouse1 the first weapon, Mouse2 the second, held down
 		if ( !SG_IsOpen() && !SB_HoldsFire() && sp.ship && !sp.docked && cls.realtime >= sp.safeUntil ) {
-			if ( sp.held[A_MOUSE1] )
+			if ( SP_Act( SPK_FIRE ) )
 				SP_TryFire( sp.ship, 0, sp.axis[0] );
-			if ( sp.held[A_MOUSE2] )
+			if ( SP_Act( SPK_FIRE2 ) )
 				SP_TryFire( sp.ship, 1, sp.axis[0] );
 		}
 	}
@@ -2767,31 +2779,51 @@ void CL_Space_KeyEvent( int key, qboolean down ) {
 		sp.held[key] = qfalse;
 		return;
 	}
-	if ( down && ( key == A_CAP_N || key == A_LOW_N ) && !SG_IsOpen() )
+	if ( !down )
+		return;
+	// the flight's keys are cl_spacekeys.cpp's (Controls, Space); any other key runs its bind if that's a space command
+	{
+		const int a = SPK_Action( key );
+		const char *bind;
+
+		if ( a < 0 ) {
+			if ( key == A_MWHEELUP || key == A_MWHEELDOWN )
+				CL_Space_Wheel( key );
+			else if ( ( bind = Key_GetBinding( key ) ) != NULL && !Q_stricmpn( bind, "space ", 6 ) )
+				Cbuf_AddText( va( "%s\n", bind ) );
+			return;
+		}
+		if ( SPK_Command( a ) ) {
+			Cbuf_AddText( va( "%s\n", SPK_Command( a ) ) );
+			return;
+		}
+	}
+	if ( SPK_Is( key, SPK_BUILD ) && !SG_IsOpen() )
 		SB_Toggle();
-	if ( down && ( key == A_CAP_H || key == A_LOW_H ) && !sp.jumpAt )
+	if ( SPK_Is( key, SPK_HYPER ) && !sp.jumpAt )
 		SG_Open( qtrue );
-	if ( down && ( key == A_CAP_F || key == A_LOW_F ) )
+	if ( SPK_Is( key, SPK_DOCK ) )
 		SP_Dock();
-	if ( down && ( key == A_CAP_M || key == A_LOW_M ) )
+	if ( SPK_Is( key, SPK_MAP ) )
 		sp.mapOpen = (qboolean)!sp.mapOpen;
-	// J: follow our wing's leader (again: off)
-	if ( down && ( key == A_CAP_J || key == A_LOW_J ) )
+	// follow our wing's leader (again: off)
+	if ( SPK_Is( key, SPK_FOLLOW ) )
 		Cbuf_AddText( "space wing follow\n" );
-	// targets: T the nearest (again: the next), Shift+T the nearest attacker, right mouse the one under
-	// the crosshair, Backspace none
-	if ( down && ( key == A_CAP_T || key == A_LOW_T ) )
-		SP_PickTarget( sp.held[A_SHIFT] ? 2 : 0 );
-	// the middle mouse button: the ship under the crosshair (Mouse2 fires the second weapon)
-	if ( down && key == A_MOUSE3 )
+	// targets: the nearest (again: the next; with Shift the nearest attacker), the nearest attacker, the one
+	// under the crosshair, none
+	if ( SPK_Is( key, SPK_TARGET ) )
+		SP_PickTarget( sp.held[A_SHIFT] || sp.held[A_SHIFT2] ? 2 : 0 );
+	if ( SPK_Is( key, SPK_TARGET_ATTACKER ) )
+		SP_PickTarget( 2 );
+	if ( SPK_Is( key, SPK_TARGET_AIM ) )
 		SP_PickTarget( 3 );
-	if ( down && ( key == A_MOUSE1 || key == A_MOUSE2 ) && !SG_IsOpen() && sp.ship && ( key == A_MOUSE1 ? 0 : 1 ) >= sp.ship->numWeapons )
-		SP_NoWeapon( key == A_MOUSE1 ? 0 : 1 );
-	if ( down && key == A_BACKSPACE )
+	if ( SPK_Is( key, SPK_TARGET_NONE ) )
 		sp.target = -1;
-	if ( down && ( key == A_MWHEELUP || key == A_MWHEELDOWN ) )
+	if ( ( SPK_Is( key, SPK_FIRE ) || SPK_Is( key, SPK_FIRE2 ) ) && !SG_IsOpen() && sp.ship && ( SPK_Is( key, SPK_FIRE ) ? 0 : 1 ) >= sp.ship->numWeapons )
+		SP_NoWeapon( SPK_Is( key, SPK_FIRE ) ? 0 : 1 );
+	if ( key == A_MWHEELUP || key == A_MWHEELDOWN )
 		CL_Space_Wheel( key );
-	if ( down && ( key == A_CAP_V || key == A_LOW_V ) ) {
+	if ( SPK_Is( key, SPK_VIEW ) ) {
 		if ( sp.mode == SP_ABOARD )
 			sp.chase = (qboolean)!sp.chase;
 		else
@@ -4513,7 +4545,7 @@ static void SP_HudGauges( void ) {
 	const float L0 = (float)M_PI * 0.82f, L1 = (float)M_PI * 1.18f, R0 = -(float)M_PI * 0.18f, R1 = (float)M_PI * 0.18f;
 	const spShip_t *s = sp.ship;
 	const qboolean canBoost = (qboolean)( s->boost > 1.0f && s->boostTime > 0.0f );
-	const qboolean boosting = (qboolean)( canBoost && ( sp.held[A_SHIFT] || sp.held[A_SHIFT2] || sp.boostHeld ) && sp.throttle > 0.0f
+	const qboolean boosting = (qboolean)( canBoost && ( SP_Act( SPK_BOOST ) || sp.boostHeld ) && sp.throttle > 0.0f
 		&& !sp.boostSpent && sp.boostLeft > 0.0f && cls.realtime >= sp.ionizedUntil );
 	const float top = s->maxSpeed * ( canBoost ? s->boost : 1.0f );
 	static const vec4_t boostIdle = { 1.0f, 0.84f, 0.42f, 0.55f };
@@ -4726,7 +4758,7 @@ static void SP_HyperAsk( const char *sector ) {
 	} else if ( &se->second == sp.sector ) {
 		SP_Message( "you're there already" );
 	} else if ( sp.docked ) {
-		SP_Message( "undock first (F)" );
+		SP_Message( va( "undock first (%s)", SPK_Name( SPK_DOCK ) ) );
 	} else {
 		CL_SpaceNet_Hyper( se->first.c_str() );
 		SG_Open( qfalse );
@@ -4752,7 +4784,7 @@ static void SP_DrawHyper( void ) {
 		WG_TypedText( 0, 148, SCREEN_WIDTH, va( "to %s", name ), dim, cls.menuFont, 0.6f, qtrue, qtrue );
 	}
 	if ( SP_Piloting() )
-		WG_TypedText( 0, sp.hyperState == 1 ? 112 : 164, SCREEN_WIDTH, "H: the galaxy map, to call it off", dim, cls.menuFont, 0.45f, qtrue, qtrue );
+		WG_TypedText( 0, sp.hyperState == 1 ? 112 : 164, SCREEN_WIDTH, va( "%s: the galaxy map, to call it off", SPK_Name( SPK_HYPER ) ), dim, cls.menuFont, 0.45f, qtrue, qtrue );
 }
 
 #define SP_RADAR_R		52.0f		// the radar's radius, bottom right
@@ -4854,6 +4886,19 @@ static void SP_TurretTarget( void ) {
 	sp.target = pick;
 }
 
+// the keys along the bottom, as they're set (Esc menu, Controls, Space)
+static const char *SP_HelpLine( void ) {
+	static char line[512];
+
+	Com_sprintf( line, sizeof( line ), "Mouse steer   %s/%s fire   %s/%s throttle   %s stop   %s/%s roll   %s boost   %s/%s target   %s hyperspace   "
+		"%s dock   %s map   %s %s   %s back   %s talk   %s scan   %s follow   Esc %s   (keys: Esc menu, Controls, Space)",
+		SPK_Name( SPK_FIRE ), SPK_Name( SPK_FIRE2 ), SPK_Name( SPK_THROTTLE_UP ), SPK_Name( SPK_THROTTLE_DOWN ), SPK_Name( SPK_STOP ),
+		SPK_Name( SPK_ROLL_LEFT ), SPK_Name( SPK_ROLL_RIGHT ), SPK_Name( SPK_BOOST ), SPK_Name( SPK_TARGET ), SPK_Name( SPK_TARGET_AIM ),
+		SPK_Name( SPK_HYPER ), SPK_Name( SPK_DOCK ), SPK_Name( SPK_MAP ), SPK_Name( SPK_VIEW ), sp.mode == SP_ABOARD ? "outside" : "view",
+		SPK_Name( SPK_LOOK_BACK ), SPK_Name( SPK_TALK ), SPK_Name( SPK_SCAN ), SPK_Name( SPK_FOLLOW ), sp.mode == SP_ABOARD ? "leave the helm" : "leave" );
+	return line;
+}
+
 void CL_Space_Draw( void ) {
 	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 0.95f }, dim = { 0.7f, 0.8f, 0.9f, 0.85f };
 	static const vec4_t cyan = { 0.3f, 0.85f, 1.0f, 0.9f }, blue = { 0.35f, 0.55f, 1.0f, 0.9f };
@@ -4942,11 +4987,11 @@ void CL_Space_Draw( void ) {
 
 	// docked, just out of hyperspace, near the station
 	if ( sp.docked )
-		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, "Docked at the station   F: undock", cyan, cls.menuFont, 0.65f, qtrue, qtrue );
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "Docked at the station   %s: undock", SPK_Name( SPK_DOCK ) ), cyan, cls.menuFont, 0.65f, qtrue, qtrue );
 	else if ( cls.realtime < sp.safeUntil )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "%s: no fire for %i s", sp.safeUndocked ? "Just undocked" : "Out of hyperspace", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	else if ( SP_NearestStation( sp.pos, qtrue ) && Distance( sp.pos, SP_NearestStation( sp.pos, qtrue )->pos ) < SP_DockReach( SP_NearestStation( sp.pos, qtrue ) ) )
-		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? "F: dock at the station" : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? va( "%s: dock at the station", SPK_Name( SPK_DOCK ) ) : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	if ( sp.jumpAt )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f - 40, SCREEN_WIDTH, "Hyperspace", white, cls.menuFont, 0.9f, qtrue, qtrue );
 
@@ -4965,10 +5010,9 @@ void CL_Space_Draw( void ) {
 	}
 
 	WG_TypedText( 8, SCREEN_HEIGHT - 14, SCREEN_WIDTH - 16, SB_IsOpen()
-		? "Building: W/A/S/D fly   Space/C up/down   Shift faster   Ctrl slower   Right mouse look   Mouse1 place   Wheel nearer/farther   N or Esc back to the ship"
-		: sp.mode == SP_ABOARD
-		? "Mouse steer   Mouse1/Mouse2 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse3 target   H hyperspace   F dock   M map   V outside   B back   Y talk   G scan   J follow   Esc leave the helm"
-		: "Mouse steer   Mouse1/Mouse2 fire   W/S throttle   X stop   A/D roll   Shift boost   T/Mouse3 target   H hyperspace   F dock   M map   V view   B back   Y talk   G scan   J follow   Esc leave", dim, cls.menuFont, 0.36f, qfalse, qtrue );
+		? va( "Building: W/A/S/D fly   Space/C up/down   Shift faster   Ctrl slower   Right mouse look   Mouse1 place   Wheel nearer/farther   %s or Esc back to the ship",
+			SPK_Name( SPK_BUILD ) )
+		: SP_HelpLine(), dim, cls.menuFont, 0.36f, qfalse, qtrue );
 	SP_DrawMap();
 	if ( SG_IsOpen() )
 		SG_Draw();
@@ -5059,6 +5103,7 @@ void CL_Space_RendererRestarted( void ) {
 }
 
 void CL_Space_Init( void ) {
+	CL_SpaceKeys_Init();
 	sp.mode = SP_OFF;
 	sp.contentKnown = qfalse;
 }

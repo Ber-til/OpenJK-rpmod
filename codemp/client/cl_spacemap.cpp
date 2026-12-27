@@ -417,5 +417,5 @@ void SM_Draw( void ) {
 		WG_TypedText( bx, by - 13, 120, units >= 1000.0f ? va( "%.1fk", units / 1000.0f ) : va( "%.0f", units ), smDim, cls.menuFont, 0.38f, qfalse, qtrue );
 	}
 	WG_TypedText( cx - SM_Wide( SM_HALF ), cy + SM_HALF - 14, SM_Wide( SM_HALF ) * 2 - 10,
-		va( "Wheel: zoom (x%.1f)   M: close", sm.zoom ), smDim, cls.menuFont, 0.4f, qtrue, qtrue );
+		va( "Wheel: zoom (x%.1f)   %s: close", sm.zoom, SPK_Name( SPK_MAP ) ), smDim, cls.menuFont, 0.4f, qtrue, qtrue );
 }
