@@ -76,6 +76,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SP_DEPART_MS	1300		// of it: the camera out and the ship speeding off, then the tunnel
 #define SP_JUMP_WAIT	4500		// C1B3R's SECTOR not in by this long into it: the jump didn't happen
 #define SP_DOCK_SPEED	400.0f
+#define SP_UNDOCK_SAFE_MS	3000		// C1B3R's: a ship out of its berth can't fire or be hurt this long (space.py dock)
 #define SP_DOCK_TOUCH	800.0f		// up against a station: this near its hull docks too (C1B3R's DOCK_TOUCH)
 #define SP_PUFFS		700			// smoke, fire, sparks and fireballs at once, at most
 #define SP_DUST			90			// the specks of dust round the camera that show we move
@@ -281,7 +282,8 @@ static struct {
 	int			jumpAt;					// the jump's cinematic began and C1B3R's SECTOR isn't in yet (no poses meanwhile)
 	int			hyperStart, hyperEnd;	// hyperspace's streaks and tunnel: from, to
 	int			lastJump;				// the number of the last SECTOR news taken
-	int			safeUntil;				// out of hyperspace: no fire till then
+	int			safeUntil;				// out of hyperspace or just undocked: no fire till then
+	qboolean	safeUndocked;			// that's from undocking, not hyperspace
 	qboolean	docked;
 	qboolean	mapOpen;
 	int			course;					// the autopilot's heading: 2 the station, 3 coursePos, 4 our wing slot, 0 off
@@ -1967,6 +1969,7 @@ void CL_Space_Sector( int number, int id, const char *sector, const vec3_t pos, 
 	sp.hyperState = 0;
 	sp.course = 0;
 	sp.safeUntil = cls.realtime + 10000;
+	sp.safeUndocked = qfalse;
 	SP_Message( va( "%s: out of hyperspace, no fire either way for 10 seconds", sp.sector->name.c_str() ) );
 }
 
@@ -1976,9 +1979,14 @@ void CL_Space_Docked( qboolean docked, int why ) {
 	if ( sp.mode != SP_FLYING && sp.mode != SP_ABOARD )
 		return;
 	if ( docked != sp.docked )
-		SP_Message( docked ? "docked at the station: repaired. F to undock" : "undocked" );
+		SP_Message( docked ? "docked at the station: repaired. F to undock" : "undocked: no fire either way for 3 seconds" );
 	else if ( why > 0 && why < (int)ARRAY_LEN( whys ) )
 		SP_Message( whys[why] );
+	// C1B3R keeps a ship just out of its berth from firing or being hurt for 3 seconds (SP_UNDOCK_SAFE_MS)
+	if ( !docked && sp.docked && cls.realtime + SP_UNDOCK_SAFE_MS > sp.safeUntil ) {
+		sp.safeUntil = cls.realtime + SP_UNDOCK_SAFE_MS;
+		sp.safeUndocked = qtrue;
+	}
 	sp.docked = docked;
 	if ( docked ) {
 		sp.throttle = sp.speed = 0.0f;
@@ -4936,7 +4944,7 @@ void CL_Space_Draw( void ) {
 	if ( sp.docked )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, "Docked at the station   F: undock", cyan, cls.menuFont, 0.65f, qtrue, qtrue );
 	else if ( cls.realtime < sp.safeUntil )
-		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "Out of hyperspace: no fire for %i s", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, va( "%s: no fire for %i s", sp.safeUndocked ? "Just undocked" : "Out of hyperspace", ( sp.safeUntil - cls.realtime ) / 1000 + 1 ), cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	else if ( SP_NearestStation( sp.pos, qtrue ) && Distance( sp.pos, SP_NearestStation( sp.pos, qtrue )->pos ) < SP_DockReach( SP_NearestStation( sp.pos, qtrue ) ) )
 		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 60, SCREEN_WIDTH, sp.speed < SP_DOCK_SPEED ? "F: dock at the station" : "Slow down to dock", cyan, cls.menuFont, 0.6f, qtrue, qtrue );
 	if ( sp.jumpAt )
