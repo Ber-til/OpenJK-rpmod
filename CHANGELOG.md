@@ -4,6 +4,12 @@ What changed in OpenJK-rpmod from version to version, newest first. What each fe
 
 OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the changes OpenJK itself made, see [its changelog](https://github.com/JACoders/OpenJK/blob/master/CHANGELOG.md).
 
+## 0.11.1
+
+- [Added] `Vulkan: surface relief in all light`. `r_relief 2` (then `vid_restart`), or **Surface Relief: All Light** on Setup's RENDERER page: stone, bricks, wood and metal stand out in the map's own light too, not only in dynamic lights and lit sabers' (`r_relief 1`, as before). It works on every map and doesn't need `r_fbo`. `r_reliefStored` is its strength (0 to 2)
+- [Added] `Vulkan: lit smoke`. With `r_litSmoke 1` (**Lit Smoke**), smoke, dust and mist take the light of the place they're in, and of the sabers and shots near them, instead of glowing in dark rooms. After an idea from DevoJK
+- [Added] `Vulkan: rim light`. With `r_rimLight 1` (**Rim Light**) and `r_fbo 1`, characters and other models catch light along their outline and stand out from what's behind them. 0 to 2 is how strong. After an idea from DevoJK
+
 ## 0.11.0 - Dec 28th 2026
 
 - [Added] `Space travel`. A galaxy shared by every JEDI server's players with this client, run by C1B3R. You fly a ship of your own while your character waits on the ground, with everyone else flying there seen as they move, whatever server they play on. Staff grant ships as items (an X-wing, a Z-95, a TIE fighter...): pick one in the Inventory and **Launch** (or `/space launch <number>`; **Space** in the Esc menu opens the Inventory on them). A ship stays where you left it, and **Crew** lists who else may fly it. The mouse steers, W/S throttle, A/D roll, Shift boosts for as long as the **Boost** bar lasts, V changes the view, Esc lands.

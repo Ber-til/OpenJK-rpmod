@@ -471,6 +471,7 @@ typedef struct {
 		byte alpha;
 	} color;
 	int rpmod_soft; // OpenJK-rpmod: soft particles' shader: how it fades | how far over << 2 (vk_rpmod_post.cpp)
+	int rpmod_relief; // OpenJK-rpmod: the relief in the map's stored light (r_relief 2) in place of a light
 } Vk_Pipeline_Def;
 
 typedef struct VK_Pipeline {
@@ -526,6 +527,7 @@ typedef struct vkUniform_s {
 	};
 
 	mat4_t	modelMatrix;
+	vec4_t	relief;		// OpenJK-rpmod: r_relief 2's: relief.frag
 } vkUniform_t;
 
 typedef struct {
@@ -864,6 +866,7 @@ typedef struct {
 		// cullType[3], polygonOffset[2], fogStage[2], absLight[2]
 		uint32_t dlight_pipelines_x[3][2][2][2];
 		uint32_t dlight1_pipelines_x[3][2][2][2];
+		uint32_t relief_pipelines[3][2];	// OpenJK-rpmod: r_relief 2: cullType, fogStage
 #endif
 
 		// debug-visualization pipelines
@@ -1147,13 +1150,18 @@ void		vk_end_render_pass( void );
 
 // OpenJK-rpmod: vk_rpmod_post.cpp, the cinematic camera's depth of field and filter, ambient
 // occlusion, soft particles and the passes over the view
-#define VK_RPMOD_SETS 19	// its image sets, in the descriptor pool
+#define VK_RPMOD_SETS 20	// its image sets, in the descriptor pool
 void		vk_rpmod_register_cvars( void );
 void		vk_rpmod_unfocused_frame( void );	// the costly effects off while the window isn't in front
 void		vk_rpmod_light_modules( void );						// OpenJK-rpmod: surface relief (r_relief)
 void		vk_rpmod_sprite_modules( void );					// OpenJK-rpmod: surface sprites lit by dynamic lights (r_spriteLights)
 void		vk_rpmod_light_params( float *depth, float *shine );
 void		vk_rpmod_map_grade( const char *bspName );
+void		vk_rpmod_map_grid( void );							// OpenJK-rpmod: r_relief 2: the map's light grid, for its shader
+qboolean	vk_rpmod_relief_stored( void );
+VkDescriptorSet vk_rpmod_relief_set( void );
+VkShaderModule *vk_rpmod_relief_module( void );
+qboolean	vk_rpmod_lit_smoke( void );
 qboolean	vk_rpmod_depth_readable( void );
 void		vk_rpmod_init( void );
 void		vk_rpmod_shutdown( void );

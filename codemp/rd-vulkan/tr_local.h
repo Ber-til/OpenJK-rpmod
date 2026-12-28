@@ -2216,6 +2216,7 @@ struct shaderCommands_s
 #ifdef USE_PMLIGHT
 	const dlight_t	*light;
 	qboolean		dlightPass;
+	qboolean		reliefPass;	// OpenJK-rpmod: r_relief 2
 	qboolean		dlightUpdateParams;
 #endif
 
@@ -2369,6 +2370,9 @@ void RE_RenderSkyScene( const refdef_t *fd );									// OpenJK-rpmod
 void RE_SetDepthOfField( float focus, float range, float blur );					// OpenJK-rpmod
 void RE_SetScreenFilter( const screenFilter_t *filter );							// OpenJK-rpmod
 int vk_rpmod_split( const drawSurf_t *drawSurfs, int numDrawSurfs );				// OpenJK-rpmod
+int vk_rpmod_relief_split( const drawSurf_t *drawSurfs, int numDrawSurfs );		// OpenJK-rpmod: r_relief 2
+void vk_rpmod_relief_surfs( drawSurf_t *drawSurfs, int numDrawSurfs );
+qboolean vk_rpmod_relief_uniform( vkUniform_t *uniform, const shader_t *shader );
 void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll );
 qboolean vk_rpmod_sky_sun( vec3_t dir, vec3_t color );	// OpenJK-rpmod: the sky composer's sun, else the map's (vk_rpmod_post.cpp)
 int R_WetZones( vec3_t *mins, vec3_t *maxs, float *wetness, int max );					// OpenJK-rpmod: the rain boxes' wet ground (tr_WorldEffects.cpp)			// OpenJK-rpmod

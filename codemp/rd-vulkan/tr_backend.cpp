@@ -1081,11 +1081,19 @@ const void	*RB_DrawSurfs( const void *data ) {
 	// see-through ones (soft particles), when something needs those distances
 	{
 		const int split = vk_rpmod_split( cmd->drawSurfs, cmd->numDrawSurfs );
+		// the relief in the map's stored light goes there too, without anything of r_fbo's
+		const int relief = vk_rpmod_relief_split( cmd->drawSurfs, cmd->numDrawSurfs );
 
-		if ( split < 0 ) {
+		if ( split < 0 && relief < 0 ) {
 			RB_RenderDrawSurfList( cmd->drawSurfs, cmd->numDrawSurfs );
+		} else if ( split < 0 ) {
+			RB_RenderDrawSurfList( cmd->drawSurfs, relief );
+			vk_rpmod_relief_surfs( cmd->drawSurfs, relief );
+			RB_RenderDrawSurfList( cmd->drawSurfs + relief, cmd->numDrawSurfs - relief );
 		} else {
 			RB_RenderDrawSurfList( cmd->drawSurfs, split );
+			if ( relief >= 0 )
+				vk_rpmod_relief_surfs( cmd->drawSurfs, relief );
 			vk_rpmod_after_opaque( cmd->drawSurfs, split, cmd->numDrawSurfs );
 			RB_RenderDrawSurfList( cmd->drawSurfs + split, cmd->numDrawSurfs - split );
 		}

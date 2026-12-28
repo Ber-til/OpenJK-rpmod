@@ -53,7 +53,8 @@ static cvar_t	*r_wetSurfaces, *r_wetStrength;
 static cvar_t	*r_heatHaze, *r_heatHazeStrength;
 static cvar_t	*r_skySharpen, *r_clouds, *r_cloudShadows, *r_aerialHaze, *r_aerialHazeStart, *r_skyScene[4];
 static cvar_t	*r_sharpen;
-static cvar_t	*r_relief, *r_reliefStrength, *r_reliefSpecular;
+static cvar_t	*r_relief, *r_reliefStrength, *r_reliefSpecular, *r_reliefStored;
+static cvar_t	*r_litSmoke, *r_rimLight;
 static cvar_t	*r_spriteLights;
 static cvar_t	*r_volumetric, *r_volumetricIntensity, *r_volumetricFog;
 static cvar_t	*r_ssr, *r_ssrStrength;
@@ -79,6 +80,8 @@ static cvar_t	*r_unfocusedLite, *rp_comUnfocused;
 #define RP_MAX_SKYOBJ		16		// the sky composer's objects
 #define RP_SUNMAP_N			256		// the sun map's texels across at most
 static void RP_SunMapForget( void );
+static void RP_DestroyImage( VkImage *image, VkImageView *view, VkDeviceMemory *memory );
+void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs );	// tr_backend.cpp
 
 static struct {
 	qboolean			usable;			// the depth buffer can be read by a shader
@@ -89,6 +92,9 @@ static struct {
 	VkShaderModule		smaaFs[3];		// edges, weights, blending
 	VkShaderModule		fsrFs[2];		// upscaling, sharpening
 	VkShaderModule		waterFs, wetFs, hazeFs, skyFs, aerialFs;
+	VkShaderModule		reliefFs[2];	// r_relief 2: unfogged, fogged
+	VkShaderModule		rimFs;
+	VkPipeline			rimPipe, addPipe;	// rim light, then added to the view
 	VkShaderModule		softFs[6];		// in pairs, unfogged then fogged: vk_create_pipeline takes the next one for fog
 	VkPipelineLayout	layout;			// two image sets, 128 bytes of push constants
 
@@ -216,12 +222,22 @@ static struct {
 	VkRect2D			prevRect;
 } rp;
 
-#define RP_NUM_SETS 19	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet, shadowIdSet
+#define RP_NUM_SETS VK_RPMOD_SETS	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet, shadowIdSet
 #if RP_NUM_SETS > VK_RPMOD_SETS
 #error the descriptor pool has to have room for these sets
 #endif
 
 // a map's own look (maps/<name>.grade), in place of r_exposure and the rest while it's loaded
+// r_relief 2: where the map's light comes from, its light grid as a 3D image; one for as long as the map is
+static struct {
+	const world_t	*world;		// whose it is
+	VkImage			image;
+	VkImageView		view;
+	VkDeviceMemory	memory;
+	VkDescriptorSet	set;
+	float			scale[3], offset[3];	// a point in the world to the image's 0 to 1
+} grid;
+
 static struct {
 	qboolean	valid;
 	float		exposure, saturation, contrast, warmth;
@@ -280,8 +296,14 @@ void vk_rpmod_register_cvars( void ) {
 	// in four parts, a setting holding 256 characters at most
 	for ( int i = 0; i < 4; i++ )
 		r_skyScene[i] = ri.Cvar_Get( i ? va( "r_skyScene%i", i + 1 ) : "r_skyScene", "", CVAR_ROM | CVAR_TEMP, "The sky composer's scene (set by /skycomposer)" );
-	r_relief = ri.Cvar_Get( "r_relief", "0", CVAR_ARCHIVE_ND | CVAR_LATCH, "Surface relief: dynamic lights and lit sabers pick out the relief of stone, metal and cloth, worked out from each texture (needs \\r_dlightMode 2; \\vid_restart to change)" );
-	ri.Cvar_CheckRange( r_relief, 0, 1, qtrue );
+	r_relief = ri.Cvar_Get( "r_relief", "0", CVAR_ARCHIVE_ND | CVAR_LATCH, "Surface relief: stone, metal and cloth stand out, worked out from each texture. 1 in dynamic lights and lit sabers' light (needs \\r_dlightMode 2); 2 in the map's own light too (\\vid_restart to change)" );
+	ri.Cvar_CheckRange( r_relief, 0, 2, qtrue );
+	r_reliefStored = ri.Cvar_Get( "r_reliefStored", "1", CVAR_ARCHIVE_ND, "Surface relief in the map's own light (r_relief 2): how strong, 0 none to 2" );
+	ri.Cvar_CheckRange( r_reliefStored, 0, 2, qfalse );
+	r_litSmoke = ri.Cvar_Get( "r_litSmoke", "0", CVAR_ARCHIVE_ND, "Lit smoke: smoke and dust lit by the map and by dynamic lights, brighter on the light's side, dark in the dark" );
+	ri.Cvar_CheckRange( r_litSmoke, 0, 1, qtrue );
+	r_rimLight = ri.Cvar_Get( "r_rimLight", "0", CVAR_ARCHIVE_ND, va( "Rim light: characters and other models catch light along their outline, from 0 (off) to 2%s", fbo ) );
+	ri.Cvar_CheckRange( r_rimLight, 0, 2, qfalse );
 	r_spriteLights = ri.Cvar_Get( "r_spriteLights", "0.7", CVAR_ARCHIVE_ND, "The map's grass and bushes (surface sprites) lit by dynamic lights, a saber's or a fire's, as the ground under them is: how much, 0 not at all" );
 	ri.Cvar_CheckRange( r_spriteLights, 0, 4, qfalse );
 	r_reliefStrength = ri.Cvar_Get( "r_reliefStrength", "8", CVAR_ARCHIVE_ND, "Surface relief: how deep it is, in world units" );
@@ -345,7 +367,7 @@ their text once it's in front; what's saved to the config is the text, so it nev
 void vk_rpmod_unfocused_frame( void ) {
 	static cvar_t **const costly[] = {
 		&r_ssao, &r_softParticles, &r_fxaa, &r_smaa, &r_water, &r_wetSurfaces, &r_heatHaze, &r_skySharpen,
-		&r_aerialHaze, &r_volumetric, &r_ssr, &r_shadowMaps, &r_sharpen, &r_sunShafts, &r_motionBlur
+		&r_aerialHaze, &r_rimLight, &r_volumetric, &r_ssr, &r_shadowMaps, &r_sharpen, &r_sunShafts, &r_motionBlur
 	};
 	static qboolean lite = qfalse;
 	const qboolean now = (qboolean)( r_unfocusedLite && rp_comUnfocused && r_unfocusedLite->integer && rp_comUnfocused->integer );
@@ -444,7 +466,7 @@ void vk_rpmod_light_modules( void ) {
 	RP_MODULE( vk.shaders.frag.light[0][1], rpmod_light_relief_fog_frag_spv, "rpmod relief light fog" );
 	RP_MODULE( vk.shaders.frag.light[1][0], rpmod_light_relief_line_frag_spv, "rpmod relief linear light" );
 	RP_MODULE( vk.shaders.frag.light[1][1], rpmod_light_relief_line_fog_frag_spv, "rpmod relief linear light fog" );
-	ri.Printf( PRINT_ALL, "Surface relief on (r_relief)%s\n", r_dlightMode->integer == 2 ? "" : ": it needs r_dlightMode 2" );
+	ri.Printf( PRINT_ALL, "Surface relief on (r_relief)%s\n", r_dlightMode->integer == 2 ? "" : r_relief->integer == 2 ? ": in dynamic lights it needs r_dlightMode 2" : ": it needs r_dlightMode 2" );
 }
 
 #ifdef USE_VBO_SS
@@ -600,6 +622,9 @@ void vk_rpmod_init( void ) {
 	RP_MODULE( rp.hazeFs, rpmod_haze_frag_spv, "rpmod heat haze" );
 	RP_MODULE( rp.skyFs, rpmod_sky_frag_spv, "rpmod sky" );
 	RP_MODULE( rp.aerialFs, rpmod_aerial_frag_spv, "rpmod aerial haze" );
+	RP_MODULE( rp.reliefFs[0], rpmod_relief_frag_spv, "rpmod relief" );
+	RP_MODULE( rp.reliefFs[1], rpmod_relief_fog_frag_spv, "rpmod relief fogged" );
+	RP_MODULE( rp.rimFs, rpmod_rim_frag_spv, "rpmod rim light" );
 	rp.skySceneCount = -1;
 	rp.skyTime = rp.skyClouds = -1.0f;
 
@@ -620,7 +645,8 @@ void vk_rpmod_shutdown( void ) {
 	VkShaderModule *modules[] = { &rp.depthFs, &rp.depthMsFs, &rp.dofFs, &rp.filterFs, &rp.copyFs,
 		&rp.ssaoFs, &rp.aoBlurFs, &rp.aoApplyFs, &rp.softFs[0], &rp.softFs[1], &rp.softFs[2], &rp.softFs[3], &rp.softFs[4], &rp.softFs[5],
 		&rp.shaftsFs[0], &rp.shaftsFs[1], &rp.shaftsFs[2], &rp.mblurFs, &rp.gradeFs, &rp.fxaaFs, &rp.casFs, &rp.volumFs, &rp.ssrFs, &rp.ssrBlurFs, &rp.shadowFs,
-		&rp.smaaFs[0], &rp.smaaFs[1], &rp.smaaFs[2], &rp.fsrFs[0], &rp.fsrFs[1], &rp.waterFs, &rp.wetFs, &rp.hazeFs, &rp.skyFs, &rp.aerialFs };
+		&rp.smaaFs[0], &rp.smaaFs[1], &rp.smaaFs[2], &rp.fsrFs[0], &rp.fsrFs[1], &rp.waterFs, &rp.wetFs, &rp.hazeFs, &rp.skyFs, &rp.aerialFs,
+		&rp.reliefFs[0], &rp.reliefFs[1], &rp.rimFs };
 
 	for ( size_t i = 0; i < ARRAY_LEN( modules ); i++ ) {
 		if ( *modules[i] != VK_NULL_HANDLE )
@@ -630,6 +656,7 @@ void vk_rpmod_shutdown( void ) {
 	if ( rp.layout != VK_NULL_HANDLE )
 		qvkDestroyPipelineLayout( vk.device, rp.layout, NULL );
 	rp.layout = VK_NULL_HANDLE;
+	RP_DestroyImage( &grid.image, &grid.view, &grid.memory );
 	// the sets go with the descriptor pool
 	rp.setsAllocated = qfalse;
 }
@@ -738,7 +765,7 @@ the renderer points its own (vk_update_attachment_descriptors: new window size, 
 void vk_rpmod_init_descriptors( void ) {
 	VkDescriptorSetAllocateInfo alloc;
 	VkDescriptorSet *sets[RP_NUM_SETS] = { &rp.sceneSet, &rp.postSet[0], &rp.postSet[1], &rp.distSet, &rp.depthSet, &rp.aoSet[0], &rp.aoSet[1], &rp.shadowSet, &rp.maskSet,
-		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet, &rp.shadowIdSet };
+		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet, &rp.shadowIdSet, &grid.set };
 
 	Com_Memset( &alloc, 0, sizeof( alloc ) );
 	alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -756,10 +783,14 @@ void vk_rpmod_forget_descriptors( void ) {
 	rp.setsAllocated = qfalse;
 	rp.sceneSet = rp.postSet[0] = rp.postSet[1] = rp.distSet = rp.depthSet = rp.aoSet[0] = rp.aoSet[1] = rp.shadowSet = rp.maskSet = VK_NULL_HANDLE;
 	rp.smaaSet[0] = rp.smaaSet[1] = rp.smaaTableSet[0] = rp.smaaTableSet[1] = rp.fsrSet[0] = rp.fsrSet[1] = rp.waterSet = rp.skySet = rp.sunSet = rp.shadowIdSet = VK_NULL_HANDLE;
+	grid.set = VK_NULL_HANDLE;
+	grid.world = NULL;	// the next map makes its own
 	rp.haveDistance = rp.softOn = qfalse;
 }
 
 void vk_rpmod_update_descriptors( void ) {
+	if ( rp.setsAllocated && grid.view != VK_NULL_HANDLE )
+		RP_SetImage( grid.set, grid.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR );
 	if ( !rp.setsAllocated || rp.postView[0] == VK_NULL_HANDLE )
 		return;
 	RP_SetImage( rp.sceneSet, vk.color_image_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR );
@@ -805,8 +836,9 @@ void vk_rpmod_update_descriptors( void ) {
 SMAA's two tables: images of their own, filled from the bytes once a window
 ===============
 */
+// depth: more than 0 for a 3D image
 static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, const unsigned char *bytes, size_t size,
-	VkImage *image, VkImageView *view, VkDeviceMemory *memory, const char *name ) {
+	VkImage *image, VkImageView *view, VkDeviceMemory *memory, const char *name, uint32_t depth = 0 ) {
 	VkImageCreateInfo desc;
 	VkMemoryRequirements req;
 	VkMemoryAllocateInfo alloc;
@@ -820,11 +852,11 @@ static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, co
 
 	Com_Memset( &desc, 0, sizeof( desc ) );
 	desc.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-	desc.imageType = VK_IMAGE_TYPE_2D;
+	desc.imageType = depth ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
 	desc.format = format;
 	desc.extent.width = width;
 	desc.extent.height = height;
-	desc.extent.depth = 1;
+	desc.extent.depth = depth ? depth : 1;
 	desc.mipLevels = 1;
 	desc.arrayLayers = 1;
 	desc.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -864,7 +896,7 @@ static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, co
 	region.imageSubresource.layerCount = 1;
 	region.imageExtent.width = width;
 	region.imageExtent.height = height;
-	region.imageExtent.depth = 1;
+	region.imageExtent.depth = depth ? depth : 1;
 	cmd = vk_begin_command_buffer();
 	vk_record_image_layout_transition( cmd, *image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0 );
 	qvkCmdCopyBufferToImage( cmd, staging, *image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
@@ -876,7 +908,7 @@ static void RP_CreateTable( VkFormat format, uint32_t width, uint32_t height, co
 	Com_Memset( &vdesc, 0, sizeof( vdesc ) );
 	vdesc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	vdesc.image = *image;
-	vdesc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	vdesc.viewType = depth ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
 	vdesc.format = format;
 	vdesc.components.r = vdesc.components.g = vdesc.components.b = vdesc.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
 	vdesc.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -1538,7 +1570,7 @@ static VkPipeline RP_CreatePipeline( VkShaderModule fs, VkRenderPass pass, VkSam
 void vk_rpmod_destroy_pipelines( void ) {
 	VkPipeline *pipes[] = { &rp.depthPipe, &rp.dofPipe, &rp.filterPipe, &rp.copyPipe, &rp.ssaoPipe, &rp.aoBlurPipe,
 		&rp.aoApplyPipe, &rp.shaftsPipe[0], &rp.shaftsPipe[1], &rp.shaftsPipe[2], &rp.mblurPipe, &rp.gradePipe,
-		&rp.fxaaPipe, &rp.casPipe, &rp.volumPipe, &rp.ssrPipe, &rp.ssrBlurPipe, &rp.shadowPipe, &rp.smaaPipe[0], &rp.smaaPipe[1], &rp.smaaPipe[2], &rp.fsrPipe[0], &rp.fsrPipe[1], &rp.waterPipe, &rp.wetPipe, &rp.hazePipe, &rp.skyPipe, &rp.aerialPipe };
+		&rp.fxaaPipe, &rp.casPipe, &rp.volumPipe, &rp.ssrPipe, &rp.ssrBlurPipe, &rp.shadowPipe, &rp.smaaPipe[0], &rp.smaaPipe[1], &rp.smaaPipe[2], &rp.fsrPipe[0], &rp.fsrPipe[1], &rp.waterPipe, &rp.wetPipe, &rp.hazePipe, &rp.skyPipe, &rp.aerialPipe, &rp.rimPipe, &rp.addPipe };
 
 	rp.ready = qfalse;
 	for ( size_t i = 0; i < ARRAY_LEN( pipes ); i++ ) {
@@ -1586,6 +1618,8 @@ void vk_rpmod_create_pipelines( void ) {
 	rp.hazePipe = RP_CreatePipeline( rp.hazeFs, rp.postPass, one, qfalse, "rpmod heat haze" );
 	rp.skyPipe = RP_CreatePipeline( rp.skyFs, rp.postPass, one, qfalse, "rpmod sky" );
 	rp.aerialPipe = RP_CreatePipeline( rp.aerialFs, rp.postPass, one, qfalse, "rpmod aerial haze" );
+	rp.rimPipe = RP_CreatePipeline( rp.rimFs, rp.postPass, one, qfalse, "rpmod rim light" );
+	rp.addPipe = RP_CreatePipeline( rp.copyFs, vk.render_pass.main.handle, (VkSampleCountFlagBits)vkSamples, RP_BLEND_ADD, "rpmod add" );
 	// back into the view
 	rp.copyPipe = RP_CreatePipeline( rp.copyFs, vk.render_pass.main.handle, (VkSampleCountFlagBits)vkSamples, qfalse, "rpmod copy" );
 	rp.ready = qtrue;
@@ -1904,7 +1938,7 @@ static qboolean RP_NeedDistance( const VkRect2D *r ) {
 		|| ( r_ssr->integer && r_ssrStrength->value > 0.0f )
 		|| ( r_water->integer && r_waterStrength->value > 0.0f ) || r_heatHaze->integer
 		|| ( r_wetSurfaces->integer && R_WetZones( NULL, NULL, NULL, 0 ) > 0 )
-		|| r_skySharpen->value > 0.0f || r_aerialHaze->value > 0.0f
+		|| r_skySharpen->value > 0.0f || r_aerialHaze->value > 0.0f || r_rimLight->value > 0.0f
 		|| r_skyScene[0]->string[0]
 		|| ( r_shadowMaps->integer && r_shadowStrength->value > 0.0f && rp.shadowPipe != VK_NULL_HANDLE ) );
 }
@@ -1938,6 +1972,290 @@ int vk_rpmod_split( const drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 /*
 ===============
+surface relief in the map's stored light (r_relief 2): the map's lit surfaces drawn once more over the
+view, their relief multiplied into it (relief.frag), before what's see-through. No need of r_fbo
+===============
+*/
+#define RP_GRID_CELLS	( 2 * 1024 * 1024 )		// at most, 8 MB
+#define RP_GRID_SIDE	1024
+#define RP_MAX_RELIEF	32768					// surfaces a view
+
+qboolean vk_rpmod_relief_stored( void ) {
+	return (qboolean)( r_relief && r_relief->integer == 2 );
+}
+
+VkShaderModule *vk_rpmod_relief_module( void ) {
+	return &rp.reliefFs[0];
+}
+
+VkDescriptorSet vk_rpmod_relief_set( void ) {
+	return grid.set;
+}
+
+// a cell of the map's light grid: toward its light, and how much of its light comes from there; qfalse in a wall
+static qboolean RP_GridCell( const world_t *w, int index, byte *out ) {
+	const mgrid_t *data = w->lightGridData + w->lightGridArray[index];
+	const float turn = 2.0f * M_PI / 256.0f;
+	float ambient = 0.0f, directed = 0.0f, lat, lng;
+	vec3_t dir;
+
+	if ( data->styles[0] == LS_LSNONE )
+		return qfalse;
+	for ( int i = 0; i < MAXLIGHTMAPS && data->styles[i] != LS_LSNONE; i++ ) {
+		for ( int k = 0; k < 3; k++ ) {
+			ambient += data->ambientLight[i][k];
+			directed += data->directLight[i][k];
+		}
+	}
+	lat = data->latLong[1] * turn;
+	lng = data->latLong[0] * turn;
+	VectorSet( dir, cosf( lat ) * sinf( lng ), sinf( lat ) * sinf( lng ), cosf( lng ) );
+	for ( int k = 0; k < 3; k++ )
+		out[k] = (byte)Com_Clampi( 0, 255, (int)( ( dir[k] * 0.5f + 0.5f ) * 255.0f + 0.5f ) );
+	out[3] = (byte)Com_Clampi( 0, 255, (int)( 255.0f * directed / MAX( ambient + directed, 1.0f ) + 0.5f ) );
+	return qtrue;
+}
+
+void vk_rpmod_map_grid( void ) {
+	const world_t *w = tr.world;
+	const int start = ri.Milliseconds();
+	int dim[3] = { 1, 1, 1 }, every[3] = { 1, 1, 1 }, cells;
+	byte *bytes, *known;
+
+	grid.world = NULL;
+	if ( !vk_rpmod_relief_stored() || !w || !rp.setsAllocated )
+		return;
+	vk_wait_idle();
+	RP_DestroyImage( &grid.image, &grid.view, &grid.memory );
+
+	VectorSet( grid.scale, 1e-9f, 1e-9f, 1e-9f );	// no grid: the same everywhere
+	VectorSet( grid.offset, 0.5f, 0.5f, 0.5f );
+	if ( w->lightGridData && w->lightGridArray ) {
+		// a huge map's: every other cell, and so on till it's small enough
+		while ( 1 ) {
+			int longest = 0;
+
+			for ( int k = 0; k < 3; k++ ) {
+				dim[k] = MAX( 1, ( w->lightGridBounds[k] + every[k] - 1 ) / every[k] );
+				if ( dim[k] > dim[longest] )
+					longest = k;
+			}
+			if ( dim[longest] <= RP_GRID_SIDE && (double)dim[0] * dim[1] * dim[2] <= RP_GRID_CELLS )
+				break;
+			every[longest] *= 2;
+		}
+		for ( int k = 0; k < 3; k++ ) {
+			grid.scale[k] = w->lightGridInverseSize[k] / ( every[k] * dim[k] );
+			grid.offset[k] = 0.5f / dim[k] - w->lightGridOrigin[k] * grid.scale[k];
+		}
+	}
+	cells = dim[0] * dim[1] * dim[2];
+	bytes = (byte *)Z_Malloc( cells * 5, TAG_TEMP_WORKSPACE, qtrue );
+	known = bytes + cells * 4;		// 1: the map's; 2 and more: filled in from beside, that pass
+	if ( cells == 1 ) {
+		static const byte above[4] = { 128, 128, 255, 128 };
+
+		Com_Memcpy( bytes, above, 4 );
+	} else {
+		int at = 0;
+
+		for ( int z = 0; z < dim[2]; z++ ) {
+			for ( int y = 0; y < dim[1]; y++ ) {
+				for ( int x = 0; x < dim[0]; x++, at++ ) {
+					const int index = x * every[0] + w->lightGridBounds[0] * ( y * every[1] + w->lightGridBounds[1] * z * every[2] );
+
+					if ( (unsigned)index < (unsigned)w->numGridArrayElements )
+						known[at] = RP_GridCell( w, index, bytes + at * 4 );
+				}
+			}
+		}
+		// the cells in walls: as those beside them, for the surfaces between the two
+		for ( int pass = 2; pass <= 3; pass++ ) {
+			const int step[3] = { 1, dim[0], dim[0] * dim[1] };
+
+			at = 0;
+			for ( int z = 0; z < dim[2]; z++ ) {
+				for ( int y = 0; y < dim[1]; y++ ) {
+					for ( int x = 0; x < dim[0]; x++, at++ ) {
+						const int place[3] = { x, y, z };
+						int sum[4] = { 0, 0, 0, 0 }, n = 0;
+
+						if ( known[at] )
+							continue;
+						for ( int k = 0; k < 6; k++ ) {
+							const int axis = k >> 1, by = ( k & 1 ) ? 1 : -1;
+							const int from = at + by * step[axis];
+
+							if ( place[axis] + by < 0 || place[axis] + by >= dim[axis] || !known[from] || known[from] >= pass )
+								continue;
+							for ( int c = 0; c < 4; c++ )
+								sum[c] += bytes[from * 4 + c];
+							n++;
+						}
+						if ( !n )
+							continue;
+						for ( int c = 0; c < 4; c++ )
+							bytes[at * 4 + c] = (byte)( sum[c] / n );
+						known[at] = (byte)pass;
+					}
+				}
+			}
+		}
+		// deep in them: no way more than another
+		for ( at = 0; at < cells; at++ ) {
+			if ( !known[at] ) {
+				bytes[at * 4] = bytes[at * 4 + 1] = bytes[at * 4 + 2] = 128;
+				bytes[at * 4 + 3] = 0;
+			}
+		}
+	}
+	RP_CreateTable( VK_FORMAT_R8G8B8A8_UNORM, dim[0], dim[1], bytes, cells * 4, &grid.image, &grid.view, &grid.memory, "light grid", dim[2] );
+	Z_Free( bytes );
+	RP_SetImage( grid.set, grid.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR );
+	grid.world = w;
+	ri.Printf( PRINT_DEVELOPER, "surface relief: light grid %dx%dx%d, %d ms\n", dim[0], dim[1], dim[2], ri.Milliseconds() - start );
+}
+
+// how a material's relief is: fine (its grain), broad (its stones and boards), how dark low places are
+static qboolean RP_ReliefOf( const shader_t *shader, float *out ) {
+	switch ( shader->surfaceFlags & MATERIAL_MASK ) {
+	case MATERIAL_GLASS:
+	case MATERIAL_BPGLASS:
+	case MATERIAL_SHATTERGLASS:
+	case MATERIAL_WATER:
+	case MATERIAL_ICE:
+		return qfalse;
+	case MATERIAL_SOLIDMETAL:
+	case MATERIAL_HOLLOWMETAL:
+	case MATERIAL_ARMOR:
+	case MATERIAL_COMPUTER:
+		VectorSet( out, 1.4f, 0.3f, 0.2f );
+		break;
+	case MATERIAL_MARBLE:
+	case MATERIAL_TILES:
+	case MATERIAL_PLASTIC:
+		VectorSet( out, 1.0f, 0.3f, 0.15f );
+		break;
+	case MATERIAL_CONCRETE:
+	case MATERIAL_PLASTER:
+		VectorSet( out, 1.3f, 1.0f, 0.3f );
+		break;
+	case MATERIAL_SAND:
+	case MATERIAL_SNOW:
+	case MATERIAL_FABRIC:
+	case MATERIAL_CANVAS:
+	case MATERIAL_CARPET:
+	case MATERIAL_RUBBER:
+	case MATERIAL_FLESH:
+		VectorSet( out, 1.2f, 0.7f, 0.2f );
+		break;
+	case MATERIAL_ROCK:
+	case MATERIAL_GRAVEL:
+	case MATERIAL_DIRT:
+	case MATERIAL_MUD:
+		VectorSet( out, 1.8f, 2.2f, 0.4f );
+		break;
+	default:
+		VectorSet( out, 1.6f, 1.6f, 0.35f );
+		break;
+	}
+	return qtrue;
+}
+
+// lit by the map: by its lightmap, or by the light in its vertices
+static qboolean RP_ReliefShader( const shader_t *shader ) {
+	float relief[3];
+
+	if ( shader->remappedShader )
+		shader = shader->remappedShader;
+	if ( shader->sort != SS_OPAQUE || shader->lightingStage < 0 || shader->isSky || shader->useDistortion || shader->polygonOffset
+		|| !RP_ReliefOf( shader, relief ) )
+		return qfalse;
+	if ( shader->lightmapIndex[0] == LIGHTMAP_BY_VERTEX ) {
+		const colorGen_t gen = shader->stages[shader->lightingStage]->bundle[0].rgbGen;
+
+		return (qboolean)( gen == CGEN_VERTEX || gen == CGEN_EXACT_VERTEX || gen == CGEN_LIGHTMAPSTYLE );
+	}
+	for ( int i = 0; i < shader->numUnfoggedPasses && shader->stages[i]; i++ ) {
+		for ( int b = 0; b < shader->stages[i]->numTexBundles; b++ ) {
+			if ( shader->stages[i]->bundle[b].isLightmap )
+				return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+// where the solid surfaces end, if the view gets its relief; -1 if not
+int vk_rpmod_relief_split( const drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	int i;
+
+	if ( !vk_rpmod_relief_stored() || r_reliefStored->value <= 0.0f || !grid.world || grid.world != tr.world || r_fullbright->integer || r_lightmap->integer
+		|| vk.renderPassIndex == RENDER_PASS_SCREENMAP || backEnd.viewParms.portalView != PV_NONE
+		|| ( backEnd.refdef.rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) )
+		return -1;
+	for ( i = 0; i < numDrawSurfs; i++ ) {
+		int entityNum, fogNum, dlighted;
+		shader_t *shader;
+
+		R_DecomposeSort( drawSurfs[i].sort, &entityNum, &shader, &fogNum, &dlighted );
+		if ( shader->sort >= SS_BANNER )
+			break;
+	}
+	return i;
+}
+
+void vk_rpmod_relief_surfs( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	static drawSurf_t surfs[RP_MAX_RELIEF];
+	const shader_t *last = NULL;
+	qboolean lastIs = qfalse;
+	int n = 0;
+
+	for ( int i = 0; i < numDrawSurfs && n < RP_MAX_RELIEF; i++ ) {
+		const surfaceType_t type = *drawSurfs[i].surface;
+		int entityNum, fogNum, dlighted;
+		shader_t *shader;
+
+		if ( type != SF_FACE && type != SF_GRID && type != SF_TRIANGLES )
+			continue;
+		R_DecomposeSort( drawSurfs[i].sort, &entityNum, &shader, &fogNum, &dlighted );
+		if ( shader != last ) {
+			last = shader;
+			lastIs = RP_ReliefShader( shader );
+		}
+		if ( lastIs )
+			surfs[n++] = drawSurfs[i];
+	}
+	if ( !n )
+		return;
+	tess.reliefPass = qtrue;
+	RB_RenderDrawSurfList( surfs, n );
+	tess.reliefPass = qfalse;
+}
+
+qboolean vk_rpmod_relief_uniform( vkUniform_t *uniform, const shader_t *shader ) {
+	const qboolean world = (qboolean)( backEnd.currentEntity == &tr.worldEntity );
+	const orientationr_t *o = &backEnd.ori;
+	float *rows[3] = { uniform->lightPos, uniform->lightColor, uniform->lightVector };
+	const float deep = r_reliefStrength->value / 8.0f;
+
+	if ( !RP_ReliefOf( shader, uniform->relief ) )
+		return qfalse;
+	VectorScale( uniform->relief, deep, uniform->relief );
+	uniform->relief[3] = r_reliefStored->value;
+	for ( int k = 0; k < 3; k++ ) {
+		for ( int j = 0; j < 3; j++ )
+			rows[k][j] = ( world ? ( j == k ? 1.0f : 0.0f ) : o->axis[j][k] ) * grid.scale[k];
+		rows[k][3] = ( world ? 0.0f : o->origin[k] ) * grid.scale[k] + grid.offset[k];
+	}
+	return qtrue;
+}
+
+qboolean vk_rpmod_lit_smoke( void ) {
+	return (qboolean)( r_litSmoke && r_litSmoke->integer );
+}
+
+/*
+===============
 vk_rpmod_after_opaque
 
 Between the solid surfaces and the see-through ones: the view's distances, ambient occlusion from
@@ -1950,7 +2268,6 @@ real shadows: the light's camera, looking along the light at the place round you
 deep as RP_SHADOW_RANGE (orthographic); and the matrix from the view's camera space to that light's
 ===============
 */
-void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs );	// tr_backend.cpp
 
 static const float rpFlip[16] = {	// our coordinate system (looking down X) to OpenGL's (down -Z)
 	0, 0, -1, 0,
@@ -2360,6 +2677,47 @@ static qboolean RP_Shiny( const shader_t *shader ) {
 	return qfalse;
 }
 
+// surfaces drawn again from the camera, their depth alone, into an image of the window's size
+static qboolean RP_DrawMask( drawSurf_t *surfs, int n, VkFramebuffer fb ) {
+	if ( !n )
+		return qfalse;
+
+	vk.renderPassIndex = RENDER_PASS_SHADOW;	// the shadow map's pipelines: one sample, depth kept
+	vk.cmd->last_pipeline = VK_NULL_HANDLE;
+	vk_begin_render_pass( rp.shadowPass, fb, qtrue, glConfig.vidWidth, glConfig.vidHeight );
+	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
+	RB_RenderDrawSurfList( surfs, n );
+	vk_end_render_pass();
+
+	vk.renderPassIndex = RENDER_PASS_MAIN;
+	vk.cmd->last_pipeline = VK_NULL_HANDLE;
+	vk.cmd->depth_range = DEPTH_RANGE_COUNT;
+	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
+	Com_Memcpy( vk_world.modelview_transform, backEnd.viewParms.world.modelViewMatrix, 64 );
+	return qtrue;
+}
+
+// the models (characters, their gear, props), for the rim light; what you hold in first person isn't
+static qboolean RP_ModelMask( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	static drawSurf_t models[RP_MAX_CASTERS];
+	int n = 0;
+
+	for ( int i = 0; i < numDrawSurfs && n < (int)ARRAY_LEN( models ); i++ ) {
+		const surfaceType_t type = *drawSurfs[i].surface;
+		int entityNum, fogNum, dlighted;
+		shader_t *shader;
+
+		if ( type != SF_MDX && type != SF_MDV && type != SF_VBO_MDVMESH )
+			continue;
+		R_DecomposeSort( drawSurfs[i].sort, &entityNum, &shader, &fogNum, &dlighted );
+		if ( entityNum == REFENTITYNUM_WORLD || shader->useDistortion
+			|| ( backEnd.refdef.entities[entityNum].e.renderfx & ( RF_FIRST_PERSON | RF_DEPTHHACK | RF_NODEPTH | RF_DISTORTION ) ) )
+			continue;
+		models[n++] = drawSurfs[i];
+	}
+	return RP_DrawMask( models, n, rp.maskFb );
+}
+
 // the shiny solid surfaces drawn again, their depth alone, from the camera
 static qboolean RP_ShinyMask( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	static drawSurf_t shiny[RP_MAX_CASTERS * 2];
@@ -2377,22 +2735,7 @@ static qboolean RP_ShinyMask( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			continue;
 		shiny[n++] = drawSurfs[i];
 	}
-	if ( !n )
-		return qfalse;
-
-	vk.renderPassIndex = RENDER_PASS_SHADOW;	// the shadow map's pipelines: one sample, depth kept
-	vk.cmd->last_pipeline = VK_NULL_HANDLE;
-	vk_begin_render_pass( rp.shadowPass, rp.maskFb, qtrue, glConfig.vidWidth, glConfig.vidHeight );
-	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
-	RB_RenderDrawSurfList( shiny, n );
-	vk_end_render_pass();
-
-	vk.renderPassIndex = RENDER_PASS_MAIN;
-	vk.cmd->last_pipeline = VK_NULL_HANDLE;
-	vk.cmd->depth_range = DEPTH_RANGE_COUNT;
-	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
-	Com_Memcpy( vk_world.modelview_transform, backEnd.viewParms.world.modelViewMatrix, 64 );
-	return qtrue;
+	return RP_DrawMask( shiny, n, rp.maskFb );
 }
 
 /*
@@ -2422,22 +2765,7 @@ static qboolean RP_WaterMask( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			continue;
 		water[n++] = drawSurfs[i];
 	}
-	if ( !n )
-		return qfalse;
-
-	vk.renderPassIndex = RENDER_PASS_SHADOW;
-	vk.cmd->last_pipeline = VK_NULL_HANDLE;
-	vk_begin_render_pass( rp.shadowPass, rp.waterFb, qtrue, glConfig.vidWidth, glConfig.vidHeight );
-	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
-	RB_RenderDrawSurfList( water, n );
-	vk_end_render_pass();
-
-	vk.renderPassIndex = RENDER_PASS_MAIN;
-	vk.cmd->last_pipeline = VK_NULL_HANDLE;
-	vk.cmd->depth_range = DEPTH_RANGE_COUNT;
-	Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
-	Com_Memcpy( vk_world.modelview_transform, backEnd.viewParms.world.modelViewMatrix, 64 );
-	return qtrue;
+	return RP_DrawMask( water, n, rp.waterFb );
 }
 
 /*
@@ -2644,6 +2972,7 @@ void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll 
 	const qboolean ssao = (qboolean)( r_ssao->integer && r_ssaoIntensity->value > 0.0f && rp.ssaoPipe != VK_NULL_HANDLE );
 	float push[4], toLight[16], shadowBias = 0.0f;
 	qboolean shadows = qfalse, sky = qfalse;
+	VkDescriptorSet rim = VK_NULL_HANDLE;
 	VkRect2D r;
 
 	if ( zFar <= zNear || !RP_ViewRect( &r ) )
@@ -2657,9 +2986,6 @@ void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll 
 	vk_end_render_pass();
 	if ( r_shadowMaps->integer && r_shadowStrength->value > 0.0f && rp.shadowPipe != VK_NULL_HANDLE && rp.shadowFb != VK_NULL_HANDLE )
 		shadows = RP_ShadowMap( drawSurfs, numDrawSurfs, toLight, &shadowBias );
-	rp.haveMask = qfalse;
-	if ( r_ssr->integer && r_ssrStrength->value > 0.0f && rp.ssrPipe != VK_NULL_HANDLE && rp.maskFb != VK_NULL_HANDLE )
-		rp.haveMask = RP_ShinyMask( drawSurfs, numDrawSurfs );
 	// water and what burns are see-through: the whole list for them
 	rp.haveWater = qfalse;
 	if ( r_water->integer && r_waterStrength->value > 0.0f && rp.waterPipe != VK_NULL_HANDLE && rp.waterFb != VK_NULL_HANDLE )
@@ -2704,6 +3030,32 @@ void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll 
 		RP_Pass( rp.aoPass, rp.aoFb[0], rp.aoBlurPipe, rp.aoSet[1], rp.distSet, &blur, sizeof( blur ), &r );
 	}
 
+	// rim light, in the post image the sky isn't in; the models' mask in the shiny surfaces' image, before theirs
+	if ( r_rimLight->value > 0.0f && rp.rimPipe != VK_NULL_HANDLE && rp.maskFb != VK_NULL_HANDLE && RP_ModelMask( drawSurfs, numDrawSurfs ) ) {
+		const VkDescriptorSet scene = sky ? rp.skyResult : rp.sceneSet;
+		const int free = ( scene == rp.postSet[0] ) ? 1 : 0;
+		struct {
+			float rect[4];
+			float a[4];
+			float b[4];
+		} p;
+
+		RP_RectVec( &r, p.rect );
+		RP_TanHalf( p.a );
+		p.a[2] = zNear;
+		p.a[3] = r_rimLight->value;
+		p.b[0] = zFar;
+		p.b[1] = vk.msaaActive ? 1.0f : 0.0f;
+		p.b[2] = p.b[3] = 0.0f;
+		vk_begin_render_pass( rp.postPass, rp.postFb[free], qfalse, glConfig.vidWidth, glConfig.vidHeight );
+		RP_Quad3( rp.rimPipe, scene, rp.distSet, rp.maskSet, &p, sizeof( p ), &r );
+		vk_end_render_pass();
+		rim = rp.postSet[free];
+	}
+	rp.haveMask = qfalse;
+	if ( r_ssr->integer && r_ssrStrength->value > 0.0f && rp.ssrPipe != VK_NULL_HANDLE && rp.maskFb != VK_NULL_HANDLE )
+		rp.haveMask = RP_ShinyMask( drawSurfs, numDrawSurfs );
+
 	RP_Resume();
 	vk.renderPassIndex = RENDER_PASS_MAIN;	// the see-through surfaces' pipelines as ever
 	if ( sky )
@@ -2730,6 +3082,8 @@ void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll 
 		Com_Memcpy( p.m, toLight, sizeof( p.m ) );
 		RP_Quad3( rp.shadowPipe, rp.distSet, rp.shadowSet, rp.shadowIdSet, &p, sizeof( p ), &r );
 	}
+	if ( rim != VK_NULL_HANDLE )
+		RP_Quad( rp.addPipe, rim, VK_NULL_HANDLE, NULL, 0, &r );
 	// the lights' glow in the air, added, three lights a quad
 	{
 		vec4_t lpos[RP_VOLUM_MAX], lcolor[RP_VOLUM_MAX];
