@@ -39,6 +39,7 @@ CPrimitiveTemplate::CPrimitiveTemplate()
 	mCopy = false;
 	mName[0] = 0;
 	mCullRange = 0; // no distance culling
+	mWaterfall = 0;
 
 	mFlags = mSpawnFlags = 0;
 	mElasticity.SetRange(0.1f, 0.1f);
@@ -103,6 +104,7 @@ CPrimitiveTemplate &CPrimitiveTemplate::operator=(const CPrimitiveTemplate &that
 	mDeathFxHandles		= that.mDeathFxHandles;
 	mEmitterFxHandles	= that.mEmitterFxHandles;
 	mPlayFxHandles		= that.mPlayFxHandles;
+	mWaterfall			= that.mWaterfall;
 
 	mFlags				= that.mFlags;
 	mSpawnFlags			= that.mSpawnFlags;

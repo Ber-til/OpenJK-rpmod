@@ -227,7 +227,8 @@ static void RB_LightSmoke( const vec3_t origin, const vec3_t left, const vec3_t 
 	vec3_t at, ambient, directed, toLight, dirs[4], light[4];
 	byte *colors = tess.vertexColors[tess.numVertexes - 4];
 
-	if ( !vk_rpmod_lit_smoke() || tess.numVertexes < 4 || backEnd.isGlowPass || !tr.world || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL )
+	// a waterfall's own water and mist (FxScheduler.cpp) always
+	if ( ( !vk_rpmod_lit_smoke() && Q_strncmp( tess.shader->name, "rpmod/water", 11 ) ) || tess.numVertexes < 4 || backEnd.isGlowPass || !tr.world || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL )
 		|| tess.shader->numUnfoggedPasses < 1 || !tess.shader->stages[0] )
 		return;
 	stage = tess.shader->stages[0];
@@ -868,6 +869,15 @@ static void RB_SurfaceLine( void )
 	VectorNormalize( right );
 
 	DoLine( start, end, right, e->radius);
+
+	// OpenJK-rpmod: a waterfall's water in the light it falls through
+	if ( !Q_strncmp( tess.shader->name, "rpmod/water", 11 ) ) {
+		vec3_t mid;
+
+		VectorAdd( start, end, mid );
+		VectorScale( mid, 0.5f, mid );
+		RB_LightSmoke( mid, vec3_origin, vec3_origin );
+	}
 }
 
 static void RB_SurfaceOrientedLine( void )

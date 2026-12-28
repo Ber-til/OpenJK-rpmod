@@ -186,6 +186,8 @@ public:
 	CMediaHandles	mEmitterFxHandles;
 	CMediaHandles	mPlayFxHandles;
 
+	qhandle_t		mWaterfall;		// OpenJK-rpmod: a waterfall's: the shader drawn instead with r_water, 0 for none
+
 	int				mFlags;			// These need to get passed on to the primitive
 	int				mSpawnFlags;	// These are only used to control spawning, but never get passed to prims.
 

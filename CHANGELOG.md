@@ -9,6 +9,8 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Added] `Vulkan: surface relief in all light`. `r_relief 2` (then `vid_restart`), or **Surface Relief: All Light** on Setup's RENDERER page: stone, bricks, wood and metal stand out in the map's own light too, not only in dynamic lights and lit sabers' (`r_relief 1`, as before). It works on every map and doesn't need `r_fbo`. `r_reliefStored` is its strength (0 to 2)
 - [Added] `Vulkan: lit smoke`. With `r_litSmoke 1` (**Lit Smoke**), smoke, dust and mist take the light of the place they're in, and of the sabers and shots near them, instead of glowing in dark rooms. After an idea from DevoJK
 - [Added] `Vulkan: rim light`. With `r_rimLight 1` (**Rim Light**) and `r_fbo 1`, characters and other models catch light along their outline and stand out from what's behind them. 0 to 2 is how strong. After an idea from DevoJK
+- [Changed] `Vulkan: water`. **Water** (`r_water 1`) looks much more like it: irregular waves in place of regular stripes, clear shallows, light playing over the bottom, better reflections, the sun's glints, and foam along the shore and where water falls in
+- [Changed] `Vulkan: waterfalls`. With **Water** on, waterfalls run down in strands of foam in the map's own light, and those made of glowing white smoke are drawn as falling water and mist. Needs the new `openjk-rpmod.pk3` that comes with the client
 
 ## 0.11.0 - Dec 28th 2026
 

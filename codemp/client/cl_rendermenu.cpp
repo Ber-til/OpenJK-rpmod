@@ -205,7 +205,7 @@ static const rmRow_t rmRows[] = {
 		"Draws the picture smaller and scales it up sharply (AMD FSR): more frames a second. Not with supersampling",
 		"cvarFloatList { \"Off\" 0 \"Ultra Quality\" 1 \"Quality\" 2 \"Balanced\" 3 \"Performance\" 4 }", RM_SHOW_POSTFX, 2 },
 	{ "ui_rd_water", "r_water", "0", "Water:",
-		"Water ripples, bends and darkens what's under it with its depth, and mirrors the view",
+		"Water with waves, depth, reflections and foam, and waterfalls of falling water in place of white smoke",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_POSTFX, 2 },
 	{ "ui_rd_waterstrength", "r_waterStrength", "1", "Water Strength:",
 		"How strong the water's look is",

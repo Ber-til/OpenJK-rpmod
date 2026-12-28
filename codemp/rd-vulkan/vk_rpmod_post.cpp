@@ -3820,17 +3820,29 @@ void vk_rpmod_post( void ) {
 				float a[4];
 				float cam[3][4];
 				float b[4];
+				float sun[4];
+				float sunColor[4];
 			} p;
+			vec3_t sunDir, sunLight;
 
 			RP_RectVec( &r, p.rect );
 			RP_TanHalf( p.a );
 			p.a[2] = r_waterStrength->value;
 			p.a[3] = backEnd.viewParms.zFar;
 			Com_Memcpy( p.cam, cam, sizeof( p.cam ) );
-			p.b[0] = seconds;
+			p.b[0] = ( backEnd.refdef.time % 3600000 ) * 0.001f;	// small enough to stay smooth
 			p.b[1] = backEnd.viewParms.zNear;
 			p.b[2] = r_waterRipples->value;
 			p.b[3] = 0.0f;
+			Com_Memset( p.sun, 0, sizeof( p.sun ) );
+			Com_Memset( p.sunColor, 0, sizeof( p.sunColor ) );
+			if ( vk_rpmod_sky_sun( sunDir, sunLight ) ) {
+				const float m = MAX( sunLight[0], MAX( sunLight[1], sunLight[2] ) );
+
+				VectorCopy( sunDir, p.sun );
+				if ( m > 0.0f )
+					VectorScale( sunLight, 1.0f / m, p.sunColor );
+			}
 			vk_begin_render_pass( rp.postPass, rp.postFb[next], qfalse, glConfig.vidWidth, glConfig.vidHeight );
 			RP_Quad3( rp.waterPipe, src, rp.distSet, rp.waterSet, &p, sizeof( p ), &r );
 			vk_end_render_pass();
