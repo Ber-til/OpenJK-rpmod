@@ -121,9 +121,23 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # Nothing from Homebrew: it compiles what it has no ready-made copy of for Intel Macs, CMake
+      # included, which kept v0.11.0 waiting over 20 minutes. SDL2 is built from its own release
+      # instead, a small one; zlib is macOS's, libpng and libjpeg are the repo's
       - name: Create Build Environment
+        env:
+          SDL2_VERSION: 2.32.10
+          SDL2_SHA256: 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
         run: |
-          brew install zlib libjpeg libpng sdl2
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o sdl2.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION.tar.gz"
+          echo "$SDL2_SHA256  sdl2.tar.gz" | shasum -a 256 -c -
+          tar -xzf sdl2.tar.gz
+          cmake -S "SDL2-$SDL2_VERSION" -B sdl2-build -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=OFF -DSDL_TEST=OFF \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl2" -DCMAKE_INSTALL_NAME_DIR="$RUNNER_TEMP/sdl2/lib"
+          cmake --build sdl2-build -j $(getconf _NPROCESSORS_ONLN)
+          cmake --install sdl2-build
           cmake -E make_directory ${{ github.workspace }}/build
 
       - name: Configure CMake
@@ -131,7 +145,8 @@ jobs:
         working-directory: ${{ github.workspace }}/build
         run: |
           cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/install \
-            -DUseInternalLibs=OFF -DBuildPortableVersion=OFF
+            -DUseInternalLibs=OFF -DUseInternalPNG=ON -DUseInternalJPEG=ON -DBuildPortableVersion=OFF \
+            -DSDL2_DIR="$RUNNER_TEMP/sdl2/lib/cmake/SDL2"
 
       - name: Build
         working-directory: ${{ github.workspace }}/build
