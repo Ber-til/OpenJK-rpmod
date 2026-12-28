@@ -48,38 +48,41 @@ typedef struct TGAHeader_s {
 #pragma pack(pop)
 
 
-// *pic == pic, else NULL for failed.
+// RPMod: the decoder works on bytes already in memory, with the caller's allocator, and returns its
+// errors instead of raising them, so a worker thread can decode skins (tr_image_async.cpp); it also stops
+// at the end of the data instead of reading past it.
 //
-//  returns false if found but had a format error, else true for either OK or not-found (there's a reason for this)
+// returns 1 if decoded, 0 for a format error (err says which), -1 if the data ends early or memory ran out
 //
-
-void LoadTGA ( const char *name, byte **pic, int *width, int *height)
+static void TGA_TrimNewline( char *s )
 {
-	char sErrorString[1024];
-	bool bFormatErrors = false;
+	size_t n = strlen( s );
+	while ( n > 0 && ( s[n - 1] == '\n' || s[n - 1] == '\r' ) )
+		s[--n] = '\0';
+}
 
-	// these don't need to be declared or initialised until later, but the compiler whines that 'goto' skips them.
-	//
+static int R_DecodeTGACore( const byte *data, int len, byte **pic, int *width, int *height,
+	ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize )
+{
 	byte *pRGBA = NULL;
 	byte *pOut	= NULL;
-	byte *pIn	= NULL;
-
+	const byte *pIn	= NULL;
+	const byte *pEnd = data + len;
+	TGAHeader_t header;
+	TGAHeader_t *pHeader = &header;
 
 	*pic = NULL;
+	if ( err && errSize > 0 )
+		err[0] = '\0';
 
-#define TGA_FORMAT_ERROR(blah) {sprintf(sErrorString,blah); bFormatErrors = true; goto TGADone;}
-//#define TGA_FORMAT_ERROR(blah) Com_Error( ERR_DROP, blah );
+#define TGA_FAIL(code, blah) { if ( err && errSize > 0 ) { Q_strncpyz( err, blah, errSize ); TGA_TrimNewline( err ); } if ( pRGBA ) freeFn( pRGBA ); return code; }
+#define TGA_FORMAT_ERROR(blah) TGA_FAIL( 0, blah )
+#define TGA_NEED(n) if ( pIn + (n) > pEnd ) TGA_FAIL( -1, "LoadTGA: the file ends early\n" )
 
-	//
-	// load the file
-	//
-	byte *pTempLoadedBuffer = 0;
-	ri.FS_ReadFile ( ( char * ) name, (void **)&pTempLoadedBuffer);
-	if (!pTempLoadedBuffer) {
-		return;
+	if ( !data || len < (int)sizeof( header ) ) {
+		TGA_FAIL( -1, "LoadTGA: the file ends early\n" );
 	}
-
-	TGAHeader_t *pHeader = (TGAHeader_t *) pTempLoadedBuffer;
+	memcpy( &header, data, sizeof( header ) );
 
 	pHeader->wColourMapLength = LittleShort(pHeader->wColourMapLength);
 	pHeader->wImageWidth = LittleShort(pHeader->wImageWidth);
@@ -124,8 +127,6 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		TGA_FORMAT_ERROR("LoadTGA: ScanLineOrder must be either 0x00,0x10,0x20, or 0x30\n");
 	}
 
-
-
 	// these last checks are so i can use ID's RLE-code. I don't dare fiddle with it or it'll probably break...
 	//
 	if ( pHeader->byImageType == 10)
@@ -138,6 +139,11 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		{
 			TGA_FORMAT_ERROR("LoadTGA: RLE-RGB Images (type 10) must be 24 or 32 bit\n");
 		}
+	}
+
+	if ( !pHeader->wImageWidth || !pHeader->wImageHeight )
+	{
+		TGA_FORMAT_ERROR("LoadTGA: the image has no size\n");
 	}
 
 	// now read the actual bitmap in...
@@ -193,23 +199,27 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 			break;
 	}
 
-	// feed back the results...
-	//
-	if (width)
-		*width = pHeader->wImageWidth;
-	if (height)
-		*height = pHeader->wImageHeight;
-
-	pRGBA	= (byte *) Z_Malloc (pHeader->wImageWidth * pHeader->wImageHeight * 4, TAG_TEMP_WORKSPACE, qfalse);
-	*pic	= pRGBA;
-	pOut	= pRGBA;
-	pIn		= pTempLoadedBuffer + sizeof(*pHeader);
+	pIn		= data + sizeof(*pHeader);
 
 	// I don't know if this ID-thing here is right, since comments that I've seen are at the end of the file,
 	//	with a zero in this field. However, may as well...
 	//
 	if (pHeader->byIDFieldLength != 0)
 		pIn += pHeader->byIDFieldLength;	// skip TARGA image comment
+
+	const int bytesPerPixel = pHeader->byImagePlanes / 8;
+	if ( pHeader->byImageType == 2 || pHeader->byImageType == 3 )
+	{
+		// uncompressed: the whole image must be there
+		TGA_NEED( pHeader->wImageWidth * pHeader->wImageHeight * bytesPerPixel );
+	}
+
+	pRGBA	= (byte *) allocFn (pHeader->wImageWidth * pHeader->wImageHeight * 4);
+	if ( !pRGBA )
+	{
+		TGA_FAIL( -1, "LoadTGA: out of memory\n" );
+	}
+	pOut	= pRGBA;
 
 	byte red,green,blue,alpha;
 
@@ -274,10 +284,12 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 			pOut = pRGBA + y * pHeader->wImageWidth *4;
 			for (int x=0; x<pHeader->wImageWidth;)
 			{
+				TGA_NEED( 1 );
 				packetHeader = *pIn++;
 				packetSize   = 1 + (packetHeader & 0x7f);
 				if (packetHeader & 0x80)         // run-length packet
 				{
+					TGA_NEED( bytesPerPixel );
 					switch (pHeader->byImagePlanes)
 					{
 						case 24:
@@ -323,6 +335,7 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 				else
 				{	// non run-length packet
 
+					TGA_NEED( packetSize * bytesPerPixel );
 					for (j=0; j<packetSize; j++)
 					{
 						switch (pHeader->byImagePlanes)
@@ -371,13 +384,47 @@ void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		}
 	}
 
-TGADone:
+#undef TGA_NEED
+#undef TGA_FORMAT_ERROR
+#undef TGA_FAIL
+
+	*pic = pRGBA;
+	if (width)
+		*width = pHeader->wImageWidth;
+	if (height)
+		*height = pHeader->wImageHeight;
+	return 1;
+}
+
+qboolean R_DecodeTGA( const byte *data, int len, byte **pic, int *width, int *height,
+	ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize )
+{
+	return R_DecodeTGACore( data, len, pic, width, height, allocFn, freeFn, err, errSize ) == 1 ? qtrue : qfalse;
+}
+
+void LoadTGA ( const char *name, byte **pic, int *width, int *height)
+{
+	char sErrorString[1024];
+
+	*pic = NULL;
+
+	//
+	// load the file
+	//
+	byte *pTempLoadedBuffer = 0;
+	int len = ri.FS_ReadFile ( ( char * ) name, (void **)&pTempLoadedBuffer);
+	if (!pTempLoadedBuffer) {
+		return;
+	}
+
+	int result = R_DecodeTGACore( pTempLoadedBuffer, len, pic, width, height, R_ImageZoneAlloc, R_ImageZoneFree, sErrorString, sizeof( sErrorString ) );
 
 	ri.FS_FreeFile (pTempLoadedBuffer);
 
-	if (bFormatErrors)
+	// OpenJK-rpmod: a broken texture is missing, as a broken JPG or PNG is: it no longer drops the game
+	// (ERR_DROP), which a player's skin with one bad TGA in it did to everyone loading it
+	if ( result != 1 )
 	{
-		Com_Error( ERR_DROP, "%s( File: \"%s\" )\n",sErrorString,name);
+		ri.Printf( PRINT_WARNING, "%s (file \"%s\")\n", sErrorString, name );
 	}
 }
-

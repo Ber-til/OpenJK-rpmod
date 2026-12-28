@@ -23,6 +23,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "tr_common.h"
+#include <setjmp.h>
+#include <stdio.h>
 
 /*
  * Include file for users of JPEG library.
@@ -57,168 +59,127 @@ static void R_JPGOutputMessage(j_common_ptr cinfo)
 	Com_Printf("%s\n", buffer);
 }
 
-void LoadJPG( const char *filename, unsigned char **pic, int *width, int *height ) {
-	/* This struct contains the JPEG decompression parameters and pointers to
-	* working space (which is allocated as needed by the JPEG library).
-	*/
-	struct jpeg_decompress_struct cinfo = { NULL };
-	/* We use our private extension JPEG error handler.
-	* Note that this struct must live as long as the main JPEG parameter
-	* struct, to avoid dangling-pointer problems.
-	*/
-	/* This struct represents a JPEG error handler.  It is declared separately
-	* because applications often want to supply a specialized error handler
-	* (see the second half of this file for an example).  But here we just
-	* take the easy way out and use the standard error handler, which will
-	* print a message on stderr and call exit() if compression fails.
-	* Note that this struct must live as long as the main JPEG parameter
-	* struct, to avoid dangling-pointer problems.
-	*/
-	struct jpeg_error_mgr jerr;
-	/* More stuff */
-	JSAMPARRAY buffer;		/* Output row buffer */
-	unsigned int row_stride;  /* physical row width in output buffer */
-	unsigned int pixelcount, memcount;
-	unsigned int sindex, dindex;
-	byte *out;
-	fileBuffer_t fbuffer;
-	byte  *buf;
-	/* In this example we want to open the input file before doing anything else,
-	* so that the setjmp() error recovery below can assume the file is open.
-	* VERY IMPORTANT: use "b" option to fopen() if you are on a machine that
-	* requires it in order to read binary files.
-	*/
+// RPMod: decoding works on bytes already in memory, with the caller's allocator and no ri.* calls, so a
+// worker thread can decode skins (tr_image_async.cpp). A broken JPEG jumps back out of libjpeg instead of
+// returning from error_exit, which libjpeg doesn't allow (it carried on with a destroyed decoder)
+struct jpgDecodeError_t {
+	struct jpeg_error_mgr	pub;
+	jmp_buf					jump;
+	char					*err;
+	int						errSize;
+};
 
-	int len = ri.FS_ReadFile ( ( char * ) filename, &fbuffer.v);
-	if (!fbuffer.b || len < 0) {
-		return;
+static void R_JPGDecodeErrorExit( j_common_ptr cinfo ) {
+	jpgDecodeError_t *e = (jpgDecodeError_t *)cinfo->err;
+	char buffer[JMSG_LENGTH_MAX];
+
+	(*cinfo->err->format_message)( cinfo, buffer );
+	if ( e->err && e->errSize > 0 )
+		Q_strncpyz( e->err, buffer, e->errSize );
+	longjmp( e->jump, 1 );
+}
+
+static void R_JPGDecodeMessage( j_common_ptr cinfo ) {
+	// warnings (corrupt data libjpeg can carry on through): the image still loads
+}
+
+qboolean R_DecodeJPG( const byte *data, int len, byte **pic, int *width, int *height,
+	ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize ) {
+	struct jpeg_decompress_struct cinfo;
+	jpgDecodeError_t jerr;
+	byte * volatile out = NULL;
+	unsigned int row_stride, pixelcount, memcount, sindex, dindex;
+	JSAMPARRAY buffer;
+	byte *buf;
+
+	*pic = NULL;
+	*width = *height = 0;
+	if ( err && errSize > 0 )
+		err[0] = '\0';
+	if ( !data || len <= 0 )
+		return qfalse;
+
+	memset( &cinfo, 0, sizeof( cinfo ) );
+	cinfo.err = jpeg_std_error( &jerr.pub );
+	jerr.pub.error_exit = R_JPGDecodeErrorExit;
+	jerr.pub.output_message = R_JPGDecodeMessage;
+	jerr.err = err;
+	jerr.errSize = errSize;
+
+	if ( setjmp( jerr.jump ) ) {
+		jpeg_destroy_decompress( &cinfo );
+		if ( out )
+			freeFn( out );
+		return qfalse;
 	}
 
-	/* Step 1: allocate and initialize JPEG decompression object */
+	jpeg_create_decompress( &cinfo );
+	jpeg_mem_src( &cinfo, (unsigned char *)data, len );
+	(void)jpeg_read_header( &cinfo, TRUE );
 
-	/* We have to set up the error handler first, in case the initialization
-	* step fails.  (Unlikely, but it could happen if you are out of memory.)
-	* This routine fills in the contents of struct jerr, and returns jerr's
-	* address which we place into the link field in cinfo.
-	*/
-	cinfo.err = jpeg_std_error(&jerr);
-	cinfo.err->error_exit = R_JPGErrorExit;
-	cinfo.err->output_message = R_JPGOutputMessage;
-
-	/* Now we can initialize the JPEG decompression object. */
-	jpeg_create_decompress(&cinfo);
-
-	/* Step 2: specify data source (eg, a file) */
-
-	jpeg_mem_src(&cinfo, fbuffer.b, len);
-
-	/* Step 3: read file parameters with jpeg_read_header() */
-
-	(void) jpeg_read_header(&cinfo, TRUE);
-	/* We can ignore the return value from jpeg_read_header since
-	*   (a) suspension is not possible with the stdio data source, and
-	*   (b) we passed TRUE to reject a tables-only JPEG file as an error.
-	* See libjpeg.doc for more info.
-	*/
-
-	/* Step 4: set parameters for decompression */
-
-
-	/* Make sure it always converts images to RGB color space. This will
-	* automatically convert 8-bit greyscale images to RGB as well.	*/
+	// always RGB: 8-bit greyscale is converted too
 	cinfo.out_color_space = JCS_RGB;
+	(void)jpeg_start_decompress( &cinfo );
 
-	/* Step 5: Start decompressor */
-
-	(void) jpeg_start_decompress(&cinfo);
-	/* We can ignore the return value since suspension is not possible
-	* with the stdio data source.
-	*/
-
-	/* We may need to do some setup of our own at this point before reading
-	* the data.  After jpeg_start_decompress() we have the correct scaled
-	* output image dimensions available, as well as the output colormap
-	* if we asked for color quantization.
-	* In this example, we need to make an output work buffer of the right size.
-	*/
-	/* JSAMPLEs per row in output buffer */
 	pixelcount = cinfo.output_width * cinfo.output_height;
-
-	if(!cinfo.output_width || !cinfo.output_height
-		|| ((pixelcount * 4) / cinfo.output_width) / 4 != cinfo.output_height
-		|| pixelcount > 0x1FFFFFFF || cinfo.output_components != 3
-		)
-	{
-		// Free the memory to make sure we don't leak memory
-		ri.FS_FreeFile (fbuffer.v);
-		jpeg_destroy_decompress(&cinfo);
-
-		Com_Printf("LoadJPG: %s has an invalid image format: %dx%d*4=%d, components: %d", filename,
-			cinfo.output_width, cinfo.output_height, pixelcount * 4, cinfo.output_components);
-		return;
+	if ( !cinfo.output_width || !cinfo.output_height
+		|| ( ( pixelcount * 4 ) / cinfo.output_width ) / 4 != cinfo.output_height
+		|| pixelcount > 0x1FFFFFFF || cinfo.output_components != 3 ) {
+		if ( err && errSize > 0 )
+			snprintf( err, errSize, "invalid image format: %dx%d, components: %d",
+				cinfo.output_width, cinfo.output_height, cinfo.output_components );
+		jpeg_destroy_decompress( &cinfo );
+		return qfalse;
 	}
 
 	memcount = pixelcount * 4;
 	row_stride = cinfo.output_width * cinfo.output_components;
-
-	out = (byte *)Z_Malloc(memcount, TAG_TEMP_WORKSPACE, qfalse);
-
-	*width = cinfo.output_width;
-	*height = cinfo.output_height;
-
-	/* Step 6: while (scan lines remain to be read) */
-	/*           jpeg_read_scanlines(...); */
-
-	/* Here we use the library's state variable cinfo.output_scanline as the
-	* loop counter, so that we don't have to keep track ourselves.
-	*/
-	while (cinfo.output_scanline < cinfo.output_height) {
-		/* jpeg_read_scanlines expects an array of pointers to scanlines.
-		* Here the array is only one element long, but you could ask for
-		* more than one scanline at a time if that's more convenient.
-		*/
-		buf = ((out+(row_stride*cinfo.output_scanline)));
-		buffer = &buf;
-		(void) jpeg_read_scanlines(&cinfo, buffer, 1);
+	out = (byte *)allocFn( memcount );
+	if ( !out ) {
+		if ( err && errSize > 0 )
+			Q_strncpyz( err, "out of memory", errSize );
+		jpeg_destroy_decompress( &cinfo );
+		return qfalse;
 	}
 
+	while ( cinfo.output_scanline < cinfo.output_height ) {
+		buf = out + row_stride * cinfo.output_scanline;
+		buffer = &buf;
+		(void)jpeg_read_scanlines( &cinfo, buffer, 1 );
+	}
+
+	// expand from RGB to RGBA, in place from the end
 	buf = out;
-	// Expand from RGB to RGBA
 	sindex = pixelcount * cinfo.output_components;
 	dindex = memcount;
-
 	do {
 		buf[--dindex] = 255;
 		buf[--dindex] = buf[--sindex];
 		buf[--dindex] = buf[--sindex];
 		buf[--dindex] = buf[--sindex];
-	} while(sindex);
+	} while ( sindex );
+
+	(void)jpeg_finish_decompress( &cinfo );
+	jpeg_destroy_decompress( &cinfo );
 
 	*pic = out;
+	*width = cinfo.output_width;
+	*height = cinfo.output_height;
+	return qtrue;
+}
 
-	/* Step 7: Finish decompression */
+void LoadJPG( const char *filename, unsigned char **pic, int *width, int *height ) {
+	fileBuffer_t fbuffer;
+	char err[JMSG_LENGTH_MAX];
 
-	(void) jpeg_finish_decompress(&cinfo);
-	/* We can ignore the return value since suspension is not possible
-	* with the stdio data source.
-	*/
-
-	/* Step 8: Release JPEG decompression object */
-
-	/* This is an important step since it will release a good deal of memory. */
-	jpeg_destroy_decompress(&cinfo);
-
-	/* After finish_decompress, we can close the input file.
-	* Here we postpone it until after no more JPEG errors are possible,
-	* so as to simplify the setjmp error logic above.  (Actually, I don't
-	* think that jpeg_destroy can do an error exit, but why assume anything...)
-	*/
-	ri.FS_FreeFile (fbuffer.v);
-	/* At this point you may want to check to see whether any corrupt-data
-	* warnings occurred (test whether jerr.pub.num_warnings is nonzero).
-	*/
-
-	/* And we're done! */
+	*pic = NULL;
+	int len = ri.FS_ReadFile( (char *)filename, &fbuffer.v );
+	if ( !fbuffer.b || len < 0 ) {
+		return;
+	}
+	if ( !R_DecodeJPG( fbuffer.b, len, pic, width, height, R_ImageZoneAlloc, R_ImageZoneFree, err, sizeof( err ) ) )
+		Com_Printf( "LoadJPG: %s: %s\n", filename, err[0] ? err : "can't be decoded" );
+	ri.FS_FreeFile( fbuffer.v );
 }
 
 

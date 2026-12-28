@@ -365,6 +365,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 
 	backEnd.doneBloom = qfalse;
 	backEnd.rpWorldViews = 0; // OpenJK-rpmod
+	vk_rpmod_unfocused_frame(); // OpenJK-rpmod: the costly effects off while the window isn't in front
 
 	tr.frameCount++;
 	tr.frameSceneNum = 0;
@@ -389,6 +390,9 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		R_SetColorMappings();
 		vk_update_post_process_pipelines();
 	}
+
+	// OpenJK-rpmod: model textures loaded in the background get their own image, a few ms' worth a frame
+	R_AsyncImages_Frame();
 
 	if ( cl_ratioFix->modified ) {
 		R_Set2DRatio();

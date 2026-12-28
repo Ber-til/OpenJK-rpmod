@@ -791,6 +791,13 @@ void		Com_StartupVariable( const char *match );
 extern	cvar_t	*com_developer;
 extern	cvar_t	*com_dedicated;
 extern	cvar_t	*com_speeds;
+
+// OpenJK-rpmod: where a map's load time goes (com_loadTimes 1 prints it at the first snapshot)
+extern	cvar_t	*com_loadTimes;
+void	Com_LoadTimes_Reset( void );				// a map starts loading
+long long Com_LoadTimes_Now( void );			// microseconds
+void	Com_LoadTimes_Add( const char *name, long long start );	// adds Com_LoadTimes_Now() - start to name (a string that stays)
+void	Com_LoadTimes_Print( void );				// the map is loaded: prints the table, if asked for
 extern	cvar_t	*com_timescale;
 extern	cvar_t	*com_sv_running;
 extern	cvar_t	*com_cl_running;
@@ -953,6 +960,7 @@ void CL_MouseEvent( int dx, int dy, int time );
 void CL_JoystickEvent( int axis, int value, int time );
 
 void CL_PacketEvent( const netadr_t *from, msg_t *msg );
+qboolean CL_Space_Packet( const netadr_t *from, msg_t *msg );	// OpenJK-rpmod: cl_spacenet.cpp
 
 void CL_ConsolePrint( const char *text );
 

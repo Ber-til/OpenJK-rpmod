@@ -818,7 +818,9 @@ void CL_InitCGame( void ) {
 
 	// have the renderer touch all its images, so they are present
 	// on the card even if the driver does deferred loading
+	const long long loadPhase = Com_LoadTimes_Now();
 	re->EndRegistration();
+	Com_LoadTimes_Add( "client: renderer, end of registration", loadPhase );
 
 	// make sure everything is paged in
 //	if (!Sys_LowPhysicalMemory())
@@ -948,7 +950,10 @@ void CL_FirstSnapshot( void ) {
 		return;
 	}
 
+	const long long loadPhase = Com_LoadTimes_Now();
 	re->RegisterMedia_LevelLoadEnd();
+	Com_LoadTimes_Add( "client: renderer, level load end (purge)", loadPhase );
+	Com_LoadTimes_Print();	// OpenJK-rpmod: com_loadTimes
 
 	cls.state = CA_ACTIVE;
 

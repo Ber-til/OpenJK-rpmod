@@ -459,6 +459,9 @@ void SV_SpawnServer( char *server, qboolean killBots, ForceReload_e eForceReload
 
 	SV_SendMapChange();
 
+	Com_LoadTimes_Reset();	// OpenJK-rpmod: com_loadTimes
+	long long loadPhase = Com_LoadTimes_Now();
+
 	re->RegisterMedia_LevelLoadBegin(server, eForceReload);
 
 	// shut down the existing game if it is running
@@ -588,9 +591,14 @@ Ghoul2 Insert End
 	// get a new checksum feed and restart the file system
 	srand(Com_Milliseconds());
 	sv.checksumFeed = ( ((int) rand() << 16) ^ rand() ) ^ Com_Milliseconds();
+	Com_LoadTimes_Add( "server: shutdown, then the client's memory", loadPhase );
+	loadPhase = Com_LoadTimes_Now();
 	FS_Restart( sv.checksumFeed );
+	Com_LoadTimes_Add( "server: file system restart (pk3s)", loadPhase );
 
+	loadPhase = Com_LoadTimes_Now();
 	CM_LoadMap( va("maps/%s.bsp", server), qfalse, &checksum );
+	Com_LoadTimes_Add( "server: collision map", loadPhase );
 
 	SV_SendMapChange();
 
@@ -616,7 +624,9 @@ Ghoul2 Insert End
 	sv.state = SS_LOADING;
 
 	// load and spawn all other entities
+	loadPhase = Com_LoadTimes_Now();
 	SV_InitGameProgs();
+	Com_LoadTimes_Add( "server: game module and entities", loadPhase );
 
 	// don't allow a map_restart if game is modified
 	sv_gametype->modified = qfalse;

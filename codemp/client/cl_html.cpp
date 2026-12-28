@@ -702,6 +702,7 @@ typedef struct {
 	qhandle_t		shader;
 	int				width, height;
 	bool			failed, asked;
+	bool			reread;			// a new map: its shader is gone, read again from the cache when next shown
 	int				lastUse;
 } htmlPicture_t;
 
@@ -929,15 +930,31 @@ qhandle_t HTML_Picture( const char *url, int *width, int *height ) {
 		p.path = va( HTML_CACHE_DIR "/%08x", HTML_Hash( url ) );
 		p.shader = 0;
 		p.width = p.height = 0;
-		p.failed = p.asked = false;
+		p.failed = p.asked = p.reread = false;
 		if ( !HTML_FromCache( p ) )
 			p.shader = 0;
 		htmlPictures.push_back( p );
+	}
+	if ( htmlPictures[i].reread ) {
+		htmlPictures[i].reread = false;
+		htmlPictures[i].shader = 0;
+		if ( !HTML_FromCache( htmlPictures[i] ) )
+			htmlPictures[i].asked = false;		// gone from the cache: downloaded again
 	}
 	htmlPictures[i].lastUse = cls.realtime;
 	*width = htmlPictures[i].width;
 	*height = htmlPictures[i].height;
 	return htmlPictures[i].shader;
+}
+
+// a new map: the renderer's shaders are new, so the pictures' handles are someone else's now
+void HTML_PicturesRendererRestarted( void ) {
+	for ( htmlPicture_t &p : htmlPictures ) {
+		if ( p.shader ) {
+			p.shader = 0;
+			p.reread = true;
+		}
+	}
 }
 
 void HTML_PictureFrame( void ) {

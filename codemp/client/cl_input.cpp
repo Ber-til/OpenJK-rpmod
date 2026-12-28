@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "client.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "qcommon/cm_public.h"
 #ifndef _WIN32
 #include <cmath>
@@ -1125,9 +1126,9 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		CL_SpecialMoves_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_SKYCOMPOSER ) {
 		CL_SkyComposer_MouseEvent( dx, dy );
-	} else if ( Key_GetCatcher( ) & KEYCATCH_HOLOTABLE ) {
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_HOLOTABLE ) && CL_HoloTable_Owns() ) {
 		CL_HoloTable_MouseEvent( dx, dy );
-	} else if ( Key_GetCatcher( ) & KEYCATCH_INSTRUMENT ) {
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_INSTRUMENT ) && CL_Instruments_Owns() ) {
 		CL_Instruments_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_PHOTOMODE ) {
 		CL_PhotoMode_MouseEvent( dx, dy );
@@ -1139,6 +1140,8 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		CL_Inspect_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_HOLSTER ) {
 		CL_Holster_MouseEvent( dx, dy );
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_SPACE ) && !( Key_GetCatcher( ) & ( KEYCATCH_UI | KEYCATCH_CONSOLE | ( KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) ) {
+		CL_Space_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_WORLD ) {
 		CL_WorldItems_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_CHARACTERS ) {
@@ -1453,7 +1456,7 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 	// (nor playing an instrument: they're playing, not typing)
 	// (nor with the console open and nothing typed in it: only once there's text)
 	{
-		int talking = Key_GetCatcher( ) & ~( KEYCATCH_PHOTOMODE | KEYCATCH_INSTRUMENT );
+		int talking = Key_GetCatcher( ) & ~( KEYCATCH_PHOTOMODE | ( CL_Instruments_Owns() ? KEYCATCH_INSTRUMENT : 0 ) );
 
 		if ( ( talking & KEYCATCH_CONSOLE ) && !g_consoleField.buffer[0] )
 			talking &= ~KEYCATCH_CONSOLE;
@@ -1595,6 +1598,7 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// a special move playing: its keys in place of the player's
 	CL_SpecialMoves_FilterCmd( &cmd );
+	CL_Space_FilterCmd( &cmd );
 	CL_BurstFire_FilterCmd( &cmd );
 
 	// fighters share jump between takeoff and boost

@@ -168,6 +168,10 @@ cvar_t	*r_mapOverBrightBits;
 
 cvar_t	*r_debugSurface;
 cvar_t	*r_simpleMipMaps;
+cvar_t	*r_asyncImages;
+cvar_t	*r_asyncUploadMs;
+cvar_t	*r_modelTextureMax;
+cvar_t	*r_imageLoadTimes;
 
 cvar_t	*r_showImages;
 
@@ -776,6 +780,7 @@ typedef struct consoleCommand_s {
 
 static consoleCommand_t	commands[] = {
 	{ "imagelist",			R_ImageList_f },
+	{ "vkmem",				vk_rpmod_memory_f },	// OpenJK-rpmod: what the renderer holds in memory
 	{ "shaderlist",			R_ShaderList_f },
 	{ "skinlist",			R_SkinList_f },
 	{ "fontlist",			R_FontList_f },
@@ -816,7 +821,7 @@ void R_Register( void )
 	// latched and archived variables
 	//
 	r_allowExtensions					= ri.Cvar_Get( "r_allowExtensions",					"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
-	r_ext_compressed_textures			= ri.Cvar_Get( "r_ext_compress_textures",			"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
+	r_ext_compressed_textures			= ri.Cvar_Get( "r_ext_compress_textures",			"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "Textures kept compressed on the graphics card (BC3), a quarter of the memory, as OpenGL does; 0 keeps them as they are, sharper for a few, four times the memory\nRequires " S_COLOR_CYAN "\\vid_restart" ); // OpenJK-rpmod: on by default, as OpenGL's: two games at once no longer filled an 8 GB card
 	r_ext_compressed_lightmaps			= ri.Cvar_Get( "r_ext_compress_lightmaps",			"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_ext_preferred_tc_method			= ri.Cvar_Get( "r_ext_preferred_tc_method",			"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_ext_gamma_control					= ri.Cvar_Get( "r_ext_gamma_control",				"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
@@ -845,6 +850,13 @@ void R_Register( void )
 	r_overBrightBits					= ri.Cvar_Get( "r_overBrightBits",					"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_mapOverBrightBits					= ri.Cvar_Get( "r_mapOverBrightBits",				"0",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
 	r_simpleMipMaps						= ri.Cvar_Get( "r_simpleMipMaps",					"1",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
+	// OpenJK-rpmod: textures load on other threads (a map's while it loads, skins mid-game), model textures capped in size
+	r_asyncImages						= ri.Cvar_Get( "r_asyncImages",						"1",						CVAR_ARCHIVE_ND, "Textures load on other threads: a map's while it loads, a player's skin mid-game without freezing the game" );
+	r_asyncUploadMs						= ri.Cvar_Get( "r_asyncUploadMs",					"4",						CVAR_ARCHIVE_ND, "Most milliseconds a frame spends finishing textures loaded in the background" );
+	ri.Cvar_CheckRange( r_asyncUploadMs, 0, 100, qtrue );
+	r_modelTextureMax					= ri.Cvar_Get( "r_modelTextureMax",					"2048",						CVAR_ARCHIVE_ND, "Model textures are halved until no side is larger than this (0: no cap)" );
+	ri.Cvar_CheckRange( r_modelTextureMax, 0, 16384, qtrue );
+	r_imageLoadTimes					= ri.Cvar_Get( "r_imageLoadTimes",					"0",						CVAR_TEMP, "Prints how long each model texture took to read, prepare and upload" );
 	r_vertexLight						= ri.Cvar_Get( "r_vertexLight",						"0",						CVAR_ARCHIVE|CVAR_LATCH, "" );
 	r_uiFullScreen						= ri.Cvar_Get( "r_uifullscreen",					"0",						CVAR_NONE, "" );
 	r_subdivisions						= ri.Cvar_Get( "r_subdivisions",					"4",						CVAR_ARCHIVE_ND|CVAR_LATCH, "" );
@@ -1183,6 +1195,13 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 	R_ShutdownWorldEffects();
 	R_ShutdownFonts();
 
+	// OpenJK-rpmod: every image goes below (on a map change too): nothing may still be loading into one.
+	// vid_restart and quitting may unload this renderer, so the worker stops too
+	if ( destroyWindow )
+		R_AsyncImages_Stop();
+	else
+		R_AsyncImages_Drop();
+
 	// contains vulkan resources/state, reinitialized on a map change.
 	//if (tr.registered) {
 
@@ -1224,6 +1243,12 @@ Touch all images to make sure they are resident
 */
 void RE_EndRegistration( void ) {
 	vk_wait_idle();
+
+	// OpenJK-rpmod: the map's textures prepared in the background are all finished now; the loading screen is
+	// over: only model textures asked for from now on load in the background
+	R_AsyncImages_EndRegistration();
+	tr.asyncImagesAllowed = qtrue;
+	R_LoadTimes_Images();
 
 	// command buffer is not in recording state at this stage
 	// so we can't issue RB_ShowImages() here.
@@ -1525,6 +1550,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.G2API_GetSkins					= G2API_GetSkins;		// OpenJK-rpmod: the shader manager names models' shaders
 	re.ext.SetSkyZoom						= RE_SetSkyZoom;		// OpenJK-rpmod
 	re.ext.SetSkyPortal						= RE_SetSkyPortal;		// OpenJK-rpmod
+	re.ext.SkySceneMark						= RE_SkySceneMark;		// OpenJK-rpmod
+	re.ext.RenderSkyScene					= RE_RenderSkyScene;	// OpenJK-rpmod
 	re.ext.SetDepthOfField					= RE_SetDepthOfField;	// OpenJK-rpmod
 	re.ext.SetScreenFilter					= RE_SetScreenFilter;	// OpenJK-rpmod
 	re.ext.ForgetMissing					= RE_ForgetMissing;		// OpenJK-rpmod
@@ -1533,6 +1560,9 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod
 	re.ext.MakeSpriteShader					= RE_MakeSpriteShader;	// OpenJK-rpmod
 	re.ext.MakeShader						= RE_MakeShader;		// OpenJK-rpmod
+	re.ext.CreateImageRGBA					= RE_CreateImageRGBA;	// OpenJK-rpmod
+	re.ext.SpaceLight						= RE_SpaceLight;
+	re.ext.SpaceShellLight					= RE_SpaceShellLight;	// OpenJK-rpmod
 	re.ext.BrushModel						= RE_BrushModel;		// OpenJK-rpmod
 	re.ext.FreeBrushModel					= RE_FreeBrushModel;
 	re.ext.ModelFlatNormals					= RE_ModelFlatNormals;	// OpenJK-rpmod

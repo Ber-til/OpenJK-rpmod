@@ -135,13 +135,45 @@ void png_print_warning ( png_structp png_ptr, png_const_charp warning )
 
 bool IsPowerOfTwo ( int i ) { return (i & (i - 1)) == 0; }
 
+// RPMod: the reader decodes bytes already in memory with the caller's allocator, and keeps its errors
+// instead of printing them, so a worker thread can decode skins (tr_image_async.cpp); LoadPNG prints them
+struct PNGDecodeError
+{
+	char *err;
+	int errSize;
+};
+
+static void png_keep_error ( png_structp png_ptr, png_const_charp msg )
+{
+	PNGDecodeError *e = (PNGDecodeError *)png_get_error_ptr (png_ptr);
+	if ( e && e->err && e->errSize > 0 )
+		Q_strncpyz (e->err, msg, e->errSize);
+	png_longjmp (png_ptr, 1);
+}
+
+static void png_ignore_warning ( png_structp png_ptr, png_const_charp warning )
+{
+}
+
 struct PNGFileReader
 {
-	PNGFileReader ( char *buf ) : buf(buf), offset(0), png_ptr(NULL), info_ptr(NULL) {}
+	PNGFileReader ( const byte *buf, size_t len, ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize )
+		: buf(buf), len(len), offset(0), png_ptr(NULL), info_ptr(NULL), allocFn(allocFn), freeFn(freeFn)
+	{
+		error.err = err;
+		error.errSize = errSize;
+		if ( err && errSize > 0 )
+			err[0] = '\0';
+	}
 	~PNGFileReader()
 	{
-		ri.FS_FreeFile (buf);
 		png_destroy_read_struct (&png_ptr, &info_ptr, NULL);
+	}
+
+	void Fail ( const char *msg )
+	{
+		if ( error.err && error.errSize > 0 )
+			Q_strncpyz (error.err, msg, error.errSize);
 	}
 
 	int Read ( byte **data, int *width, int *height )
@@ -155,18 +187,23 @@ struct PNGFileReader
 		const int SIGNATURE_LEN = 8;
 
 		byte ident[SIGNATURE_LEN];
+		if ( len < SIGNATURE_LEN )
+		{
+			Fail ("PNG signature not found in given image.");
+			return 0;
+		}
 		memcpy (ident, buf, SIGNATURE_LEN);
 
 		if ( !png_check_sig (ident, SIGNATURE_LEN) )
 		{
-			ri.Printf (PRINT_ERROR, "PNG signature not found in given image.");
+			Fail ("PNG signature not found in given image.");
 			return 0;
 		}
 
-		png_ptr = png_create_read_struct (PNG_LIBPNG_VER_STRING, NULL, png_print_error, png_print_warning);
+		png_ptr = png_create_read_struct (PNG_LIBPNG_VER_STRING, (png_voidp)&error, png_keep_error, png_ignore_warning);
 		if ( png_ptr == NULL )
 		{
-			ri.Printf (PRINT_ERROR, "Could not allocate enough memory to load the image.");
+			Fail ("Could not allocate enough memory to load the image.");
 			return 0;
 		}
 
@@ -199,7 +236,7 @@ struct PNGFileReader
 		// so that the graphics driver doesn't have to fiddle about with the texture when uploading.
 		if ( !IsPowerOfTwo (width_) || !IsPowerOfTwo (height_) )
 		{
-			ri.Printf (PRINT_ERROR, "Width or height is not a power-of-two.\n");
+			Fail ("Width or height is not a power-of-two.");
 			return 0;
 		}
 
@@ -209,7 +246,7 @@ struct PNGFileReader
 		// PNG_COLOR_TYPE_GRAY.
 		if ( colortype != PNG_COLOR_TYPE_RGB && colortype != PNG_COLOR_TYPE_RGBA )
 		{
-			ri.Printf (PRINT_ERROR, "Image is not 24-bit or 32-bit.");
+			Fail ("Image is not 24-bit or 32-bit.");
 			return 0;
 		}
 
@@ -223,20 +260,20 @@ struct PNGFileReader
 		png_read_update_info (png_ptr, info_ptr);
 
 		// We always assume there are 4 channels. RGB channels are expanded to RGBA when read.
-		byte *tempData = (byte *)ri.Z_Malloc (width_ * height_ * 4, TAG_TEMP_PNG, qfalse, 4);
+		byte *tempData = (byte *)allocFn (width_ * height_ * 4);
 		if ( !tempData )
 		{
-			ri.Printf (PRINT_ERROR, "Could not allocate enough memory to load the image.");
+			Fail ("Could not allocate enough memory to load the image.");
 			return 0;
 		}
 
-		// Dynamic array of row pointers, with 'height' elements, initialized to NULL.
-		byte **row_pointers = (byte **)ri.Hunk_AllocateTempMemory (sizeof (byte *) * height_);
+		// Dynamic array of row pointers, with 'height' elements (plain malloc: safe off the main thread)
+		byte **row_pointers = (byte **)malloc (sizeof (byte *) * height_);
 		if ( !row_pointers )
 		{
-			ri.Printf (PRINT_ERROR, "Could not allocate enough memory to load the image.");
+			Fail ("Could not allocate enough memory to load the image.");
 
-			ri.Z_Free (tempData);
+			freeFn (tempData);
 
 			return 0;
 		}
@@ -244,8 +281,8 @@ struct PNGFileReader
 		// Re-set the jmp so that these new memory allocations can be reclaimed
 		if ( setjmp (png_jmpbuf (png_ptr)) )
 		{
-			ri.Hunk_FreeTempMemory (row_pointers);
-			ri.Z_Free (tempData);
+			free (row_pointers);
+			freeFn (tempData);
 			return 0;
 		}
 
@@ -259,7 +296,7 @@ struct PNGFileReader
 		// Finish reading
 		png_read_end (png_ptr, NULL);
 
-		ri.Hunk_FreeTempMemory (row_pointers);
+		free (row_pointers);
 
 		// Finally assign all the parameters
 		*data = tempData;
@@ -269,17 +306,24 @@ struct PNGFileReader
 		return 1;
 	}
 
-	void ReadBytes ( void *dest, size_t len )
+	void ReadBytes ( void *dest, size_t count )
 	{
-		memcpy (dest, buf + offset, len);
-		offset += len;
+		// a truncated file: libpng's error path, not a read past the buffer
+		if ( offset + count > len )
+			png_error (png_ptr, "PNG file is truncated.");
+		memcpy (dest, buf + offset, count);
+		offset += count;
 	}
 
 private:
-	char *buf;
+	const byte *buf;
+	size_t len;
 	size_t offset;
 	png_structp png_ptr;
 	png_infop info_ptr;
+	ImageAllocFn allocFn;
+	ImageFreeFn freeFn;
+	PNGDecodeError error;
 };
 
 void user_read_data( png_structp png_ptr, png_bytep data, png_size_t length ) {
@@ -288,17 +332,30 @@ void user_read_data( png_structp png_ptr, png_bytep data, png_size_t length ) {
 	reader->ReadBytes (data, length);
 }
 
+qboolean R_DecodePNG ( const byte *data, int len, byte **pic, int *width, int *height,
+	ImageAllocFn allocFn, ImageFreeFn freeFn, char *err, int errSize )
+{
+	*pic = NULL;
+	if ( !data || len <= 0 )
+		return qfalse;
+	PNGFileReader reader (data, (size_t)len, allocFn, freeFn, err, errSize);
+	return reader.Read (pic, width, height) && *pic ? qtrue : qfalse;
+}
+
 // Loads a PNG image from file.
 void LoadPNG ( const char *filename, byte **data, int *width, int *height )
 {
 	char *buf = NULL;
+	char err[256];
+	*data = NULL;
 	int len = ri.FS_ReadFile (filename, (void **)&buf);
 	if ( len < 0 || buf == NULL )
 	{
 		return;
 	}
 
-	PNGFileReader reader (buf);
-	reader.Read (data, width, height);
+	if ( !R_DecodePNG ((const byte *)buf, len, data, width, height, R_ImageZoneAlloc, R_ImageZoneFree, err, sizeof (err)) )
+		ri.Printf (PRINT_ERROR, "LoadPNG: %s: %s\n", filename, err[0] ? err : "can't be decoded");
+	ri.FS_FreeFile (buf);
 }
 

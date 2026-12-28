@@ -267,6 +267,8 @@ static qboolean R_EntityLitPerPixel( const trRefEntity_t *ent ) {
 #endif
 
 void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
+	qboolean		spaceLit = qfalse;	// OpenJK-rpmod
+	qboolean		spaceShell = qfalse;	// OpenJK-rpmod: a light shell (lit by its own light only)
 	int				i;
 	const dlight_t	*dl;
 	float			power;
@@ -308,14 +310,42 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 		ent->directedLight[0] = ent->directedLight[1] =
 			ent->directedLight[2] = tr.identityLight * 150;
 		VectorCopy(tr.sunDirection, ent->lightDir);
+		// OpenJK-rpmod: space (a scene with no world): its sun's colour and direction, and its ambient
+		if ( ( refdef->rdflags & RDF_NOWORLDMODEL ) && tr.spaceLightOn ) {
+			VectorScale( tr.spaceAmbient, tr.identityLight * 255.0f, ent->ambientLight );
+			VectorScale( tr.spaceDirected, tr.identityLight * 255.0f, ent->directedLight );
+			VectorCopy( tr.spaceDir, ent->lightDir );
+			spaceLit = qtrue;
+			// a ship's light shell: only its own light, no ambient
+			if ( ( ent->e.renderfx & ( RF_SPACEFILL | RF_SPACERIM ) ) && tr.spaceShellOn ) {
+				VectorClear( ent->ambientLight );
+				if ( ent->e.renderfx & RF_SPACEFILL ) {
+					VectorScale( tr.spaceFill, tr.identityLight * 255.0f, ent->directedLight );
+					VectorCopy( tr.spaceFillDir, ent->lightDir );
+				} else {
+					// from behind it as seen (lighting the edges turned away), tilted toward the fill
+					vec3_t away;
+
+					VectorSubtract( lightOrigin, refdef->vieworg, away );
+					VectorNormalize( away );
+					VectorMA( away, 0.7f, tr.spaceFillDir, ent->lightDir );
+					VectorNormalize( ent->lightDir );
+					VectorScale( tr.spaceRim, tr.identityLight * 255.0f, ent->directedLight );
+				}
+				spaceShell = qtrue;
+			}
+		}
 	}
 
 	// bonus items and view weapons have a fixed minimum add
-	if (1 /* ent->e.renderfx & RF_MINLIGHT */) {
-		// give everything a minimum light add
-		ent->ambientLight[0] += tr.identityLight * 32;
-		ent->ambientLight[1] += tr.identityLight * 32;
-		ent->ambientLight[2] += tr.identityLight * 32;
+	// OpenJK-rpmod: space's own light (SpaceLight) is as it's set: no floor over its dark sides
+	if ( !spaceLit ) {
+		if (1 /* ent->e.renderfx & RF_MINLIGHT */) {
+			// give everything a minimum light add
+			ent->ambientLight[0] += tr.identityLight * 32;
+			ent->ambientLight[1] += tr.identityLight * 32;
+			ent->ambientLight[2] += tr.identityLight * 32;
+		}
 	}
 
 	if (ent->e.renderfx & RF_MINLIGHT)
@@ -366,7 +396,7 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 	else
 #endif
 	{
-		for (i = 0; i < refdef->num_dlights; i++) {
+		for (i = 0; i < ( spaceShell ? 0 : refdef->num_dlights ); i++) {
 			dl = &refdef->dlights[i];
 			VectorSubtract(dl->origin, lightOrigin, dir);
 			d = VectorNormalize(dir);
@@ -458,4 +488,30 @@ int R_LightForPoint( vec3_t point, vec3_t ambientLight, vec3_t directedLight, ve
 	VectorCopy(ent.lightDir, lightDir);
 
 	return qtrue;
+}
+
+// OpenJK-rpmod: space's light, for the scenes with no world rendered while it's set (NULL: off again)
+void RE_SpaceLight( const float *ambient, const float *directed, const float *dir ) {
+	if ( !ambient || !directed || !dir ) {
+		tr.spaceLightOn = qfalse;
+		return;
+	}
+	VectorCopy( ambient, tr.spaceAmbient );
+	VectorCopy( directed, tr.spaceDirected );
+	VectorCopy( dir, tr.spaceDir );
+	VectorNormalize( tr.spaceDir );
+	tr.spaceLightOn = qtrue;
+}
+
+// OpenJK-rpmod: the lights of space's light shells (RF_SPACEFILL, RF_SPACERIM); NULL: off
+void RE_SpaceShellLight( const float *fill, const float *fillDir, const float *rim ) {
+	if ( !fill || !fillDir || !rim ) {
+		tr.spaceShellOn = qfalse;
+		return;
+	}
+	VectorCopy( fill, tr.spaceFill );
+	VectorCopy( fillDir, tr.spaceFillDir );
+	VectorNormalize( tr.spaceFillDir );
+	VectorCopy( rim, tr.spaceRim );
+	tr.spaceShellOn = qtrue;
 }

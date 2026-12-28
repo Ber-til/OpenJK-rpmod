@@ -135,6 +135,23 @@ Scale up the pixel values in a texture to increase the
 lighting range
 ================
 */
+// OpenJK-rpmod: what R_LightScaleTexture does to each colour value, as one table (a texture loading in the
+// background gets it applied on the worker thread, tr_image_async.cpp)
+void R_LightScaleTable( byte *table, qboolean only_gamma )
+{
+    int i;
+
+    for (i = 0; i < 256; i++)
+    {
+        if (only_gamma)
+            table[i] = (!glConfig.deviceSupportsGamma && !vk.fboActive) ? s_gammatable[i] : (byte)i;
+        else if (glConfig.deviceSupportsGamma || vk.fboActive)
+            table[i] = s_intensitytable[i];
+        else
+            table[i] = s_gammatable[s_intensitytable[i]];
+    }
+}
+
 void R_LightScaleTexture( byte *in, int inwidth, int inheight, qboolean only_gamma )
 {
     if (in == NULL)

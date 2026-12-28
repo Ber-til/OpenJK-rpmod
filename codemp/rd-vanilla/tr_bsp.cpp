@@ -2077,11 +2077,18 @@ void RE_LoadWorldMap_Actual( const char *name, world_t &worldData, int index )
 	}
 
 	// load into heap
+	const qboolean loadTimes = ri.Cvar_VariableIntegerValue( "com_loadTimes" ) ? qtrue : qfalse;	// OpenJK-rpmod
+	int loadStart = ri.Milliseconds();
 	R_LoadShaders( &header->lumps[LUMP_SHADERS], worldData );
 	R_LoadLightmaps( &header->lumps[LUMP_LIGHTMAPS], name, worldData );
+	if ( loadTimes )
+		ri.Printf( PRINT_ALL, "renderer: the map's lightmaps: %d ms\n", ri.Milliseconds() - loadStart );
+	loadStart = ri.Milliseconds();
 	R_LoadPlanes (&header->lumps[LUMP_PLANES], worldData);
 	R_LoadFogs( &header->lumps[LUMP_FOGS], &header->lumps[LUMP_BRUSHES], &header->lumps[LUMP_BRUSHSIDES], worldData, index );
 	R_LoadSurfaces( &header->lumps[LUMP_SURFACES], &header->lumps[LUMP_DRAWVERTS], &header->lumps[LUMP_DRAWINDEXES], worldData, index );
+	if ( loadTimes )
+		ri.Printf( PRINT_ALL, "renderer: the map's surfaces and their shaders and textures: %d ms\n", ri.Milliseconds() - loadStart );
 	R_LoadMarksurfaces (&header->lumps[LUMP_LEAFSURFACES], worldData);
 	R_LoadNodesAndLeafs (&header->lumps[LUMP_NODES], &header->lumps[LUMP_LEAFS], worldData);
 	R_LoadSubmodels (&header->lumps[LUMP_MODELS], worldData, index);

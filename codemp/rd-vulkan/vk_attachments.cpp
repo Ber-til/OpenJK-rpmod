@@ -35,10 +35,12 @@ typedef struct vk_attach_desc_s {
     VkAccessFlags           access_flags;
     VkImageLayout           image_layout;
     VkFormat                image_format;
+    uint32_t                width, height, samples;	// OpenJK-rpmod: for /vkmem
 } vk_attach_desc_t;
 
 static vk_attach_desc_t attachments[MAX_ATTACHMENTS_IN_POOL]; // OpenJK-rpmod: SSAA and refraction are in the count now
 static uint32_t num_attachments = 0;
+static uint32_t num_reported = 0; // OpenJK-rpmod: those of the last allocation, for /vkmem
 
 static void vk_clear_attachment_pool( void )
 {
@@ -118,7 +120,7 @@ static void vk_alloc_attachment_memory( void )
     }
 
     // allocate and bind memory
-    VK_ALLOCATE_MEMORY_CHECK(vk.device, &alloc_info, &memory, "attachment memory");
+    VK_ALLOCATE_MEMORY_CHECK(vk.device, &alloc_info, &memory, "drawing images (listed below)"); // OpenJK-rpmod: was "attachment memory"
 
     vk.image_memory[vk.image_memory_count++] = memory;
 
@@ -158,6 +160,7 @@ static void vk_alloc_attachment_memory( void )
     }
     vk_end_command_buffer( command_buffer, __func__ );
 
+    num_reported = num_attachments; // OpenJK-rpmod: kept for /vkmem
     num_attachments = 0;
 }
 
@@ -240,6 +243,9 @@ static void create_color_attachment( uint32_t width, uint32_t height, VkSampleCo
     vk_get_image_memory_requirements(*image, &memory_requirements);
 
     vk_add_attachment_desc( *image, image_view, usage, &memory_requirements, format, VK_IMAGE_ASPECT_COLOR_BIT, image_layout );
+    attachments[num_attachments - 1].width = width; // OpenJK-rpmod: for /vkmem
+    attachments[num_attachments - 1].height = height;
+    attachments[num_attachments - 1].samples = (uint32_t)samples;
 }
 
 static void create_depth_attachment( uint32_t width, uint32_t height, VkSampleCountFlagBits samples, 
@@ -285,6 +291,47 @@ static void create_depth_attachment( uint32_t width, uint32_t height, VkSampleCo
     vk_get_image_memory_requirements(*image, &memory_requirements);
 
     vk_add_attachment_desc( *image, image_view, desc.usage, &memory_requirements, vk.depth_format, image_aspect_flags, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
+    attachments[num_attachments - 1].width = width; // OpenJK-rpmod: for /vkmem
+    attachments[num_attachments - 1].height = height;
+    attachments[num_attachments - 1].samples = (uint32_t)samples;
+}
+
+/*
+===============
+OpenJK-rpmod: /vkmem's list of the drawing images, each named by what holds it
+===============
+*/
+static const char *vk_attachment_name( VkImage image )
+{
+    uint32_t i;
+
+    if ( image == vk.msaa_image ) return "the view, multisampled";
+    if ( image == vk.depth_image ) return "the view's depth";
+    if ( image == vk.color_image ) return "the view (post effects, MSAA resolved)";
+    if ( image == vk.dglow_msaa_image ) return "dynamic glow, multisampled";
+    if ( image == vk.screenMap.color_image_msaa ) return "screen map, multisampled";
+    if ( image == vk.screenMap.color_image ) return "screen map";
+    if ( image == vk.screenMap.depth_image ) return "screen map's depth";
+    if ( image == vk.refraction_extract_image ) return "refraction";
+    if ( image == vk.capture.image ) return "supersampling capture";
+    for ( i = 0; i < ARRAY_LEN( vk.bloom_image ); i++ )
+        if ( image == vk.bloom_image[i] ) return i ? "bloom, blurred" : "bloom";
+    for ( i = 0; i < ARRAY_LEN( vk.dglow_image ); i++ )
+        if ( image == vk.dglow_image[i] ) return i ? "dynamic glow, blurred" : "dynamic glow";
+    return "?";
+}
+
+void vk_rpmod_attachments_report( void )
+{
+    double total = 0.0;
+    uint32_t i;
+
+    for ( i = 0; i < num_reported; i++ )
+        total += (double)attachments[i].reqs.size;
+    ri.Printf( PRINT_ALL, "\n^3Drawing images^7 (%.1f MB in all, besides the effects' own above):\n", total / ( 1024.0 * 1024.0 ) );
+    for ( i = 0; i < num_reported; i++ )
+        ri.Printf( PRINT_ALL, "  %8.1f MB  %ux%u x%u  %s\n", (double)attachments[i].reqs.size / ( 1024.0 * 1024.0 ),
+            attachments[i].width, attachments[i].height, attachments[i].samples, vk_attachment_name( attachments[i].descriptor ) );
 }
 
 void vk_create_attachments( void )

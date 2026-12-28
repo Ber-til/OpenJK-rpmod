@@ -30,6 +30,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // (through a Mind Trick, a Sense as strong as it).
 
 #include "client.h"
+#include "cl_space.h"
 #include "cl_holomap.h"
 #include "cl_rpcinematic.h"
 #include "qcommon/cm_public.h"
@@ -265,6 +266,9 @@ void CL_Minimap_Draw( void ) {
 
 	if ( !cl_drawMinimap || !cl_drawMinimap->integer || cls.state != CA_ACTIVE || !cl.snap.valid || !cl.mapname[0]
 		|| ( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_CGAME ) ) )
+		return;
+	// flying in space (or at a turret out over the ship): the ground's map isn't where you are
+	if ( CL_Space_Hide2D( 0, 0, 0, 0 ) )
 		return;
 	// a new map: its floor picked again; its name as the charts know it, "mp/ffa3"
 	if ( mm.serverId != cl.serverId || !mm.map[0] ) {

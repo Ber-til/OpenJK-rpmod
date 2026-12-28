@@ -19,6 +19,7 @@ The console commands, keys and settings this client adds. What each feature does
 - [Radial Menus](#radial-menus)
 - [Saber Styles](#saber-styles)
 - [Special Moves](#special-moves)
+- [Space Travel](#space-travel)
 - [Other tools](#other-tools)
 - [Console and scripts](#console-and-scripts)
 - [Settings](#settings)
@@ -252,6 +253,32 @@ The console commands, keys and settings this client adds. What each feature does
 - `/specialmove <name>` plays a move: its keys pressed for you for a moment. Bind keys to it, e.g. `bind k "specialmove kata"`. Names: `kata`, `lunge`, `spinattack`, `dfa`, `flipslash`, `staffleap`, `dualleap`, `stabdown`, `backattack`, `backattackcrouch`, `backflipattack`, `cartwheelleft`, `cartwheelright`, `butterflyleft`, `butterflyright`, `kickfront`, `kickback`, `kickleft`, `kickright`, `rollstab`, `rollforward`, `rollback`, `rollleft`, `rollright`, `backflip`, `flipforward`, `flipleft`, `flipright`, `wallrunleft`, `wallrunright`, `wallflipleft`, `wallflipright`, `wallrunup`, `wallgrab`
 - `cl_specialMovesDebug 1` prints each step of a move played and what the game shows
 
+## Space Travel
+
+- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull. `/space launch` with no number opens the Inventory to pick one; `/space leave` lands you back on the ground
+- `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
+- `/inventory gear <ship> [<slot> <component|none>]` shows a ship's gear; with a slot (booster, shield, armor, frame, capacitor, weapon, weapon2, droid) and a component's number, puts it in (`none` takes it out)
+- `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
+- `/space helm [ship]` on a ship's map takes its helm (launching that ship of yours when it isn't in space; Use at the helm spot does it too, and asks you to pick one if several of yours have this map); `/space land` aboard brings the ship back; `/space turret` at a turret spot aboard mans it, or lets it go (Use does it too)
+- `/space shipmap <item> [set|helm|turret [360|180|90]|clearturrets|clear]` (RPMod admins, standing on the map): this map as the ship item's inside, its helm or a turret where you stand and face, the turrets cleared, or no map; without an action, what it has
+- `/space move <juke|roll|break|cartwheel|koiogran|dive> [left|right]` flies a maneuver (any pilot), for a bind: `bind q "space move roll left"` (works while flying, on a key the Space keys don't use)
+- `cl_spaceKey<Action>`: the keys flown with, set on the Esc menu's Controls, Space tab (one or two key names, a space between): ThrottleUp, ThrottleDown, Stop, RollLeft, RollRight, Boost, Fire, Fire2, Target, TargetAttacker, TargetAim, TargetNone, LookBack, View, Dock, Hyper, Map, Talk, Scan, Follow, Build, and the maneuvers JukeLeft/Right, RollManLeft/Right, BreakLeft/Right, CartwheelLeft/Right, Koiogran, DiveLeft/Right (unbound at first)
+- `/space fire [2]` fires one shot of your ship's weapon, or its second (`2`; Mouse1 and Mouse2 hold them down), for a bind, as its refire, the heat bar or its shots left allow
+- `/space dock` docks at the nearest station when you're near it and slow, or undocks (F); `/space map` shows the sector map (M); `/space course station|off` turns you toward the nearest station
+- `/space build` (RPMod admins) opens or closes the build panel, to build the sector you fly in (N)
+- `/space hyper` opens the galaxy map (H); `/space hyper <sector>` calculates the jump there (`coruscant`, `corellia`, `naboo`, `tatooine`, `dantooine`, `kashyyyk`), `/space hyper cancel` calls it off
+- `/space target nearest|next|hostile|crosshair|clear` picks a target (T, Shift+T, the middle mouse button, Backspace)
+- `/space npc spawn <ship> [passive|aggressive] [count] [rookie|veteran|ace] [name]` (RPMod admins) puts NPC ships ahead of you (their pilots' skill: none named, a mix); `/space npc remove [id]` takes away the one in your target box (or by its id), `/space npc clear` all in the sector, `/space npc list` lists them
+- `/space say <text>` talks to everyone flying in the sector (Y); `/space say link <text>` to the ship linked with yours; `/space hail` hails the ship in your target box; `/space answer yes|no|end` answers a hail (F1, F2) or ends the link
+- `/space land` near a planet that's landed on lands there (F)
+- `/space wing invite [id]|join|leave|kick <id>|follow` flies in a wing (invites the ship in your target box; J follows the leader); `/space say wing <text>` talks to it
+- `/space scan` scans the ship in your target box (G held for 3 seconds)
+- `/space map zoom <1 to 10>` opens the sector map zoomed in round your ship (the wheel zooms it while it's open)
+- `/space waypoint here|clear|<x y z>` marks a spot everyone aboard your ship sees
+- `/space event wave <ship> [count] [aggressive|passive] [beacon <n>] [name]`, `/space event distress <minutes> [beacon <n>] <name>`, `/space event convoy <ship> <count> <station number> [name]`, `/space event clear` (RPMod admins, flying): events in your sector
+- `/space ping` tries the link to C1B3R: 5 pings and their round trips
+- Keys while flying: mouse steer, W/S throttle, X stop, A/D roll, Shift boost, V view, Esc leave
+
 ## Photo Mode
 
 - `/photomode` opens or closes photo mode (a free camera for pictures); `/photomode snap` takes one, `/photomode frame <Screen|16:9|21:9|4:3|1:1|9:16>` sets the frame, `/photomode filter <name>` a filter (as the panel names it, e.g. Noir), `/photomode focus <units>` the depth of field's focus (0 off)
@@ -265,8 +292,8 @@ The console commands, keys and settings this client adds. What each feature does
 - `/chatlog` opens or closes the chat log window; `/chatlog start` and `/chatlog stop` record or stop on this server; `/chatlog open` opens today's page in your browser, `/chatlog folder` the folder
 - `/inspect` shows the player you aim at, or yourself; `/inspect off|on` lets others Inspect your character or not; `/inspect me` your own (Edit there), `/inspect edit [traits]` your own straight to editing it (on its Traits page), `/inspect <client number|name>` a player by number or name; `cl_inspectHint 1` shows a small orange [i] under the crosshair when you aim at someone who can be inspected (off by default)
 - `/characters` opens your characters (a tool opened from it, such as the Inventory or Holster, comes back to it when closed); `/characters list` lists them; `/characters play <name>` plays one (its look, settings, inventory, panel and holster); `/characters offers` lists copies offered to you, `/characters accept|decline <n>` takes one or turns it down
-- `/holster` opens the holster editor (models worn on your character); `/holster live` opens it as a small panel, what you edit worn on you in the world (drag the arrows to move it and the rings to turn it; Tab move/turn, L tag or world axes, G step, arrows and PgUp/PgDn a step, `[ ]` size, J hides them; F a free camera: hold the right button to look, WASD, Space and C to fly); `/holster list` lists who wears something here; `/holster debug` says why someone's aren't drawn; `cl_holster 0` draws no one's. **Your hilt** (or clicking your own saber's hilt in its list) places the hilt RPMod holsters, instead of a second one: pick a spot (hips, upper or lower back, front) and fine-tune it; RPMod's own holstered hilt is hidden, for everyone with this client, while your saber's put away
-- `/inventory` opens what your RPMod account carries, or closes it (`/inventory staff` on its staff page, for RPMod admins); `/inventory list` prints your items as last asked, `/inventory give <item> [client]` gives one to the player you aim at (or that client number), `/inventory show|hide <item>` shows it on Inspect or not
+- `/holster` opens the holster editor (models worn on your character); `/holster live` opens it as a small panel, what you edit worn on you in the world (drag the arrows to move it and the rings to turn it; Tab move/turn, L tag or world axes, G step, arrows and PgUp/PgDn a step, `[ ]` size, J hides them; F a free camera: hold the right button to look, WASD, Space and C to fly); `/holster list` lists who wears something here; `/holster debug` says why someone's aren't drawn; `cl_holster 0` draws no one's. An MD3 animated in its frames plays them in a loop, at `cl_holsterAnimFps` frames a second (10; 0 its first frame only). **Your hilt** (or clicking your own saber's hilt in its list) places the hilt RPMod holsters, instead of a second one: pick a spot (hips, upper or lower back, front) and fine-tune it; RPMod's own holstered hilt is hidden, for everyone with this client, while your saber's put away
+- `/inventory` opens what your RPMod account carries, or closes it (`/inventory staff` on its staff page, for RPMod admins; `/inventory items|ships|components` on that tab); `/inventory list` prints your items as last asked, `/inventory give <item> [client]` gives one to the player you aim at (or that client number), `/inventory show|hide <item>` shows it on Inspect or not, `/inventory discard <item> [all]` throws a ship or ship component away (all: every spare component of its type too, not the fitted ones)
 - `/datapad` opens your datapad in the bottom right corner, or puts it away; `/datapad open`, `/datapad close` and `/datapad settings` go straight there. Its Settings set the keys that open and close it; Esc puts it away
 - `/datapad holonet [n]` opens the HoloNet on it (the n-th article); `/datapad comport [guest|<forum number>]` the Comport (its forums, or that one)
 - `/datapad games` opens the Games folder; `/datapad wanga` and `/datapad path` open WANGA and The Path: `/wanga` and `/thepath` `create [name]`, `join <table>`, `watch <table>`, `start`, `again`, `leave`, and their moves (`/wanga play <card> [R|B|G|Y]`, `draw`, `keep`, `call`, `catch`; `/thepath move <technique 0|1> <x> <y> <x> <y>`, `swap <technique 0|1>`), for binds
@@ -319,6 +346,11 @@ The console commands, keys and settings this client adds. What each feature does
 - `cl_lookLean <0-4>` how far players lean back and forward with their look (2; 1 as the game does it)
 - `r_spriteLights <0-4>` how much a saber's or a fire's light reaches the map's grass and bushes (surface sprites), with the Vulkan renderer (0.7; 0 none)
 - `r_maxChunks <n>` how many debris pieces (a burnt body's, a broken crate's) are drawn at once (96; 0 draws all), in both renderers
+- `r_asyncImages 0|1` textures load on other threads (1): a map's while it loads, a player's skin after without freezing the game; in both renderers
+- `r_asyncUploadMs <n>` the most milliseconds a frame spends finishing textures loaded in the background (4)
+- `r_modelTextureMax <n>` a model's textures are halved until no side is bigger (2048; 0 no limit)
+- `r_imageLoadTimes 1` prints each model texture's size and how long it took to read, prepare and upload
+- `com_loadTimes 1` prints, once a map has loaded, where its load time went: the file system, the server, the UI, the map's world, models, sounds and textures
 
 - `rpc_removeExtraColorsInConsole 0` shows RPMod's extra colors in the console
 - `rpc_chatRangeConsole_mode <0-3>`, `rpc_chatRangeConsole_min`, `rpc_chatRangeConsole_max`, `rpc_chatRangeConsole_alpha` set the chat range in the console
@@ -327,6 +359,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `cl_c1b3rUrl` is C1B3R's address, for everything that talks to it: the link to everyone with this client, through which the tools' hooks go, /feedback's reports and answers, and the datapad's apps; empty, nothing is shared and hooks show on your screen only. It replaces cl_presenceUrl and cl_feedbackUrl (one set to an address of its own is carried over)
 - `renderersettings sync` / `apply`: what Setup's RENDERER page uses to show the renderer settings and to set them at the next `vid_restart`
 - `cl_renderer rd-vulkan` then `vid_restart` draws the game with the Vulkan renderer *(experimental)*, `cl_renderer rd-vanilla` with the usual one; the Vulkan one's own settings (`r_fbo`, `r_bloom`, `r_ext_multisample`, `r_vbo`, `r_ext_supersample`, `r_relief`, `r_ssao`, `r_softParticles`, `r_fxaa`, `r_sharpen`, `r_sunShafts`, `r_volumetric`, `r_ssr`, `r_shadowMaps`, `r_tonemap`, `r_motionBlur` and more) are in [FEATURES.md](FEATURES.md#vulkan-renderer-experimental)
+- `vkmem` *(Vulkan)* lists what the renderer holds in memory: on the graphics card and off it, by what it's for, the drawing images, and the textures by kind with the biggest; `vkmem all` lists everything
 - `cl_whisper 1` shows whispers (chat in ^k) only to those close by, `cl_whisperHear` and `cl_whisperNotice` set how close
 - `cl_shaderCrosshair 1` names the shader under your crosshair
 - `cl_fighterTakeoffGuard 0` turns the fighter takeoff guard off

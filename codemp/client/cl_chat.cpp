@@ -505,6 +505,23 @@ static void CH_PicFrame( void ) {
 	}
 }
 
+// a new map: the renderer's shaders are new, so the pictures shown are looked up again (from the
+// datapad's cache or chatpictures/), and a shot waiting to be sent is made again from its JPEG
+void CL_Chat_RendererRestarted( void ) {
+	for ( auto &it : chPics ) {
+		if ( it.second.state == CP_SHOWN ) {
+			it.second.state = CP_NONE;
+			it.second.shader = 0;
+		}
+	}
+	chCam.shader = 0;
+	if ( chCam.preview ) {
+		chCam.shader = chCam.jpeg.empty() ? 0 : HTML_PictureFromBytes( va( "chatshot-%i", cls.realtime ), chCam.jpeg.data(),
+			(int)chCam.jpeg.size(), &chCam.w, &chCam.h );
+		chCam.preview = (qboolean)( chCam.shader != 0 );
+	}
+}
+
 // the camera, for a picture to the conversation open
 void CL_Chat_Camera( void ) {
 	if ( !CH_Talking() || !CL_Presence_Session() ) {

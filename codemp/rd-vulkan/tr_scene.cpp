@@ -643,6 +643,55 @@ static void R_SkyLook( const refdef_t *fd ) {
 
 /*
 =====================
+OpenJK-rpmod: the client's own sky (space travel): what the client adds to the scene after
+RE_SkySceneMark is drawn as the next world scene's sky, the way a 3D skybox's view is (the world's
+sky surfaces are left out and it shows through them), then taken out of the scene: what was in it
+before the mark stays for the world scene. RE_RenderSkyScene( NULL ) gives the world its own sky back
+=====================
+*/
+static qboolean	skyMarked;
+static int		skyMarkEntity, skyMarkDlight, skyMarkPoly;
+
+void RE_SkySceneMark( void ) {
+	skyMarkEntity = r_numentities;
+	skyMarkDlight = r_numdlights;
+	skyMarkPoly = r_numpolys;
+	skyMarked = qtrue;
+}
+
+void RE_RenderSkyScene( const refdef_t *fd ) {
+	const int firstEntity = r_firstSceneEntity, firstDlight = r_firstSceneDlight, firstPoly = r_firstScenePoly;
+	refdef_t sky;
+
+	if ( !fd ) {
+		skyboxportal = 0;
+		skyMarked = qfalse;
+		return;
+	}
+	if ( !skyMarked )
+		return;
+	skyMarked = qfalse;
+	sky = *fd;
+	sky.rdflags |= RDF_SKYBOXPORTAL | RDF_DRAWSKYBOX | RDF_NOWORLDMODEL;
+	sky.rdflags &= ~RDF_AUTOMAP;
+	// only what came after the mark
+	r_firstSceneEntity = skyMarkEntity;
+	r_firstSceneDlight = skyMarkDlight;
+	r_firstScenePoly = skyMarkPoly;
+	tr.inPortalSky = qtrue;
+	RE_RenderScene( &sky );
+	tr.inPortalSky = qfalse;
+	// and taken out again: the scene as it was before the mark
+	r_firstSceneEntity = firstEntity;
+	r_firstSceneDlight = firstDlight;
+	r_firstScenePoly = firstPoly;
+	r_numentities = skyMarkEntity;
+	r_numdlights = skyMarkDlight;
+	r_numpolys = skyMarkPoly;
+}
+
+/*
+=====================
 OpenJK-rpmod: the shader manager's sky portal (as in rd-vanilla): the map seen from a spot in place
 of the sky, as a 3D skybox does, even on a map without one
 =====================

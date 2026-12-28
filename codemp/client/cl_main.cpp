@@ -35,6 +35,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
 #include "cl_lan.h"
+#include "cl_space.h"
+#include "cl_space_local.h"
 #include "snd_local.h"
 #include "sys/sys_loadlib.h"
 
@@ -692,7 +694,9 @@ Also called by Com_Error
 void CL_FlushMemory( void ) {
 
 	// shutdown all the client stuff
+	long long loadPhase = Com_LoadTimes_Now();
 	CL_ShutdownAll( qfalse );
+	Com_LoadTimes_Add( "client: shutdown", loadPhase );
 
 	// if not running a server clear the whole hunk
 	if ( !com_sv_running->integer ) {
@@ -866,6 +870,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_RpAdmin_Disconnect();
 	CL_ChatLog_Disconnect();
 	CL_Datapad_Disconnect();
+	CL_SpaceNet_Shutdown();
 	CL_Instruments_Disconnect();
 	CL_HoloCall_Disconnect();
 	CL_Telepathy_Disconnect();
@@ -1526,11 +1531,15 @@ void CL_DownloadsComplete( void ) {
 	// this will also (re)load the UI
 	// if this is a local client then only the client part of the hunk
 	// will be cleared, note that this is done after the hunk mark has been set
+	if ( !com_sv_running->integer )
+		Com_LoadTimes_Reset();	// OpenJK-rpmod: com_loadTimes (a local server started it already)
 	CL_FlushMemory();
 
 	// initialize the CGame
 	cls.cgameStarted = qtrue;
+	const long long loadPhase = Com_LoadTimes_Now();
 	CL_InitCGame();
+	Com_LoadTimes_Add( "client: cgame, in all", loadPhase );
 
 	// set pure checksums
 	CL_SendPureChecksums();
@@ -2206,6 +2215,10 @@ A packet has arrived from the main event loop
 void CL_PacketEvent( const netadr_t *from, msg_t *msg ) {
 	int		headerBytes;
 
+	// a space flight's packet from C1B3R (cl_spacenet.cpp): never the ground server's traffic
+	if ( CL_Space_Packet( from, msg ) )
+		return;
+
 	clc.lastPacketTime = cls.realtime;
 
 	if ( msg->cursize >= 4 && *(int *)msg->data == -1 ) {
@@ -2439,6 +2452,9 @@ void CL_Frame ( int msec ) {
 	CL_Dice_Frame();
 	CL_Notes_Frame();
 	CL_Chat_Frame();
+	CL_SpaceNet_Frame();
+	CL_Space_Frame();
+	CL_SpaceLife_Frame();
 	CL_RealShadows_Frame();
 	CL_Inventory_Frame();
 	CL_Inspect_Frame();
@@ -2530,6 +2546,7 @@ CL_ShutdownRef
 void CL_Dejarik_Shutdown( void );
 
 static void CL_ShutdownRef( qboolean restarting ) {
+	CL_G2_FreeLaterNow();		// the Ghoul2 instances let go of last frame, while their renderer's here
 	CL_Dejarik_Shutdown();		// its creatures' bodies, before the renderer that holds them goes
 	CL_HoloTable_Shutdown();	// the Holo Table's map pictures
 	CL_Vision_RendererRestart();
@@ -2577,6 +2594,11 @@ void CL_InitRenderer( void ) {
 	CL_WorldItems_RendererRestarted();
 	CL_MapEditor_WeatherRestarted();
 	CL_Dismember_RendererRestarted();
+	CL_Space_RendererRestarted();
+	// the minimap's and the Holo Table's map pictures, the datapad's and the chat's pictures
+	CL_HoloTable_RendererRestarted();
+	HTML_PicturesRendererRestarted();
+	CL_Chat_RendererRestarted();
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;
 	g_consoleField.widthInChars = g_console_field_width;
 
@@ -2601,9 +2623,13 @@ void CL_StartHunkUsers( void ) {
 		return;
 	}
 
+	long long loadPhase;	// OpenJK-rpmod: com_loadTimes
+
 	if ( !cls.rendererStarted ) {
 		cls.rendererStarted = qtrue;
+		loadPhase = Com_LoadTimes_Now();
 		CL_InitRenderer();
+		Com_LoadTimes_Add( "client: renderer start (shader files)", loadPhase );
 	}
 
 	if ( !cls.soundStarted ) {
@@ -2618,7 +2644,9 @@ void CL_StartHunkUsers( void ) {
 
 	if ( !cls.uiStarted ) {
 		cls.uiStarted = qtrue;
+		loadPhase = Com_LoadTimes_Now();
 		CL_InitUI();
+		Com_LoadTimes_Add( "client: UI start", loadPhase );
 	}
 }
 
@@ -3051,6 +3079,8 @@ void CL_Init( void ) {
 	CL_Vision_Init();
 	CL_Aura_Init();
 	CL_BurstFire_Init ();
+	CL_SpaceNet_Init();
+	CL_Space_Init();
 	CL_EffectSwap_Init ();
 	CL_ChatLog_Init ();
 	CL_Inventory_Init();

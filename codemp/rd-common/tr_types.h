@@ -80,6 +80,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // things and in front of the sky, every view anew (origin, axis scale, lighting at the view)
 #define RF_SKYMODEL			0x400000
 
+// OpenJK-rpmod: space's light shells (re.ext.SpaceShellLight): a ship drawn again, lit only by the
+// nebula's fill light, or only by a rim light from behind it
+#define RF_SPACEFILL		0x800000
+#define RF_SPACERIM			0x1000000
+
 // refdef flags
 #define RDF_NOWORLDMODEL	1		// used for player configuration screen
 #define RDF_HYPERSPACE		4		// teleportation effect
@@ -91,6 +96,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define	RDF_NOFOG			64		//no global fog in this scene (but still brush fog) -rww
 #define RDF_ForceSightOn	128		//using force sight
 #define RDF_UIGLOW			256		// an RDF_NOWORLDMODEL scene that still wants dynamic glow (a lit blade in a preview)
+#define RDF_SKYKEEPCOLOR	512		// a client sky scene's next layer (RenderSkyScene again): drawn over the first, not cleared
 
 extern int	skyboxportal;
 extern int	drawskyboxportal;

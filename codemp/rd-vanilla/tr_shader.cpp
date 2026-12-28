@@ -3300,28 +3300,10 @@ static const char *FindShaderInShaderText( const char *shadername ) {
 		}
 	}
 
-	p = s_shaderText;
-
-	if ( !p ) {
-		return NULL;
-	}
-
-	// look for label
-	while ( 1 ) {
-		token = COM_ParseExt( &p, qtrue );
-		if ( token[0] == 0 ) {
-			break;
-		}
-
-		if ( !Q_stricmp( token, shadername ) ) {
-			return p;
-		}
-		else {
-			// skip the definition
-			SkipBracedSection( &p, 0 );
-		}
-	}
-
+	// OpenJK-rpmod: the hash table holds every shader in s_shaderText (ScanAndLoadShaderFiles reads its names
+	// with the same parsing), so a name it doesn't have isn't there: the old fallback read all of the text again
+	// to find nothing, once for each texture of a map without a shader of its own and each lightmap it's used
+	// with, which came to over 10 seconds on a big map with a big shader library
 	return NULL;
 }
 
@@ -4262,7 +4244,12 @@ void R_InitShaders(qboolean server)
 	{
 		CreateInternalShaders();
 
-		ScanAndLoadShaderFiles();
+		{
+			const int loadStart = ri.Milliseconds();
+			ScanAndLoadShaderFiles();
+			if ( ri.Cvar_VariableIntegerValue( "com_loadTimes" ) )	// OpenJK-rpmod: where a map's load time goes
+				ri.Printf( PRINT_ALL, "renderer: every .shader file read again: %d ms\n", ri.Milliseconds() - loadStart );
+		}
 
 		CreateExternalShaders();
 	}

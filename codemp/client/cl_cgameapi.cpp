@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/timing.h"
 #include "client.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "botlib/botlib.h"
 #include "snd_ambient.h"
 #include "FXExport.h"
@@ -421,6 +422,8 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 		fd = &headTurned;
 	// where the main view is seen from, for Force Sense's auras
 	CL_Aura_View( fd );
+	// space travel: space drawn first, as the world view's sky
+	CL_Space_SkyScene( fd );
 	// the lights held back, and the blades' own
 	CL_SaberLight_RenderScene();
 	// the sky's look the shader manager set, spinning
@@ -448,7 +451,9 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 	CL_Instruments_View( fd );
 	CL_Aim_View( fd );
 	// the holster's live editing first: it closes the managers as it opens
-	// photo mode's camera before any tool's: the view the picture is taken from
+	// in space the ship's view; else photo mode's camera before any tool's: the view the picture is taken from
+	if ( CL_Space_RenderScene( fd ) )
+		return;
 	if ( CL_PhotoMode_RenderScene( fd ) )
 		return;
 	if ( !CL_WorldItems_RenderScene( fd ) && !CL_Holster_RenderScene( fd ) && !CL_NpcManager_RenderScene( fd ) && !CL_ShaderManager_RenderScene( fd ) && !CL_EffectManager_RenderScene( fd )
@@ -458,22 +463,22 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 
 // the map editor, and a cinematic hiding the HUD, leave out the cgame's 2D, but not what covers the whole screen
 static void CL_R_DrawStretchPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawStretchPic( x, y, w, h, s1, t1, s2, t2, hShader );
 }
 
 static void CL_R_DrawRotatePic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, float a, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawRotatePic( x, y, w, h, s1, t1, s2, t2, a, hShader );
 }
 
 static void CL_R_DrawRotatePic2( float x, float y, float w, float h, float s1, float t1, float s2, float t2, float a, qhandle_t hShader ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( x, y, w, h ) && !CL_RpCinematic_Hide2D( x, y, w, h ) && !CL_Space_Hide2D( x, y, w, h ) )
 		re->DrawRotatePic2( x, y, w, h, s1, t1, s2, t2, a, hShader );
 }
 
 static void CL_R_Font_DrawString( int ox, int oy, const char *text, const float *rgba, const int setIndex, int iCharLimit, const float scale ) {
-	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( 0, 0, 0, 0 ) && !CL_RpCinematic_Hide2D( 0, 0, 0, 0 ) )
+	if ( !CL_PhotoMode_Hide2D() && !CL_MapEditor_Hide2D( 0, 0, 0, 0 ) && !CL_RpCinematic_Hide2D( 0, 0, 0, 0 ) && !CL_Space_Hide2D( 0, 0, 0, 0 ) )
 		re->Font_DrawString( ox, oy, text, rgba, setIndex, iCharLimit, scale );
 }
 
@@ -506,6 +511,7 @@ static void CL_FX_AddScheduledEffects( qboolean portal ) {
 // speakers go with them, after the cgame cleared the last frame's
 static void CL_S_Respatialize( int entityNum, const vec3_t head, matrix3_t axis, int inwater ) {
 	CL_MapEditor_Sounds( head );
+	CL_Space_Sounds( head, axis );
 	S_Respatialize( entityNum, head, axis, inwater );
 }
 
@@ -726,11 +732,59 @@ static qboolean CL_G2API_GetBoltMatrix_NoRecNoRot( void *ghoul2, const int model
 	return re->G2API_GetBoltMatrix( *((CGhoul2Info_v *)ghoul2), modelIndex, boltIndex, matrix, angles, position, frameNum, modelList, scale );
 }
 
+// OpenJK-rpmod: com_loadTimes: what the cgame's register calls cost while a map loads
+#define CL_LOADTIME_BEGIN	const long long loadStart = Com_LoadTimes_Now()
+#define CL_LOADTIME_END( name )	if ( cls.state < CA_ACTIVE ) Com_LoadTimes_Add( name, loadStart )
+
+static qhandle_t CL_LT_RegisterShader( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = re->RegisterShader( name );
+	CL_LOADTIME_END( "cgame: shaders and their images" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterShaderNoMip( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = re->RegisterShaderNoMip( name );
+	CL_LOADTIME_END( "cgame: 2D pictures" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterModel( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = CL_ShaderManager_RegisterModel( name );
+	CL_LOADTIME_END( "cgame: models (with their textures)" );
+	return h;
+}
+
+static qhandle_t CL_LT_RegisterSkin( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	qhandle_t h = CL_ShaderManager_RegisterSkin( name );
+	CL_LOADTIME_END( "cgame: skins (with their textures)" );
+	return h;
+}
+
+static void CL_LT_LoadWorld( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	re->LoadWorld( name );
+	CL_LOADTIME_END( "cgame: the map's world (surfaces, lightmaps, shaders, textures)" );
+}
+
+static sfxHandle_t CL_LT_RegisterSound( const char *name ) {
+	CL_LOADTIME_BEGIN;
+	sfxHandle_t h = S_RegisterSound( name );
+	CL_LOADTIME_END( "cgame: sounds" );
+	return h;
+}
+
 static int CL_G2API_InitGhoul2Model( void **ghoul2Ptr, const char *fileName, int modelIndex, qhandle_t customSkin, qhandle_t customShader, int modelFlags, int lodBias ) {
 #ifdef _FULL_G2_LEAK_CHECKING
 		g_G2AllocServer = 0;
 #endif
-	return re->G2API_InitGhoul2Model( (CGhoul2Info_v **)ghoul2Ptr, fileName, modelIndex, customSkin, customShader, modelFlags, lodBias );
+	CL_LOADTIME_BEGIN;
+	int r = re->G2API_InitGhoul2Model( (CGhoul2Info_v **)ghoul2Ptr, fileName, modelIndex, customSkin, customShader, modelFlags, lodBias );
+	CL_LOADTIME_END( "cgame: Ghoul2 models (with their textures)" );
+	return r;
 }
 
 static qboolean CL_G2API_SetSkin( void *ghoul2, int modelIndex, qhandle_t customSkin, qhandle_t renderSkin ) {
@@ -1313,7 +1367,7 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return 0;
 
 	case CG_S_REGISTERSOUND:
-		return S_RegisterSound( (const char *)VMA(1) );
+		return CL_LT_RegisterSound( (const char *)VMA(1) );
 
 	case CG_S_STARTBACKGROUNDTRACK:
 		S_StartBackgroundTrack( (const char *)VMA(1), (const char *)VMA(2), args[3]?qtrue:qfalse );
@@ -1338,20 +1392,20 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return AS_GetBModelSound((const char *)VMA(1), args[2]);
 
 	case CG_R_LOADWORLDMAP:
-		re->LoadWorld( (const char *)VMA(1) );
+		CL_LT_LoadWorld( (const char *)VMA(1) );
 		return 0;
 
 	case CG_R_REGISTERMODEL:
-		return CL_ShaderManager_RegisterModel( (const char *)VMA(1) );
+		return CL_LT_RegisterModel( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSKIN:
-		return CL_ShaderManager_RegisterSkin( (const char *)VMA(1) );
+		return CL_LT_RegisterSkin( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSHADER:
-		return re->RegisterShader( (const char *)VMA(1) );
+		return CL_LT_RegisterShader( (const char *)VMA(1) );
 
 	case CG_R_REGISTERSHADERNOMIP:
-		return re->RegisterShaderNoMip( (const char *)VMA(1) );
+		return CL_LT_RegisterShaderNoMip( (const char *)VMA(1) );
 
 	case CG_R_REGISTERFONT:
 		return re->RegisterFont( (const char *)VMA(1) );
@@ -2004,7 +2058,7 @@ void CL_BindCGame( void ) {
 		cgi.S_ClearLoopingSounds				= S_ClearLoopingSounds;
 		cgi.S_GetVoiceVolume					= CL_S_GetVoiceVolume;
 		cgi.S_MuteSound							= S_MuteSound;
-		cgi.S_RegisterSound						= S_RegisterSound;
+		cgi.S_RegisterSound						= CL_LT_RegisterSound;
 		cgi.S_Respatialize						= CL_S_Respatialize;
 		cgi.S_Shutup							= CL_S_Shutup;
 		cgi.S_StartBackgroundTrack				= S_StartBackgroundTrack;
@@ -2044,14 +2098,14 @@ void CL_BindCGame( void ) {
 		cgi.R_Language_UsesSpaces				= re->Language_UsesSpaces;
 		cgi.R_LerpTag							= re->LerpTag;
 		cgi.R_LightForPoint						= re->LightForPoint;
-		cgi.R_LoadWorld							= re->LoadWorld;
+		cgi.R_LoadWorld							= CL_LT_LoadWorld;
 		cgi.R_MarkFragments						= re->MarkFragments;
 		cgi.R_ModelBounds						= re->ModelBounds;
 		cgi.R_RegisterFont						= re->RegisterFont;
-		cgi.R_RegisterModel						= CL_ShaderManager_RegisterModel;
-		cgi.R_RegisterShader					= re->RegisterShader;
-		cgi.R_RegisterShaderNoMip				= re->RegisterShaderNoMip;
-		cgi.R_RegisterSkin						= CL_ShaderManager_RegisterSkin;
+		cgi.R_RegisterModel						= CL_LT_RegisterModel;
+		cgi.R_RegisterShader					= CL_LT_RegisterShader;
+		cgi.R_RegisterShaderNoMip				= CL_LT_RegisterShaderNoMip;
+		cgi.R_RegisterSkin						= CL_LT_RegisterSkin;
 		cgi.R_RemapShader						= CL_ShaderManager_RemapShader;
 		cgi.R_RenderScene						= CL_R_RenderScene;
 		cgi.R_SetColor							= re->SetColor;

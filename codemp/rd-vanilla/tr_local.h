@@ -157,6 +157,10 @@ typedef struct image_s {
 
 	short		iLastLevelUsedOn;
 
+	// OpenJK-rpmod: model textures loading in the background (tr_image_async.h)
+	bool		asyncLoading;		// still loading
+	bool		asyncBorrowed;		// texnum is tr.asyncGreyImage's (loading, or it failed): never deleted through this image
+
 } image_t;
 
 //===============================================================================
@@ -1017,10 +1021,17 @@ typedef struct trGlobals_s {
 	int						frameSceneNum;	// zeroed at RE_BeginFrame
 
 	qboolean				worldMapLoaded;
+	qboolean				asyncImagesAllowed;	// OpenJK-rpmod: registration has ended, model textures may load in the background
+	image_t					*asyncGreyImage;	// what a texture loading in the background shows meanwhile
 	world_t					*world;
 	char					worldDir[MAX_QPATH];		// ie: maps/tim_dm2 (copy of world_t::name sans extension but still includes the path)
 
 	const byte				*externalVisData;	// from RE_SetWorldVisData, shared with CM_Load
+	// OpenJK-rpmod: space's light for scenes with no world (re->ext.SpaceLight): 0 to 1 colours, toward the sun
+	qboolean				spaceLightOn;
+	vec3_t					spaceAmbient, spaceDirected, spaceDir;
+	qboolean				spaceShellOn;		// RF_SPACEFILL / RF_SPACERIM's lights (re->ext.SpaceShellLight)
+	vec3_t					spaceFill, spaceFillDir, spaceRim;
 
 	image_t					*defaultImage;
 	image_t					*scratchImage[NUM_SCRATCH_IMAGES];
@@ -1158,6 +1169,12 @@ struct glconfigExt_t
 int		 R_Images_StartIteration(void);
 image_t *R_Images_GetNextIteration(void);
 void	 R_Images_Clear(void);
+// OpenJK-rpmod: model textures loading in the background
+void	R_AsyncImages_Frame( void );			// finishes some between frames
+void	R_LoadTimes_Images( void );				// com_loadTimes: prints the textures loaded at once since the last call
+void	R_AsyncImages_Finish( void );			// finishes them all now
+void	R_AsyncImages_EndRegistration( void );	// a map's registration is over: finishes them all now
+void	R_AsyncImages_Stop( void );				// throws them away and stops the worker
 void	 R_Images_DeleteLightMaps(void);
 void	 R_Images_DeleteImage(image_t *pImage);
 
@@ -1311,6 +1328,10 @@ extern	cvar_t	*r_mapOverBrightBits;
 
 extern	cvar_t	*r_debugSurface;
 extern	cvar_t	*r_simpleMipMaps;
+extern	cvar_t	*r_asyncImages;					// OpenJK-rpmod: textures load on other threads (a map's while it loads, skins mid-game)
+extern	cvar_t	*r_asyncUploadMs;				// most milliseconds a frame spends finishing them
+extern	cvar_t	*r_modelTextureMax;				// models/ textures halved until no side is larger (0: no cap)
+extern	cvar_t	*r_imageLoadTimes;				// prints each model texture's load times
 
 extern	cvar_t	*r_showImages;
 extern	cvar_t	*r_debugSort;
@@ -1453,6 +1474,8 @@ int			RE_AddFog( const vec3_t mins, const vec3_t maxs, const float *color, float
 void		RE_ClearAddedFogs( void );
 void		RE_SetSkyLook( const float *tint, const vec3_t angles, const vec3_t shift );
 void		RE_SetSkyPortal( const vec3_t origin );
+void		RE_SkySceneMark( void );
+void		RE_RenderSkyScene( const refdef_t *fd );
 void		RE_SetSkyZoom( float zoom );
 int			RE_ForgetMissing( const char **shaderFiles, int numShaderFiles );
 int			R_ForgetBadModels( void );
@@ -1465,6 +1488,9 @@ void		RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int 
 int RE_ShaderSeeThrough( const char *name );	// OpenJK-rpmod
 void		RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void		RE_MakeShader( const char *text );
+void RE_SpaceLight( const float *ambient, const float *directed, const float *dir );
+void RE_SpaceShellLight( const float *fill, const float *fillDir, const float *rim );
+qboolean	RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );	// OpenJK-rpmod
 
 void    	R_Init( void );
 

@@ -174,7 +174,12 @@ void Sys_Init( void ) {
 #else
 	com_maxfps = Cvar_Get( "com_maxfps", "125", CVAR_ARCHIVE, "Maximum frames per second" );
 #endif
+#ifdef _JK2EXE
 	com_maxfpsUnfocused = Cvar_Get( "com_maxfpsUnfocused", "0", CVAR_ARCHIVE_ND );
+#else
+	// OpenJK-rpmod: 30 while the window isn't in front, so a second game left behind leaves the graphics card to the one played (was no limit)
+	com_maxfpsUnfocused = Cvar_Get( "com_maxfpsUnfocused", "30", CVAR_ARCHIVE_ND, "Frames per second at most while the game's window isn't the one in front (0: as com_maxfps); with Vulkan, r_unfocusedLite also turns its costly effects off meanwhile" );
+#endif
 	com_maxfpsMinimized = Cvar_Get( "com_maxfpsMinimized", "50", CVAR_ARCHIVE_ND );
 
 	com_unpackLibraries = Cvar_Get( "com_unpackLibraries", "0", CVAR_INIT|CVAR_PROTECTED );

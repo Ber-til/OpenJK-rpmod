@@ -856,6 +856,7 @@ qboolean vk_create_vertex_buffer( VkDeviceSize size )
 	vk_debug("Allocate device memory for Vertex Buffer: %ld bytes. \n", alloc_info.allocationSize);
 
 	// OpenJK-rpmod: checked; unchecked, a failed allocation went on to be mapped and crashed the driver
+	vk_rpmod_memTag = "geometry (vertex buffers)"; // OpenJK-rpmod: for /vkmem
 	if ( qvkAllocateMemory( vk.device, &alloc_info, NULL, &vk.geometry_buffer_memory ) != VK_SUCCESS ) {
 		vk.geometry_buffer_memory = VK_NULL_HANDLE;
 		vk_release_geometry_buffers();

@@ -171,6 +171,7 @@ static struct {
 
 	chOffer_t	offers[CH_OFFERS];
 	int			numOffers;
+
 } ch;
 
 static httpRequest_t chListHttp, chGetHttp, chActHttp, chSyncHttp, chShareHttp, chOffersHttp, chOfferActHttp;
@@ -1315,7 +1316,7 @@ void CL_Characters_Draw( void ) {
 		return;
 	CH_Box( CH_X, CH_Y, CH_W, CH_H, chPanel );
 	CH_Text( CH_A_X, CH_Y + 8, 200, "CHARACTERS", chOrange, 1.0f, qfalse );
-	CH_Text( CH_A_X + 130, CH_Y + 12, 340, "Each its own look, inventory, holster, panel and settings", chDim, CH_SMALL, qfalse );
+	CH_Text( CH_A_X + 130, CH_Y + 12, 260, "Each its own look, inventory, holster, panel and settings", chDim, CH_SMALL, qfalse );
 	if ( CH_Button( CH_X + CH_W - 12 - 56, CH_Y + 10, 56, "Close", qfalse, qtrue ) ) {
 		CL_Characters_Close();
 		return;

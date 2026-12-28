@@ -277,6 +277,9 @@ typedef struct image_s {
 	qboolean				isLightmap;
 	uint32_t				mipLevels;		// gl texture binding
 	VkSamplerAddressMode	wrapClampMode;	
+	// OpenJK-rpmod: model textures loading in the background (rd-common/tr_image_async.h)
+	bool					asyncLoading;	// still loading
+	bool					asyncBorrowed;	// descriptor_set is tr.asyncGreyImage's (loading, or it failed): no handle or view of its own
 } image_t;
 
 typedef struct VBO_s
@@ -1651,11 +1654,18 @@ typedef struct trGlobals_s {
 	int						frameSceneNum;		// zeroed at RE_BeginFrame
 
 	qboolean				worldMapLoaded;
+	qboolean				asyncImagesAllowed;	// OpenJK-rpmod: registration has ended, model textures may load in the background
+	image_t					*asyncGreyImage;	// what a texture loading in the background shows meanwhile
 	qboolean				worldInternalLightmapping; // qtrue indicates lightmap atlasing
 	world_t					*world;
 	char					worldDir[MAX_QPATH];// ie: maps/tim_dm2 (copy of world_t::name sans extension but still includes the path)
 
 	const byte				*externalVisData;	// from RE_SetWorldVisData, shared with CM_Load
+	// OpenJK-rpmod: space's light for scenes with no world (re->ext.SpaceLight): 0 to 1 colours, toward the sun
+	qboolean				spaceLightOn;
+	vec3_t					spaceAmbient, spaceDirected, spaceDir;
+	qboolean				spaceShellOn;		// RF_SPACEFILL / RF_SPACERIM's lights (re->ext.SpaceShellLight)
+	vec3_t					spaceFill, spaceFillDir, spaceRim;
 
 	image_t					*defaultImage;
 	image_t					*scratchImage[NUM_SCRATCH_IMAGES];
@@ -1974,6 +1984,18 @@ extern	cvar_t	*r_mapOverBrightBits;
 
 extern	cvar_t	*r_debugSurface;
 extern	cvar_t	*r_simpleMipMaps;
+extern	cvar_t	*r_asyncImages;					// OpenJK-rpmod: textures load on other threads (a map's while it loads, skins mid-game)
+extern	cvar_t	*r_asyncUploadMs;				// most milliseconds a frame spends finishing them
+extern	cvar_t	*r_modelTextureMax;				// models/ textures halved until no side is larger (0: no cap)
+extern	cvar_t	*r_imageLoadTimes;				// prints each model texture's load times
+
+// OpenJK-rpmod: model textures loading in the background
+void	R_AsyncImages_Frame( void );			// finishes some between frames
+void	R_LoadTimes_Images( void );				// com_loadTimes: prints the textures loaded at once since the last call
+void	R_LightScaleTable( byte *table, qboolean only_gamma );	// R_LightScaleTexture as a table
+void	R_AsyncImages_Drop( void );				// throws them away (the images are about to go)
+void	R_AsyncImages_EndRegistration( void );	// a map's registration is over: finishes them all now
+void	R_AsyncImages_Stop( void );				// throws them away and stops the worker
 
 extern	cvar_t	*r_showImages;
 extern	cvar_t	*r_debugSort;
@@ -2342,6 +2364,8 @@ void RE_RenderScene( const refdef_t *fd );
 void RE_SetSkyLook( const float *tint, const vec3_t angles, const vec3_t shift );	// OpenJK-rpmod
 void RE_SetSkyZoom( float zoom );													// OpenJK-rpmod
 void RE_SetSkyPortal( const vec3_t origin );										// OpenJK-rpmod
+void RE_SkySceneMark( void );													// OpenJK-rpmod
+void RE_RenderSkyScene( const refdef_t *fd );									// OpenJK-rpmod
 void RE_SetDepthOfField( float focus, float range, float blur );					// OpenJK-rpmod
 void RE_SetScreenFilter( const screenFilter_t *filter );							// OpenJK-rpmod
 int vk_rpmod_split( const drawSurf_t *drawSurfs, int numDrawSurfs );				// OpenJK-rpmod
@@ -2367,6 +2391,9 @@ void RE_SetWorldShaders( const int *surfaces, const char * const *shaders, int c
 int RE_ShaderSeeThrough( const char *name );	// OpenJK-rpmod
 void RE_MakeSpriteShader( const char *name, const char *ground, const char *sprite, int width, int height, int spacing );
 void RE_MakeShader( const char *text );
+void RE_SpaceLight( const float *ambient, const float *directed, const float *dir );	// OpenJK-rpmod
+void RE_SpaceShellLight( const float *fill, const float *fillDir, const float *rim );	// OpenJK-rpmod
+qboolean RE_CreateImageRGBA( const char *name, const byte *rgba, int width, int height, qboolean clampToEdge );	// OpenJK-rpmod
 
 /*
 =============================================================

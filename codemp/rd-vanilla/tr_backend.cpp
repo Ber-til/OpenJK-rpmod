@@ -476,7 +476,7 @@ void RB_BeginDrawingView (void) {
 	{
 		if ( backEnd.refdef.rdflags & RDF_SKYBOXPORTAL )
 		{	// portal scene, clear whatever is necessary
-			if (r_fastsky->integer || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL) )
+			if ( ( r_fastsky->integer || (backEnd.refdef.rdflags & RDF_NOWORLDMODEL) ) && !( backEnd.refdef.rdflags & RDF_SKYKEEPCOLOR ) )
 			{	// fastsky: clear color
 				// try clearing first with the portal sky fog color, then the world fog color, then finally a default
 				clearBits |= GL_COLOR_BUFFER_BIT;

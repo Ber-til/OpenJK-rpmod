@@ -1076,6 +1076,8 @@ __initStart:
 	}
 
 	INIT_DEVICE_FUNCTION(vkCmdDrawIndexedIndirect)
+
+	vk_rpmod_memory_hook(); // OpenJK-rpmod: every allocation kept with its name, for /vkmem
 }
 
 #undef INIT_INSTANCE_FUNCTION

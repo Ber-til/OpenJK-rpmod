@@ -23,8 +23,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "client.h"
+#include "cl_space_local.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
+#include "cl_space.h"
 #include "qcommon/stringed_ingame.h"
 /*
 
@@ -1692,11 +1694,11 @@ void CL_KeyDownEvent( int key, unsigned time )
 			CL_SkyComposer_Escape();
 			return;
 		}
-		if ( ( Key_GetCatcher() & KEYCATCH_INSTRUMENT ) && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
+		if ( ( Key_GetCatcher() & KEYCATCH_INSTRUMENT ) && CL_Instruments_Owns() && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
 			CL_Instruments_Escape();
 			return;
 		}
-		if ( ( Key_GetCatcher() & KEYCATCH_HOLOTABLE ) && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
+		if ( ( Key_GetCatcher() & KEYCATCH_HOLOTABLE ) && CL_HoloTable_Owns() && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
 			CL_HoloTable_Escape();
 			return;
 		}
@@ -1718,6 +1720,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 		}
 		if ( ( Key_GetCatcher() & KEYCATCH_HOLSTER ) && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
 			CL_Holster_Escape();
+			return;
+		}
+		if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && !( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) {
+			CL_Space_Escape();
 			return;
 		}
 		if ( ( Key_GetCatcher() & KEYCATCH_WORLD ) && !( Key_GetCatcher() & KEYCATCH_UI ) ) {
@@ -1786,6 +1792,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 	// an open radial menu takes the number keys and the mouse buttons, the rest work as usual
 	if ( CL_RadialMenu_KeyDown( key ) )
+		return;
+
+	// a gunner out over a ship in space: the wheel zooms the view, not the weapons
+	if ( ( key == A_MWHEELUP || key == A_MWHEELDOWN ) && !( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_CONSOLE ) ) && CL_Space_Wheel( key ) )
 		return;
 
 	// send the bound action
@@ -1858,11 +1868,11 @@ void CL_KeyDownEvent( int key, unsigned time )
 		CL_SkyComposer_KeyEvent( key, qtrue );
 	}
 	// the Holo Table's window
-	else if ( Key_GetCatcher() & KEYCATCH_HOLOTABLE ) {
+	else if ( ( Key_GetCatcher() & KEYCATCH_HOLOTABLE ) && CL_HoloTable_Owns() ) {
 		CL_HoloTable_KeyEvent( key, qtrue );
 	}
-	// photo mode
-	else if ( Key_GetCatcher() & KEYCATCH_INSTRUMENT ) {
+	// an instrument's keyboard
+	else if ( ( Key_GetCatcher() & KEYCATCH_INSTRUMENT ) && CL_Instruments_Owns() ) {
 		CL_Instruments_KeyEvent( key, qtrue );
 	}
 	else if ( Key_GetCatcher() & KEYCATCH_PHOTOMODE ) {
@@ -1883,6 +1893,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 	// holster
 	else if ( Key_GetCatcher() & KEYCATCH_HOLSTER ) {
 		CL_Holster_KeyEvent( key, qtrue );
+	}
+	// flying in space, under any other tool opened over it
+	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && !( Key_GetCatcher() & ( KEYCATCH_ENGINETOOLS & ~KEYCATCH_SPACE ) ) ) {
+		CL_Space_KeyEvent( key, qtrue );
 	}
 	// the world's reader or editor
 	else if ( Key_GetCatcher() & KEYCATCH_WORLD ) {
@@ -1974,6 +1988,7 @@ void CL_KeyUpEvent( int key, unsigned time )
 	CL_Languages_KeyEvent( key, qfalse );
 	CL_Holster_KeyEvent( key, qfalse );
 	CL_WorldItems_KeyEvent( key, qfalse );
+	CL_Space_KeyEvent( key, qfalse );
 	CL_HoloTable_KeyEvent( key, qfalse );
 
 	if ( Key_GetCatcher( ) & KEYCATCH_UI && cls.uiStarted )
@@ -2013,7 +2028,7 @@ void CL_CharEvent( int key ) {
 	else if ( Key_GetCatcher() & KEYCATCH_CONSOLE )		{ if ( !Con_CharEvent( key ) ) Field_CharEvent( &g_consoleField, key ); }
 	else if ( Key_GetCatcher() & KEYCATCH_FEEDBACK )	CL_Feedback_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_UI )			UIVM_KeyEvent( key|K_CHAR_FLAG, qtrue );
-	else if ( Key_GetCatcher() & KEYCATCH_HOLOTABLE )	CL_HoloTable_CharEvent( key );
+	else if ( ( Key_GetCatcher() & KEYCATCH_HOLOTABLE ) && CL_HoloTable_Owns() )	CL_HoloTable_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_MODELMANAGER )	CL_ModelManager_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_NPCMANAGER )	CL_NpcManager_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_SHADERMANAGER )	CL_ShaderManager_CharEvent( key );
@@ -2035,6 +2050,8 @@ void CL_CharEvent( int key ) {
 	else if ( Key_GetCatcher() & KEYCATCH_CHARACTERS )	CL_Characters_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_LANGUAGES )	CL_Languages_CharEvent( key );
 	else if ( Key_GetCatcher() & KEYCATCH_SKYCOMPOSER )	CL_SkyComposer_CharEvent( key );
+	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && CL_SpaceLife_Typing() )	CL_SpaceLife_Char( key );
+	else if ( ( Key_GetCatcher() & KEYCATCH_SPACE ) && CL_Space_BuildTyping() )	CL_Space_BuildChar( key );
 	else if ( Key_GetCatcher() & KEYCATCH_CGAME )		CGVM_KeyEvent( key|K_CHAR_FLAG, qtrue );
 	else if ( Key_GetCatcher() & KEYCATCH_MESSAGE )		Field_CharEvent( &chatField, key );
 	else if ( cls.state == CA_DISCONNECTED )			Field_CharEvent( &g_consoleField, key );
