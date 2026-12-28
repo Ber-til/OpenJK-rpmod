@@ -255,7 +255,7 @@ The console commands, keys and settings this client adds. What each feature does
 
 ## Space Travel
 
-- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull. `/space launch` with no number opens the Inventory to pick one (there's no public shuttle); `/space leave` lands you back on the ground
+- `/space launch <number>` flies a ship of yours, or one whose crew you're on; `/space ships` lists them, where they are and their hull. `/space launch` with no number opens the Inventory to pick one; `/space leave` lands you back on the ground
 - `/inventory looks <ship>` opens a ship's Looks (skin, paint, trim, parts) in the Inventory
 - `/inventory gear <ship> [<slot> <component|none>]` shows a ship's gear; with a slot (booster, shield, armor, frame, capacitor, weapon, weapon2, droid) and a component's number, puts it in (`none` takes it out)
 - `/space throttle <0 to 1>` sets the throttle; `/space view` switches the view from behind or the cockpit's
