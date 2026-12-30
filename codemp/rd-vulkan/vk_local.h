@@ -1077,6 +1077,8 @@ void		vk_wait_idle( void );
 void		vk_queue_wait_idle( void );
 void		vk_release_resources( void );
 void		vk_read_pixels( byte *buffer, uint32_t width, uint32_t height );
+qboolean	vk_read_film( byte *buffer, uint32_t width, uint32_t height );		// 32 bits a pixel, the bottom line first; true: blue first
+void		vk_read_film_free( void );
 
 // vbo
 void		vk_release_world_vbo( void );

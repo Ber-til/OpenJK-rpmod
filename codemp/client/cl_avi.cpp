@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "client.h"
+#include "cl_film.h"
 #include "snd_local.h"
 
 #define INDEX_FILE_EXTENSION ".index.dat"
@@ -65,7 +66,19 @@ typedef struct aviFileData_s
   int           chunkStackTop;
 
   byte          *cBuffer, *eBuffer;
+
+  // an mp4 (cl_film.cpp): only the frame rate and size above are its
+  qboolean      film;
+  qboolean      live;           // on a server: the clock's the game's, not the video's
+  int           startTime;      // Sys_Milliseconds, live
+  int           index;          // the picture that was due last
+  int           asked;          // the one asked of the renderer, which hands it over a frame later
+  int           soundPairs;     // handed over
 } aviFileData_t;
+
+#ifdef USE_OPENAL
+extern int s_UseOpenAL;
+#endif
 
 static aviFileData_t afd;
 
@@ -326,6 +339,98 @@ void CL_WriteAVIHeader( void )
 
 /*
 ===============
+CL_VideoFps, CL_VideoExtension
+
+An mp4 has its own frame rate (cl_videoFps), an avi cl_aviFrameRate
+===============
+*/
+static qboolean CL_VideoIsFilm( void )
+{
+  if( afd.fileOpen )
+    return afd.film;
+  // without FFmpeg, an avi as before
+  return (qboolean)( Q_stricmp( cl_videoFormat->string, "avi" ) && CL_Film_Available( ) );
+}
+
+int CL_VideoFps( void )
+{
+  if( afd.fileOpen )
+    return afd.frameRate;
+  return CL_VideoIsFilm( ) ? Com_Clampi( 10, 240, cl_videoFps->integer ) : cl_aviFrameRate->integer;
+}
+
+const char *CL_VideoExtension( void )
+{
+  return CL_VideoIsFilm( ) ? "mp4" : "avi";
+}
+
+/*
+===============
+CL_VideoLive, CL_VideoDue
+
+On a server the game's clock isn't the video's: is it time for another picture?
+===============
+*/
+qboolean CL_VideoLive( void )
+{
+  return (qboolean)( afd.fileOpen && afd.film && afd.live );
+}
+
+qboolean CL_VideoDue( void )
+{
+  const int index = (int)( ( Sys_Milliseconds( ) - afd.startTime ) * (int64_t)afd.frameRate / 1000 );
+
+  if( index <= afd.index )
+    return qfalse;
+  afd.index = index;
+  return qtrue;
+}
+
+static qboolean CL_OpenFilm( const char *fileName )
+{
+  char osPath[ MAX_OSPATH ];
+  fileHandle_t f;
+  qboolean sound = qfalse;
+
+  Com_Memset( &afd, 0, sizeof( aviFileData_t ) );
+  // makes the folder, and tells whether it can be written
+  if( ( f = FS_FOpenFileWrite( fileName ) ) <= 0 )
+    return qfalse;
+  FS_FCloseFile( f );
+  Q_strncpyz( osPath, FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), FS_GetCurrentGameDir( ), fileName ), sizeof( osPath ) );
+
+  if( Cvar_VariableIntegerValue( "s_initsound" ) )
+  {
+#ifdef USE_OPENAL
+    if( s_UseOpenAL )
+      Com_Printf( S_COLOR_YELLOW "The video has no sound: EAX (s_UseOpenAL) can't be recorded, turn it off and restart the game\n" );
+    else
+#endif
+    if( dma.samplebits == 16 && dma.channels == 2 )
+      sound = qtrue;
+  }
+  afd.width = cls.glconfig.vidWidth;
+  afd.height = cls.glconfig.vidHeight;
+  afd.frameRate = Com_Clampi( 10, 240, cl_videoFps->integer );
+  afd.a.rate = dma.speed;
+  afd.audio = sound;
+  if( !CL_Film_Open( osPath, fileName, afd.width, afd.height, afd.frameRate, sound ? dma.speed : 0 ) )
+  {
+    FS_HomeRemove( fileName );
+    return qfalse;
+  }
+  Q_strncpyz( afd.fileName, fileName, sizeof( afd.fileName ) );
+  afd.film = qtrue;
+  afd.live = (qboolean)!clc.demoplaying;
+  afd.startTime = Sys_Milliseconds( );
+  afd.index = -1;
+  afd.fileOpen = qtrue;
+  Con_ClearNotify( );            // the lines at the top aren't part of the picture
+  return qtrue;
+}
+
+/*
+===============
 CL_OpenAVIForWriting
 
 Creates an AVI file and gets it into a state where
@@ -336,6 +441,9 @@ qboolean CL_OpenAVIForWriting( const char *fileName )
 {
   if( afd.fileOpen )
     return qfalse;
+
+  if( strlen( fileName ) > 4 && !Q_stricmp( fileName + strlen( fileName ) - 4, ".mp4" ) )
+    return CL_OpenFilm( fileName );
 
   Com_Memset( &afd, 0, sizeof( aviFileData_t ) );
 
@@ -482,6 +590,13 @@ void CL_WriteAVIVideoFrame( const byte *imageBuffer, int size )
   if( !afd.fileOpen )
     return;
 
+  if( afd.film )
+  {
+    CL_Film_Picture( afd.live ? afd.asked : afd.numVideoFrames );
+    afd.numVideoFrames++;
+    return;
+  }
+
   // Chunk header + contents + padding
   if( CL_CheckFileSize( 8 + size + 2 ) )
     return;
@@ -529,6 +644,31 @@ void CL_WriteAVIAudioFrame( const byte *pcmBuffer, int size )
 
   if( !afd.fileOpen )
     return;
+
+  if( afd.film )
+  {
+    int pairs = size / 4;
+
+    // live, the sound card has a clock of its own, and a hitch loses some: kept within a fifth of a
+    // second of the picture
+    if( afd.live )
+    {
+      const int due = (int)( ( Sys_Milliseconds( ) - afd.startTime ) * (int64_t)afd.a.rate / 1000 );
+
+      if( due - ( afd.soundPairs + pairs ) > afd.a.rate / 5 )
+      {
+        const int gap = due - ( afd.soundPairs + pairs );
+
+        CL_Film_Sound( NULL, gap );
+        afd.soundPairs += gap;
+      }
+      else if( afd.soundPairs - due > afd.a.rate / 5 )
+        return;
+    }
+    CL_Film_Sound( (const short *)pcmBuffer, pairs );
+    afd.soundPairs += pairs;
+    return;
+  }
 
   // Chunk header + contents + padding
   if( CL_CheckFileSize( 8 + bytesInBuffer + size + 2 ) )
@@ -591,6 +731,24 @@ void CL_TakeVideoFrame( void )
   if( !afd.fileOpen )
     return;
 
+  // the pictures as they are, encoded elsewhere
+  if( afd.film )
+  {
+    if( CL_Film_Failed( ) )
+      CL_CloseAVILater( );
+    else
+    {
+      byte *buffer = CL_Film_Buffer( (qboolean)!afd.live );
+
+      if( buffer )
+      {
+        afd.asked = afd.index;
+        re->TakeVideoFrame( afd.width, afd.height, buffer, NULL, (qboolean)2 );
+      }
+    }
+    return;
+  }
+
   re->TakeVideoFrame( afd.width, afd.height,
       afd.cBuffer, afd.eBuffer, afd.motionJpeg );
 }
@@ -638,6 +796,12 @@ qboolean CL_CloseAVI( void )
     return qfalse;
 
   afd.fileOpen = qfalse;
+
+  if( afd.film )
+  {
+    CL_Film_Close( );
+    return qtrue;
+  }
 
   FS_Seek( afd.idxF, 4, FS_SEEK_SET );
   bufIndex = 0;

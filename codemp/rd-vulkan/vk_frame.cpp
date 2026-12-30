@@ -871,7 +871,50 @@ static qboolean is_bgr( VkFormat format ) {
     }
 }
 
+// OpenJK-rpmod: a video's pictures are read many times a second: where they're read to is kept
+static struct {
+    VkImage         image;
+    VkDeviceMemory  memory;
+    uint32_t        width, height;
+    VkFormat        format;
+    qboolean        invalidate;
+} vk_film;
+
+void vk_read_film_free( void )
+{
+    if ( vk_film.image != VK_NULL_HANDLE ) {
+        qvkDestroyImage( vk.device, vk_film.image, VK_NULL_HANDLE );
+        VK_FREE_MEMORY( vk.device, vk_film.memory );
+    }
+    Com_Memset( &vk_film, 0, sizeof( vk_film ) );
+}
+
+static void vk_read_pixels_to( byte *buffer, uint32_t width, uint32_t height, qboolean film );
+
 void vk_read_pixels( byte *buffer, uint32_t width, uint32_t height )
+{
+    vk_read_pixels_to( buffer, width, height, qfalse );
+}
+
+qboolean vk_read_film( byte *buffer, uint32_t width, uint32_t height )
+{
+    vk_read_pixels_to( buffer, width, height, qtrue );
+    if ( vk.capture_format == VK_FORMAT_B4G4R4A4_UNORM_PACK16 || vk.capture_format == VK_FORMAT_R16G16B16A16_UNORM ) {
+        // came as 24 bits: spread out, from the end
+        for ( int i = width * height - 1; i >= 0; i-- ) {
+            const byte r = buffer[i * 3], g = buffer[i * 3 + 1], b = buffer[i * 3 + 2];
+
+            buffer[i * 4] = r;
+            buffer[i * 4 + 1] = g;
+            buffer[i * 4 + 2] = b;
+            buffer[i * 4 + 3] = 255;
+        }
+        return qfalse;
+    }
+    return is_bgr( vk.capture_format );
+}
+
+static void vk_read_pixels_to( byte *buffer, uint32_t width, uint32_t height, qboolean film )
 {
     VkCommandBuffer command_buffer;
     VkDeviceMemory memory;
@@ -936,6 +979,14 @@ void vk_read_pixels( byte *buffer, uint32_t width, uint32_t height )
     desc.pQueueFamilyIndices = NULL;
     desc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
+    if ( film && vk_film.image != VK_NULL_HANDLE && vk_film.width == width && vk_film.height == height && vk_film.format == vk.capture_format ) {
+        dstImage = vk_film.image;
+        memory = vk_film.memory;
+        invalidate_ptr = vk_film.invalidate;
+    }
+    else {
+    if ( film )
+        vk_read_film_free();
     VK_CHECK(qvkCreateImage(vk.device, &desc, NULL, &dstImage));
 
     qvkGetImageMemoryRequirements(vk.device, dstImage, &memory_requirements);
@@ -971,6 +1022,15 @@ void vk_read_pixels( byte *buffer, uint32_t width, uint32_t height )
 
     VK_ALLOCATE_MEMORY_CHECK(vk.device, &alloc_info, &memory, "read pixels");
     VK_CHECK( qvkBindImageMemory( vk.device, dstImage, memory, 0 ) );
+    if ( film ) {
+        vk_film.image = dstImage;
+        vk_film.memory = memory;
+        vk_film.width = width;
+        vk_film.height = height;
+        vk_film.format = vk.capture_format;
+        vk_film.invalidate = invalidate_ptr;
+    }
+    }
 
     command_buffer = vk_begin_command_buffer();
 
@@ -1058,6 +1118,12 @@ void vk_read_pixels( byte *buffer, uint32_t width, uint32_t height )
         default: pixel_width = 4; break;
     }
 
+    if ( film && pixel_width == 4 ) {
+        for ( i = 0; i < height; i++, data += layout.rowPitch )
+            Com_Memcpy( buffer + (size_t)width * 4 * ( height - 1 - i ), data, width * 4 );
+        height = 0;     // that's all of it
+    }
+
     buffer_ptr = buffer + width * (height - 1) * 3;
     for (i = 0; i < height; i++) {
         switch (pixel_width) {
@@ -1102,8 +1168,13 @@ void vk_read_pixels( byte *buffer, uint32_t width, uint32_t height )
         }
     }
 
-    qvkDestroyImage( vk.device, dstImage, VK_NULL_HANDLE );
-    VK_FREE_MEMORY( vk.device, memory );
+    if ( film ) {
+        qvkUnmapMemory( vk.device, memory );
+    }
+    else {
+        qvkDestroyImage( vk.device, dstImage, VK_NULL_HANDLE );
+        VK_FREE_MEMORY( vk.device, memory );
+    }
 
     // restore previous layout
     if ( srcImageLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ) {

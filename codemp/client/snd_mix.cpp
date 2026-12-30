@@ -176,7 +176,8 @@ void S_TransferStereo16 (unsigned long *pbuf, int endtime)
 		snd_p += snd_linear_count;
 		ls_paintedtime += (snd_linear_count>>1);
 
-		if( CL_VideoRecording( ) )
+		// live, what's mixed ahead is mixed again next frame: S_FilmSound takes it once it's final
+		if( CL_VideoRecording( ) && !CL_VideoLive( ) )
 		{
 			if ( cls.state == CA_ACTIVE || cl_forceavidemo->integer) {
 				CL_WriteAVIAudioFrame( (byte *)snd_out, snd_linear_count << 1 );

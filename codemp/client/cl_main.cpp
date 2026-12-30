@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "cl_film.h"
 
 #include <limits.h>
 #include "ghoul2/G2.h"
@@ -67,6 +68,8 @@ cvar_t	*cl_shownet;
 cvar_t	*cl_showSend;
 cvar_t	*cl_timedemo;
 cvar_t	*cl_aviFrameRate;
+cvar_t	*cl_videoFormat;
+cvar_t	*cl_videoFps;
 cvar_t	*cl_aviMotionJpeg;
 cvar_t	*cl_avi2GBLimit;
 cvar_t	*cl_forceavidemo;
@@ -2389,10 +2392,15 @@ void CL_Frame ( int msec ) {
 		UIVM_SetActiveMenu( UIMENU_MAIN );
 	}
 
-	// if recording an avi, lock to a fixed fps
-	if ( CL_VideoRecording( ) && cl_aviFrameRate->integer && msec) {
+	com_filming = CL_VideoRecording( );
+	CL_Film_Frame( );
+	// on a server its time goes on whatever we do: the clock is left alone, and a picture taken when
+	// one's due. In a demo (or an avi), lock to a fixed fps
+	if ( CL_VideoLive( ) ) {
+		takeVideoFrame = (qboolean)( cls.state == CA_ACTIVE && CL_VideoDue( ) );
+	} else if ( CL_VideoRecording( ) && CL_VideoFps( ) && msec) {
 		if ( cls.state == CA_ACTIVE || cl_forceavidemo->integer) {
-			float fps = Q_min(cl_aviFrameRate->value * com_timescale->value, 1000.0f);
+			float fps = Q_min(CL_VideoFps( ) * com_timescale->value, 1000.0f);
 			float frameDuration = Q_max(1000.0f / fps, 1.0f) + clc.aviVideoFrameRemainder;
 			takeVideoFrame = qtrue;
 
@@ -2470,7 +2478,7 @@ void CL_Frame ( int msec ) {
 	CL_RenderMenu_Frame();
 	// the sound on with the window out of focus: when asked, and always while a cinematic plays,
 	// or its sound would fall behind its picture
-	SNDDMA_KeepActive( (qboolean)( s_backgroundAudio->integer || CIN_PlayingWithSound() ) );
+	SNDDMA_KeepActive( (qboolean)( s_backgroundAudio->integer || CL_VideoRecording() || CIN_PlayingWithSound() ) );
 	// what you're playing, on your Discord profile
 	CL_Discord_Frame();
 
@@ -2909,7 +2917,7 @@ void CL_VideoFilename( char *buf, int bufSize ) {
 	time( &rawtime );
 	strftime( timeStr, sizeof( timeStr ), "%Y-%m-%d_%H-%M-%S", localtime( &rawtime ) ); // or gmtime
 
-	Com_sprintf( buf, bufSize, "videos/video%s.avi", timeStr );
+	Com_sprintf( buf, bufSize, "videos/video%s.%s", timeStr, CL_VideoExtension() );
 }
 
 /*
@@ -2924,16 +2932,21 @@ void CL_Video_f( void )
 {
 	char  filename[ MAX_OSPATH ];
 
-	if( !clc.demoplaying )
+	if( CL_VideoRecording( ) )
 	{
-		Com_Printf( "The video command can only be used when playing back demos\n" );
+		Com_Printf( "A video is being made: /stopvideo ends it\n" );
+		return;
+	}
+	if( !clc.demoplaying && ( cls.state != CA_ACTIVE || !Q_stricmp( CL_VideoExtension(), "avi" ) ) )
+	{
+		Com_Printf( "/video records a demo, or what you see on a server (as mp4: cl_videoFormat)\n" );
 		return;
 	}
 
 	if( Cmd_Argc( ) == 2 )
 	{
 		// explicit filename
-		Com_sprintf( filename, MAX_OSPATH, "videos/%s.avi", Cmd_Argv( 1 ) );
+		Com_sprintf( filename, MAX_OSPATH, "videos/%s.%s", Cmd_Argv( 1 ), CL_VideoExtension() );
 	}
 	else
 	{
@@ -2945,7 +2958,10 @@ void CL_Video_f( void )
  		}
 	}
 
-	CL_OpenAVIForWriting( filename );
+	if( CL_OpenAVIForWriting( filename ) ) {
+		Com_Printf( "Recording %s: /stopvideo ends it\n", filename );
+		Con_ClearNotify();
+	}
 }
 
 /*
@@ -3134,6 +3150,8 @@ void CL_Init( void ) {
 
 	cl_timedemo = Cvar_Get ("timedemo", "0", 0);
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
+	cl_videoFormat = Cvar_Get ("cl_videoFormat", "mp4", CVAR_ARCHIVE_ND, "What videos are made as: mp4 (H.264 with sound, made while the game goes on), or avi as before" );
+	cl_videoFps = Cvar_Get ("cl_videoFps", "60", CVAR_ARCHIVE_ND, "Pictures a second in an mp4 video, 10 to 240" );
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
 	cl_avi2GBLimit = Cvar_Get ("cl_avi2GBLimit", "1", CVAR_ARCHIVE );
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
@@ -3281,8 +3299,8 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("fs_referencedList", CL_ReferencedPK3List_f, "Lists referenced pak files" );
 	Cmd_AddCommand ("model", CL_SetModel_f, "Set the player model" );
 	Cmd_AddCommand ("forcepowers", CL_SetForcePowers_f );
-	Cmd_AddCommand ("video", CL_Video_f, "Record demo to avi" );
-	Cmd_AddCommand ("stopvideo", CL_StopVideo_f, "Stop avi recording" );
+	Cmd_AddCommand ("video", CL_Video_f, "Record a demo, or what you see on a server, to videos/ (cl_videoFormat, cl_videoFps)" );
+	Cmd_AddCommand ("stopvideo", CL_StopVideo_f, "Stop recording a video" );
 
 	CL_InitRef();
 
@@ -3341,6 +3359,7 @@ void CL_Shutdown( void ) {
 	Cmd_RemoveCommand ("csusage");
 	CL_RpHooks_Shutdown();
 	CL_SkyComposer_Shutdown();
+	CL_Film_Shutdown();
 	CL_PhotoMode_Shutdown();
 	Cmd_RemoveCommand( "toolaccess" );
 	CL_Update_Shutdown();

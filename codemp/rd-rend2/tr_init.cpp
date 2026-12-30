@@ -1099,6 +1099,24 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	cmd = (const videoFrameCommand_t *)data;
 
+	// OpenJK-rpmod: for cl_film.cpp, as it is: 32 bits a pixel, the bottom line first, then whether
+	// blue is first and the gamma (256 bytes) it still wants. All done with on its own thread
+	if(cmd->motionJpeg == 2)
+	{
+		const int	size = cmd->width * cmd->height * 4;
+		byte		*after = cmd->captureBuffer + size;
+		int			i;
+
+		qglReadPixels(0, 0, cmd->width, cmd->height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, cmd->captureBuffer);
+		after[0] = 1;
+		for(i = 0; i < 256; i++)
+			after[1 + i] = (byte)i;
+		if(glConfig.deviceSupportsGamma)
+			R_GammaCorrect(after + 1, 256);
+		ri.CL_WriteAVIVideoFrame(cmd->captureBuffer, size + 257);
+		return (const void *)(cmd + 1);
+	}
+
 	qglGetIntegerv(GL_PACK_ALIGNMENT, &packAlign);
 
 	linelen = cmd->width * 3;

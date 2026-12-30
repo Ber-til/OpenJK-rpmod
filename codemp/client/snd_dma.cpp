@@ -2961,9 +2961,9 @@ void S_GetSoundtime(void)
 
 	fullsamples = dma.samples / dma.channels;
 
-	if( CL_VideoRecording( ) )
+	if( CL_VideoRecording( ) && !CL_VideoLive( ) )
 	{
-		float fps = Q_min(cl_aviFrameRate->value, 1000.0f);
+		float fps = Q_min((float)CL_VideoFps( ), 1000.0f);
 		float frameDuration = Q_max(dma.speed / fps, 1.0f) + clc.aviSoundFrameRemainder;
 		int msec = (int)frameDuration;
 		s_soundtime += msec;
@@ -3005,6 +3005,29 @@ void S_GetSoundtime(void)
 	}
 }
 
+
+// a video made by the game's clock (CL_VideoLive): the sound up to where mixing starts over this
+// frame, which nothing changes any more, straight from the buffer the sound card plays
+static void S_FilmSound( void ) {
+	static int	next = -1;
+	const int	pairs = dma.samples >> 1;		// a power of two
+
+	if ( !CL_VideoLive() || dma.samplebits != 16 || dma.channels != 2 ) {
+		next = -1;
+		return;
+	}
+	if ( next < 0 || next > s_paintedtime )		// just started, or the clock was wound back
+		next = s_paintedtime;
+	if ( s_paintedtime - next > pairs )
+		next = s_paintedtime - pairs;
+	while ( next < s_paintedtime ) {
+		const int at = next & ( pairs - 1 );
+		const int count = Q_min( s_paintedtime - next, pairs - at );
+
+		CL_WriteAVIAudioFrame( dma.buffer + at * 4, count * 4 );
+		next += count;
+	}
+}
 
 void S_Update_(void) {
 	unsigned        endtime;
@@ -3237,6 +3260,7 @@ void S_Update_(void) {
 #endif
 		// Updates s_soundtime
 		S_GetSoundtime();
+		S_FilmSound();
 
 		const unsigned s_oldpaintedtime = s_paintedtime;
 

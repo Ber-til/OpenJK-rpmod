@@ -432,6 +432,8 @@ extern	cvar_t	*m_filter;
 
 extern	cvar_t	*cl_timedemo;
 extern	cvar_t	*cl_aviFrameRate;
+extern	cvar_t	*cl_videoFormat;
+extern	cvar_t	*cl_videoFps;
 extern	cvar_t	*cl_aviMotionJpeg;
 extern	cvar_t	*cl_avi2GBLimit;
 
@@ -1728,3 +1730,7 @@ qboolean CL_CloseAVI( void );
 void CL_CloseAVILater( void );
 qboolean CL_CloseAVIDue( void );
 qboolean CL_VideoRecording( void );
+int CL_VideoFps( void );				// of the one being made, or the next
+const char *CL_VideoExtension( void );	// "mp4", or "avi" (cl_videoFormat)
+qboolean CL_VideoLive( void );			// made on a server, by the game's clock
+qboolean CL_VideoDue( void );			// live: another picture now

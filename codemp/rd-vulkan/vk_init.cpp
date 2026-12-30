@@ -657,6 +657,7 @@ void vk_shutdown( void )
 	qvkDestroyCommandPool(vk.device, vk.command_pool, NULL);
 
 	vk_rpmod_shutdown(); // OpenJK-rpmod
+	vk_read_film_free();
 	qvkDestroyDescriptorPool(vk.device, vk.descriptor_pool, NULL);
 
 	qvkDestroyDescriptorSetLayout(vk.device, vk.set_layout_sampler, NULL);

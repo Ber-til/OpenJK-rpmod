@@ -800,6 +800,7 @@ void	Com_LoadTimes_Add( const char *name, long long start );	// adds Com_LoadTim
 void	Com_LoadTimes_Print( void );				// the map is loaded: prints the table, if asked for
 extern	cvar_t	*com_timescale;
 extern	cvar_t	*com_sv_running;
+extern	qboolean	com_filming;		// a video being made (cl_avi.cpp)
 extern	cvar_t	*com_cl_running;
 extern	cvar_t	*com_version;
 extern	cvar_t	*com_buildScript;		// for building release pak files
