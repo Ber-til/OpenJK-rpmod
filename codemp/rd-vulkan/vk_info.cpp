@@ -379,7 +379,7 @@ static void GfxInfo ( void )
     else
     {
         mode = ri.Cvar_VariableIntegerValue( "r_mode" );
-        fs = fsstrings[0];
+        fs = ri.Cvar_VariableIntegerValue( "r_fullscreen" ) == 2 ? "borderless" : fsstrings[0];
     }
 
     if ( glConfig.vidWidth != gls.windowWidth || glConfig.vidHeight != gls.windowHeight )

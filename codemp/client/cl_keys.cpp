@@ -1595,7 +1595,17 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 	if ( cl_allowAltEnter->integer && kg.keys[A_ALT].down && key == A_ENTER )
 	{
-		Cvar_SetValue( "r_fullscreen", !Cvar_VariableIntegerValue( "r_fullscreen" ) );
+		static int whole = 1;	// what a window goes to: what it came from, full screen or borderless (2)
+		const int now = Cvar_VariableIntegerValue( "r_fullscreen" );
+
+		if ( now )
+			whole = now;
+		Cvar_SetValue( "r_fullscreen", now ? 0 : whole );
+		if ( whole == 2 ) {
+			// the picture's size changes too. The keys' release is lost with the window
+			Key_ClearStates();
+			Cbuf_AddText( "vid_restart\n" );
+		}
 		return;
 	}
 

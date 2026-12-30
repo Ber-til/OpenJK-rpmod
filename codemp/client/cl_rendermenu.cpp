@@ -1473,6 +1473,35 @@ static const char *LV_Patch( const char *filename, const char *text, int *length
 	return patched.c_str();
 }
 
+// JKA's own Full Screen row, off or on, made three: a window, borderless (r_fullscreen 2), full screen
+static const char *FS_Patch( const char *filename, const char *text, int *length ) {
+	static std::string patched;
+	const char *base = COM_SkipPath( (char *)filename );
+	std::string s( text, *length );
+	std::vector<rmItem_t> items;
+	const rmItem_t *row;
+
+	if ( Q_stricmp( base, "setup.menu" ) && Q_stricmp( base, "ingame_setup.menu" ) )
+		return NULL;
+	RM_Items( s, items );
+	row = RM_Item( items, "fullscreen" );
+	if ( !row )
+		return NULL;
+
+	std::string item = s.substr( row->start, row->end - row->start );
+	const size_t cvar = RM_FindWord( item, "cvar", 0 );
+
+	if ( cvar == RM_NONE || Q_stricmp( RM_Token( item, cvar + 4, NULL ).c_str(), "ui_r_fullscreen" ) )
+		return NULL;
+	RM_SetValue( item, "text", RM_Quote( "Display Mode:" ) );
+	RM_SetValue( item, "descText", RM_Quote( "Borderless covers the monitor at the desktop's resolution, whatever the video mode, and other windows can go over it" ) );
+	RM_ReplaceBlock( item, "cvarFloatList", "cvarFloatList { \"Window\" 0 \"Borderless\" 2 \"Full Screen\" 1 }" );
+	s.replace( row->start, row->end - row->start, item );
+	patched.swap( s );
+	*length = (int)patched.size();
+	return patched.c_str();
+}
+
 // every menu read goes by here: the in-game menu, Exit's, or the Setup menus
 static const char *MP_Patch( const char *filename, const char *text, int *length ) {
 	const char *base = COM_SkipPath( (char *)filename );
@@ -1481,7 +1510,11 @@ static const char *MP_Patch( const char *filename, const char *text, int *length
 		return IM_Patch( filename, text, length );
 	if ( !Q_stricmp( base, "ingame_leave.menu" ) && Q_stristr( filename, "jamp" ) )
 		return LV_Patch( filename, text, length );
-	return RM_Patch( filename, text, length );
+
+	const char *display = FS_Patch( filename, text, length );
+	const char *renderer = RM_Patch( filename, display ? display : text, length );
+
+	return renderer ? renderer : display;
 }
 
 /*

@@ -48,6 +48,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Toggle Crouch](#toggle-crouch)
 - [Wall Stick](#wall-stick)
 - [3D Sound](#3d-sound)
+- [Borderless Full Screen](#borderless-full-screen)
 - [Background Audio](#background-audio)
 - [Console Settings](#console-settings)
 - [Model Safeguards](#model-safeguards)
@@ -1048,6 +1049,17 @@ Stay on a wall you grabbed while you chat.
 ## 3D Sound
 
 **EAX** in the sound settings (`s_UseOpenAL 1`, then restart the game) plays sound through OpenAL Soft, which comes with the client: 3D sound with each map's own echo and reverb, on any sound card, on your own maps and on servers. Off by default. Without `OpenALSoft.x86.dll` beside the game, or a sound device for it, the game's own mixer plays instead. Recording a video with sound needs it off.
+
+## Borderless Full Screen
+
+The game over the whole monitor, as easy to leave as a window.
+
+- **Display Mode** in Setup's video settings: **Window**, **Borderless** or **Full Screen**
+- Borderless always has the desktop's own resolution, whatever the video mode or the custom width and height
+- Alt+Tab is instant, the game stays in view while you do something on another monitor, and other windows can go over it. With the console open the mouse can leave it, as in a window
+- It covers the monitor the game is on; `r_borderlessMonitor 1`, `2`... picks one
+- Alt+Enter goes between a window and borderless, or full screen, whichever you had
+- In the console: `r_fullscreen 2`, then `vid_restart`
 
 ## Background Audio
 

@@ -45,7 +45,8 @@ enum {
 	PF_PITCH	= 16,		// m_pitch's sign
 	PF_CUSTOM	= 32,		// only with the custom video mode (r_mode -1)
 	PF_VULKAN	= 64,		// the renderer page's: with Vulkan picked
-	PF_POSTFX	= 128		// and Post Effects on
+	PF_POSTFX	= 128,		// and Post Effects on
+	PF_SIZED	= 256		// not in borderless (r_fullscreen 2), always the desktop's size
 };
 
 typedef struct {
@@ -66,12 +67,12 @@ typedef struct {
 #define TERM						{ PR_CHOICE, NULL, NULL, NULL, NULL, 0, 0, 0 }
 
 static const prDef_t prVideo[] = {
+	{ PR_CHOICE, NULL, "Display Mode", "r_fullscreen", "Window|0|Borderless|2|@MENUS_FULL_SCREEN=Full Screen|1", 0, 0, PF_VIDEO },
 	{ PR_CHOICE, "MENUS_VIDEO_MODE", "Video Mode", "r_mode", "640 x 480|3|800 x 600|4|1024 x 768|6|1152 x 864|7|1280 x 1024|8|"
-		"1600 x 1200|9|2048 x 1536|10|2400 x 600|12|Desktop|-2|@MENUS_CUSTOM=Custom|-1", 0, 0, PF_VIDEO },
-	{ PR_FIELD, "RPMOD_CUSTOM_WIDTH", "Custom width", "r_customWidth", NULL, 0, 0, PF_VIDEO | PF_CUSTOM },
-	{ PR_FIELD, "RPMOD_CUSTOM_HEIGHT", "Custom height", "r_customHeight", NULL, 0, 0, PF_VIDEO | PF_CUSTOM },
+		"1600 x 1200|9|2048 x 1536|10|2400 x 600|12|Desktop|-2|@MENUS_CUSTOM=Custom|-1", 0, 0, PF_VIDEO | PF_SIZED },
+	{ PR_FIELD, "RPMOD_CUSTOM_WIDTH", "Custom width", "r_customWidth", NULL, 0, 0, PF_VIDEO | PF_CUSTOM | PF_SIZED },
+	{ PR_FIELD, "RPMOD_CUSTOM_HEIGHT", "Custom height", "r_customHeight", NULL, 0, 0, PF_VIDEO | PF_CUSTOM | PF_SIZED },
 	{ PR_CHOICE, "MENUS_COLOR_DEPTH", "Color Depth", "r_colorbits", "@MENUS_DEFAULT=Default|0|@MENUS_16_BIT=16 bit|16|@MENUS_32_BIT=32 bit|32", 0, 0, PF_VIDEO },
-	{ PR_CHOICE, "MENUS_FULL_SCREEN", "Full Screen", "r_fullscreen", ONOFF, 0, 0, PF_VIDEO },
 	{ PR_CHOICE, "MENUS_GEOMETRIC_DETAIL", "Geometric Detail", "r_lodbias", "@MENUS_LOW=Low|2|@MENUS_MEDIUM=Medium|1|@MENUS_HIGH=High|0", 0, 0, PF_VIDEO },
 	{ PR_CHOICE, "MENUS_TEXTURE_DETAIL", "Texture Detail", "r_picmip", "@MENUS_LOW=Low|3|@MENUS_MEDIUM=Medium|2|@MENUS_HIGH=High|1|@MENUS_VERY_HIGH=Very High|0", 0, 0, PF_VIDEO },
 	{ PR_CHOICE, "MENUS_TEXTURE_QUALITY", "Texture Quality", "r_texturebits", "@MENUS_DEFAULT=Default|0|@MENUS_16_BIT=16 bit|16|@MENUS_32_BIT=32 bit|32", 0, 0, PF_VIDEO },
@@ -573,6 +574,7 @@ static void PR_BuildRows( void ) {
 // the rows shown now: the custom size with the custom mode; Vulkan's with Vulkan picked
 static void PR_BuildShown( void ) {
 	const qboolean custom = (qboolean)( atoi( PR_Get( "r_mode" ) ) == -1 );
+	const qboolean borderless = (qboolean)( atoi( PR_Get( "r_fullscreen" ) ) == 2 );
 	const qboolean vulkan = (qboolean)!Q_stricmp( Cvar_VariableString( "ui_rd_renderer" ), "rd-vulkan" );
 	const qboolean postfx = (qboolean)( vulkan && Cvar_VariableIntegerValue( "ui_rd_fbo" ) );
 
@@ -581,6 +583,8 @@ static void PR_BuildShown( void ) {
 		const int f = pr.rows[i].flags;
 
 		if ( ( f & PF_CUSTOM ) && !custom )
+			continue;
+		if ( ( f & PF_SIZED ) && borderless )
 			continue;
 		if ( ( f & PF_VULKAN ) && !vulkan )
 			continue;

@@ -437,6 +437,14 @@ static void IN_GobbleMotionEvents( void )
 		Com_Printf( "IN_GobbleMotionEvents failed: %s\n", SDL_GetError( ) );
 }
 
+// full screen proper: borderless (r_fullscreen 2) is a window to the mouse
+static bool IN_WholeScreen( void )
+{
+	const int fullscreen = Cvar_VariableIntegerValue( "r_fullscreen" );
+
+	return fullscreen && fullscreen != 2;
+}
+
 /*
 ===============
 IN_ActivateMouse
@@ -456,7 +464,7 @@ static void IN_ActivateMouse( void )
 	}
 
 	// in_nograb makes no sense in fullscreen mode
-	if( !Cvar_VariableIntegerValue("r_fullscreen") )
+	if( !IN_WholeScreen() )
 	{
 		if( in_nograb->modified || !mouseActive )
 		{
@@ -487,7 +495,7 @@ static void IN_DeactivateMouse( void )
 
 	// Always show the cursor when the mouse is disabled,
 	// but not when fullscreen
-	if( !Cvar_VariableIntegerValue("r_fullscreen") )
+	if( !IN_WholeScreen() )
 		SDL_ShowCursor( 1 );
 
 	if( !mouseAvailable )
@@ -641,7 +649,7 @@ static void IN_MouseReport( const char *why ) {
 
 // the fence put back: SDL's lock and relative mode again, and on Windows the clip and the cursor in the middle
 static void IN_Refence( void ) {
-	if ( !mouseActive || !SDL_window || ( in_nograb && in_nograb->integer && !Cvar_VariableIntegerValue( "r_fullscreen" ) ) )
+	if ( !mouseActive || !SDL_window || ( in_nograb && in_nograb->integer && !IN_WholeScreen() ) )
 		return;
 	SDL_SetWindowGrab( SDL_window, SDL_FALSE );
 	SDL_SetRelativeMouseMode( SDL_FALSE );
