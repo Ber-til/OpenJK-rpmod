@@ -342,7 +342,7 @@ The console commands, keys and settings this client adds. What each feature does
 
 ## Settings
 
-- `+headlook` (held, e.g. `/bind alt +headlook`) turns only your head with the mouse or arrow keys, seen by others with the client; `cl_headLookView 0|1|2` whether your view turns with it (never, first person, always)
+- `+headlook` (held, e.g. `/bind alt +headlook`) turns only your head with the mouse or arrow keys, seen by others with the client; tapped twice, your head stays turned until the next press; `cl_headLookView 0|1|2` whether your view turns with it (never, first person, always)
 - `cl_lookLean <0-4>` how far players lean back and forward with their look (2; 1 as the game does it)
 - `r_spriteLights <0-4>` how much a saber's or a fire's light reaches the map's grass and bushes (surface sprites), with the Vulkan renderer (0.7; 0 none)
 - `r_maxChunks <n>` how many debris pieces (a burnt body's, a broken crate's) are drawn at once (96; 0 draws all), in both renderers

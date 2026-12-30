@@ -1028,6 +1028,7 @@ Players look with their whole body, and you can look with your head alone.
 
 - **Leaning with the look**: looking up, a player leans back; looking down, forward over the waist, not only with the head (as MBII's do). `cl_lookLean` sets how much: 2 by default, 1 as the game does it, 0 to 4. Everyone you see leans so, on your screen
 - **Head only** (`+headlook`, e.g. `/bind alt +headlook`): held, the mouse (or the arrow keys) turns your head, up to 75° to either side and 50° up or down, and your body stays as it faces; let go and it turns back. Your view turns with it in first person; in third person the camera stays and you watch your character look round (`cl_headLookView`: 0 never, 1 in first person, 2 always)
+  - **Keep it there**: tap `+headlook` twice (turn your head, let go and press again right away) and your head stays as you turned it, e.g. to stare at someone while you type. While the second press is held you can still turn it. The next press lets it go. It keeps its angle from your body, so it turns along when your body does
 - Others with the client see your head turn, sent through C1B3R a few times a second while it's turned
 
 ## Toggle Crouch

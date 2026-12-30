@@ -19,7 +19,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 // cl_headlook.cpp -- +headlook: held, the mouse turns your head and your view, your body staying as it
-// faces; let go, they come back to it. Others with the client see your head turn: it's sent through
+// faces; let go, they come back to it. Pressed again right after (a double tap), your head stays as it
+// was turned, for a stare that lasts while you type; the next press lets it go. Others with the client see your head turn: it's sent through
 // C1B3R as cmd:head/<client>/<yaw>/<pitch> a few times a second while it's turned, and added to your
 // body's neck and head (cervical, cranium) on their screens, as the game sets them. Each body is
 // known by where it was drawn the frame before (CL_BodyOwner).
@@ -37,11 +38,17 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define HL_SEND_MS			200			// sent at most this often while it changes
 #define HL_SEND_STEP		1.5f		// and only when it's moved this much
 #define HL_STALE_MS			3000		// someone's head heard nothing of this long goes back
+#define HL_AGAIN_MS			1200		// so one kept still is sent again this often
+#define HL_DOUBLE_MS		300			// pressed again this soon after letting go: a double tap
 #define HL_MAX_BODIES		64
 #define HL_NEAR				64.0f
 
 static struct {
 	qboolean	held;
+	qboolean	kept;				// stays turned once let go
+	int			upTime;				// let go last, and how it was turned then
+	float		upYaw, upPitch;
+	float		moreYaw, morePitch;	// on its way back to that, after a double tap
 	float		yaw, pitch;			// yours, from the body's way
 	float		sentYaw, sentPitch;
 	int			sentTime;
@@ -67,11 +74,24 @@ static struct {
 static cvar_t *cl_headLookView;
 
 static void HL_Down_f( void ) {
+	if ( hl.held )
+		return;
 	hl.held = qtrue;
+	// a double tap keeps it as it was when first let go (it has begun to turn back since); any other
+	// press ends that
+	hl.kept = (qboolean)( hl.upTime && cls.realtime - hl.upTime <= HL_DOUBLE_MS );
+	hl.moreYaw = hl.kept ? hl.upYaw - hl.yaw : 0.0f;
+	hl.morePitch = hl.kept ? hl.upPitch - hl.pitch : 0.0f;
 }
 
 static void HL_Up_f( void ) {
+	if ( !hl.held )
+		return;
 	hl.held = qfalse;
+	// the second tap done: the next press starts afresh
+	hl.upTime = hl.kept ? 0 : cls.realtime;
+	hl.upYaw = hl.yaw;
+	hl.upPitch = hl.pitch;
 }
 
 qboolean CL_HeadLook_Held( void ) {
@@ -98,7 +118,7 @@ static void HL_Send( void ) {
 		return;
 	if ( cls.realtime - hl.sentTime < HL_SEND_MS )
 		return;
-	if ( !straight && fabsf( hl.yaw - hl.sentYaw ) < HL_SEND_STEP && fabsf( hl.pitch - hl.sentPitch ) < HL_SEND_STEP )
+	if ( !straight && cls.realtime - hl.sentTime < HL_AGAIN_MS && fabsf( hl.yaw - hl.sentYaw ) < HL_SEND_STEP && fabsf( hl.pitch - hl.sentPitch ) < HL_SEND_STEP )
 		return;
 	hl.sentTime = cls.realtime;
 	hl.sentYaw = hl.yaw;
@@ -113,7 +133,16 @@ void CL_HeadLook_Frame( void ) {
 	hl.lastTime = cls.realtime;
 	if ( cls.state != CA_ACTIVE )
 		return;
-	if ( !CL_HeadLook_Held() ) {
+	// dead, or watching someone else: nothing to keep
+	if ( hl.kept && ( cl.snap.ps.stats[STAT_HEALTH] <= 0 || cl.snap.ps.pm_type == PM_SPECTATOR || ( cl.snap.ps.pm_flags & PMF_FOLLOW ) ) )
+		hl.kept = qfalse;
+	if ( hl.kept ) {
+		const float yaw = HL_Ease( hl.moreYaw, 0.0f, HL_FOLLOW_RATE, dt ), pitch = HL_Ease( hl.morePitch, 0.0f, HL_FOLLOW_RATE, dt );
+
+		CL_HeadLook_Turn( hl.moreYaw - yaw, hl.morePitch - pitch );
+		hl.moreYaw = yaw;
+		hl.morePitch = pitch;
+	} else if ( !CL_HeadLook_Held() ) {
 		hl.yaw = HL_Ease( hl.yaw, 0.0f, HL_BACK_RATE, dt );
 		hl.pitch = HL_Ease( hl.pitch, 0.0f, HL_BACK_RATE, dt );
 	}
@@ -222,7 +251,7 @@ void CL_HeadLook_Disconnect( void ) {
 }
 
 void CL_HeadLook_Init( void ) {
-	Cmd_AddCommand( "+headlook", HL_Down_f, "Held: the mouse turns your head and view, not your body (others with the client see your head turn)" );
+	Cmd_AddCommand( "+headlook", HL_Down_f, "Held: the mouse turns your head and view, not your body (others with the client see your head turn). Tapped twice: your head stays as you turned it, until the next press" );
 	Cmd_AddCommand( "-headlook", HL_Up_f );
 	cl_headLookView = Cvar_Get( "cl_headLookView", "1", CVAR_ARCHIVE_ND, "+headlook turns your view with your head: 0 never, 1 in first person, 2 in third person too" );
 }
