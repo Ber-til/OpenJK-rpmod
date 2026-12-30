@@ -29,6 +29,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // the world and drawn as a model of their own, with the light they had. What's joined to
 // the whole map is taken a brush at a time instead: the faces lying on the brush clicked.
 // What's chosen has red, green and blue arrows to drag it along X, Y and Z.
+// Models, props, brushes and lights can move: a way to go again and again, with copies of it an
+// endless stream; there and back; spinning. From the server's time, so alike for everyone.
 // Lights: dynamic lights, their colour and reach, and a light style they can follow.
 // (Triggers moved to the world editor, cl_worlditems.cpp: zones used or walked into, kept by
 // C1B3R for everyone. Old layouts' rpm_trigger entities are skipped.)
@@ -57,7 +59,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //                                          cmd:map/clear: <map>, or another map
 // An edit is m (a model), p (a map prop), l (a light), a (a speaker), s (a light style),
 // h (a hidden brush entity) or t (surfaces given a texture: their numbers, =, the texture), then its numbers; a model's path and a style's letters come last, with
-// spaces put in so no word is long, and taken out again; v is a fog volume, f the map's fog.
+// spaces put in so no word is long, and taken out again; v is a fog volume, f the map's fog; M is
+// how the one before it moves.
 // Only what's drawn changes: walls hidden still block,
 // props moved don't, as the server knows nothing of it. Players who join later see the
 // edits once they're shared again.
@@ -215,6 +218,20 @@ typedef enum {
 	ME_ITEM_BRUSH		// a brush of ours: faces of planes, drawn as a model of its own
 } meItemKind_t;
 
+// how one of ours moves. Where it is follows from the server's time, so everyone sees it alike
+typedef enum {
+	ME_MOVE_NONE,
+	ME_MOVE_STREAM,		// its way and from the start again, with copies an endless row
+	ME_MOVE_TOFRO,		// there and back, slowing at the ends
+	ME_NUM_MOVES
+} meMove_t;
+
+#define ME_MAX_COPIES		64			// of one in a stream
+#define ME_MAX_ALLCOPIES	768			// of all of them, well inside what a scene can take
+#define ME_MAX_MOVE			65536.0f
+#define ME_MAX_SPEED		20000.0f
+#define ME_MAX_SPIN			3600.0f
+
 // a brush's shapes; one from the map's is only its planes
 typedef enum {
 	ME_SHAPE_BOX,
@@ -291,6 +308,15 @@ typedef struct {
 	unsigned	bKey;
 	int			bTime;
 	vec3_t		bMins, bMaxs;
+
+	// moving, a model, prop, brush or light (ME_ItemMoves): how, by how much, how fast (units a
+	// second) and how many of it in the stream; and spinning (degrees a second) round one of its axes
+	int			mMode;
+	vec3_t		mMove;
+	float		mSpeed;
+	int			mCopies;
+	float		mSpin;
+	int			mSpinAxis;
 } meItem_t;
 
 // a triangle of the world: its surface, which of the surface's it is, and its corners
@@ -524,12 +550,13 @@ typedef struct {
 	int			*brushSideShader;	// each plane's texture, one of bspShaders
 
 	// brushes of ours: the textures on their faces, by number; the shape Add makes; the grid moves
-	// and sizes snap to (0 none); the panel's page (0 the shape, 1 its faces); the faces picked and
+	// and sizes snap to (0 none); the panel's page (0 the shape, 1 its faces, 2 how it moves); the faces picked and
 	// whose; the texture search and the last given; the handle dragged (-1 none), from where, which
 	// way, and the brush as it was then
 	char		bShaders[ME_MAX_BSHADERS][MAX_QPATH];
 	int			numBShaders;
 	int			bAddShape, grid, bPage;
+	qboolean	motionPage;			// the Models and Lights tabs show how the chosen one moves
 	unsigned long long bFaces;
 	int			bFacesOf;
 	char		bTexSearch[MAX_QPATH], bLastTex[MAX_QPATH];
@@ -2297,7 +2324,45 @@ static meItem_t *ME_NewItem( int kind ) {
 	VectorSet( it->size, 32, 32, 32 );
 	it->bFrom = -1;
 	it->bSides = 12;
+	it->mSpeed = 128.0f;
+	it->mCopies = 1;
 	return it;
+}
+
+// what can be made to move
+static qboolean ME_KindMoves( int kind ) {
+	return (qboolean)( kind == ME_ITEM_MODEL || kind == ME_ITEM_PROP || kind == ME_ITEM_BRUSH || kind == ME_ITEM_LIGHT );
+}
+
+static qboolean ME_ItemMoves( const meItem_t *it ) {
+	return (qboolean)( ME_KindMoves( it->kind ) && ( it->mMode != ME_MOVE_NONE || it->mSpin != 0.0f ) );
+}
+
+// its motion as words, for a layout or a share: <mode> <move> <speed> <copies> <spin> <axis>
+static const char *ME_MotionText( const meItem_t *it ) {
+	static char out[128];
+
+	Com_sprintf( out, sizeof( out ), "%i %g %g %g %g %i %g %i", it->mMode, ME_Round( it->mMove[0] * 10.0f ) / 10.0f, ME_Round( it->mMove[1] * 10.0f ) / 10.0f,
+		ME_Round( it->mMove[2] * 10.0f ) / 10.0f, it->mSpeed, it->mCopies, it->mSpin, it->mSpinAxis );
+	return out;
+}
+
+static void ME_ParseMotion( meItem_t *it, const char *text ) {
+	float f[8];
+
+	if ( !ME_KindMoves( it->kind ) || sscanf( text, "%f %f %f %f %f %f %f %f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7] ) < 8 )
+		return;
+	for ( int i = 0; i < 8; i++ ) {
+		if ( !( f[i] > -1e6f && f[i] < 1e6f ) )
+			return;
+	}
+	it->mMode = f[0] >= 0.0f && f[0] < ME_NUM_MOVES ? (int)f[0] : ME_MOVE_NONE;
+	for ( int i = 0; i < 3; i++ )
+		it->mMove[i] = Com_Clamp( -ME_MAX_MOVE, ME_MAX_MOVE, f[1 + i] );
+	it->mSpeed = Com_Clamp( 1.0f, ME_MAX_SPEED, f[4] );
+	it->mCopies = Com_Clampi( 1, ME_MAX_COPIES, (int)f[5] );
+	it->mSpin = Com_Clamp( -ME_MAX_SPIN, ME_MAX_SPIN, f[6] );
+	it->mSpinAxis = Com_Clampi( 0, 2, (int)f[7] );
 }
 
 static void ME_DeleteSelected( void );
@@ -3373,6 +3438,8 @@ static int ME_SaveTo( const char *path ) {
 			if ( it->style >= 0 )
 				ME_Print( f, "style", va( "%i", it->style ) );
 		}
+		if ( ME_ItemMoves( it ) )
+			ME_Print( f, "motion", ME_MotionText( it ) );
 		FS_Printf( f, "}\n" );
 		count++;
 	}
@@ -3647,7 +3714,11 @@ static qboolean ME_LoadFrom( const char *path ) {
 				num++;
 			}
 		}
+		const int before = me.numItems;
+
 		ME_LoadEntity( kv, num );
+		if ( me.numItems > before )
+			ME_ParseMotion( &me.items[before], ME_Value( kv, num, "motion", "" ) );
 	}
 	FS_FreeFile( buf );
 	ME_RebuildHidden();
@@ -3862,7 +3933,8 @@ static const char *ME_ShareFace( const meFace_t *fc ) {
 // everything shown, to everyone: begin, the edits a hook at a time, end
 static void ME_Share( void ) {
 	char part[ME_SHARE_LEN + 1] = "";
-	static const char *edits[ME_MAX_ITEMS + MAX_LIGHT_STYLES + ME_MAX_HIDDEN + ME_MAX_FOGS + ME_MAX_TEXEDITS + ME_MAX_SHAREFACES];
+	static const char *edits[ME_MAX_ITEMS + MAX_LIGHT_STYLES + ME_MAX_HIDDEN + ME_MAX_FOGS + ME_MAX_TEXEDITS + ME_MAX_SHAREFACES + ME_MAX_ITEMS];
+	static char motionText[ME_MAX_ITEMS][128];
 	static char faceText[ME_MAX_SHAREFACES][160];
 	int numFaces = 0;
 	static char texText[ME_MAX_TEXEDITS][ME_TEX_CHUNK + ME_TEX_NAME_LEN * 2 + 16];
@@ -3887,6 +3959,11 @@ static void ME_Share( void ) {
 		if ( edit[0] ) {
 			Q_strncpyz( itemText[i], edit, sizeof( itemText[i] ) );
 			edits[numEdits++] = itemText[i];
+			// how it moves, before a brush's faces; a client that doesn't know it leaves it still
+			if ( ME_ItemMoves( &me.items[i] ) ) {
+				Com_sprintf( motionText[i], sizeof( motionText[i] ), "M %s", ME_MotionText( &me.items[i] ) );
+				edits[numEdits++] = motionText[i];
+			}
 			// a brush's faces, after it
 			if ( me.items[i].kind == ME_ITEM_BRUSH ) {
 				for ( int k = 0; k < me.items[i].numFaces && numFaces < ME_MAX_SHAREFACES; k++ ) {
@@ -3976,6 +4053,8 @@ static void ME_RunShare( void ) {
 	if ( me.shareSent == me.numShare )
 		ME_Message( S_COLOR_GREEN "Shared with everyone on the map with this client" );
 }
+
+static int meRxItem = -1;		// what the last edit in put here, -1 nothing
 
 // the edit's words put back together: spaces were put in to keep them short
 static void ME_Unsplit( const char *in, char *out, int size ) {
@@ -4135,6 +4214,11 @@ static void ME_ApplyShared( const char *edit ) {
 		ME_KV( "surfaces", ranges );
 		break;
 	}
+	case 'M':
+		// how the one before it moves; with a part lost that may be another
+		if ( meRxItem >= 0 && meRxItem < me.numItems && me.rxGot >= me.rxParts )
+			ME_ParseMotion( &me.items[meRxItem], edit + 1 );
+		return;
 	default:
 		return;
 	}
@@ -4161,7 +4245,13 @@ static void ME_ApplyBatch( void ) {
 			*end++ = '\0';
 		else
 			end = p + strlen( p );
+		while ( *p == ' ' )
+			p++;
+		const int items = me.numItems;
+
 		ME_ApplyShared( p );
+		if ( *p != 'M' && *p != 'B' )
+			meRxItem = me.numItems > items ? items : -1;
 	}
 	ME_RebuildHidden();
 	me.shared = qtrue;
@@ -5416,44 +5506,121 @@ void CL_MapEditor_Sounds( const vec3_t ear ) {
 	}
 }
 
-// the models and lights, in every main view
-static void ME_AddItems( void ) {
+static qboolean ME_IsSel( int kind, int index );
+
+// the panel shows how the chosen one moves
+static qboolean ME_OnMotionPage( void ) {
+	if ( !me.open || me.showLayouts )
+		return qfalse;
+	if ( me.tab == ME_TAB_BRUSHES )
+		return (qboolean)( me.bPage == 2 );
+	return (qboolean)( me.motionPage && ( me.tab == ME_TAB_MODELS || me.tab == ME_TAB_LIGHTS ) );
+}
+
+// where one of its copies is, from its own place
+static void ME_MotionOffset( const meItem_t *it, int copy, int time, vec3_t offset ) {
+	const double length = VectorLength( it->mMove );
+	double at;
+
+	VectorClear( offset );
+	if ( it->mMode == ME_MOVE_NONE || length < 1.0 )
+		return;
+	at = time * 0.001 * it->mSpeed / length;
+	if ( it->mMode == ME_MOVE_TOFRO )
+		at = 0.5 - 0.5 * cos( M_PI * fmod( at, 2.0 ) );
+	else
+		at = fmod( at + (double)copy / it->mCopies, 1.0 );
+	VectorScale( it->mMove, (float)at, offset );
+}
+
+// turned by its spin round one of its own axes (0 up, 1 its side, 2 its front), its middle staying
+static void ME_SpinNow( const meItem_t *it, int time, matrix3_t axis, vec3_t org ) {
+	const int around = 2 - it->mSpinAxis, a = ( around + 1 ) % 3, b = ( around + 2 ) % 3;
+	const float turn = (float)DEG2RAD( fmod( time * 0.001 * it->mSpin, 360.0 ) ), c = cosf( turn ), s = sinf( turn );
+	vec3_t mins, maxs, u, v;
+
+	if ( it->kind == ME_ITEM_BRUSH ) {
+		VectorCopy( it->bMins, mins );
+		VectorCopy( it->bMaxs, maxs );
+	} else {
+		re->ModelBounds( it->h, mins, maxs );
+	}
+	for ( int i = 0; i < 3; i++ )
+		VectorMA( org, ( mins[i] + maxs[i] ) * 0.5f, axis[i], org );
+	VectorScale( axis[a], c, u );
+	VectorMA( u, s, axis[b], u );
+	VectorScale( axis[b], c, v );
+	VectorMA( v, -s, axis[a], v );
+	VectorCopy( u, axis[a] );
+	VectorCopy( v, axis[b] );
+	for ( int i = 0; i < 3; i++ )
+		VectorMA( org, ( mins[i] + maxs[i] ) * -0.5f, axis[i], org );
+}
+
+// the models and lights, in every main view. In the editor they stand at their own place, to be
+// picked and put, but on the page of how they move
+static void ME_AddItems( int time ) {
+	const qboolean still = (qboolean)( me.open && !ME_OnMotionPage() );
+	int copiesLeft = ME_MAX_ALLCOPIES;
+
 	for ( int i = 0; i < me.numItems; i++ ) {
 		meItem_t *it = &me.items[i];
+		const qboolean moves = (qboolean)( !still && ME_ItemMoves( it ) && !( me.grabbing && ME_IsSel( ME_SEL_ITEM, i ) ) );
+		vec3_t color, base;
+		refEntity_t ent;
+		int copies = 1;
 
 		if ( it->kind == ME_ITEM_MODEL || it->kind == ME_ITEM_PROP ) {
-			refEntity_t ent;
-
 			ME_RegisterItem( it );
 			if ( !it->h || ( it->kind == ME_ITEM_PROP && it->removed ) )
 				continue;
-			memset( &ent, 0, sizeof( ent ) );
-			ent.hModel = it->h;
-			VectorCopy( it->org, ent.origin );
-			VectorCopy( it->org, ent.oldorigin );
-			VectorCopy( it->org, ent.lightingOrigin );
-			ME_ItemAxis( it, ent.axis );
-			ent.nonNormalizedAxes = (qboolean)( it->scale != 1.0f );
-			re->AddRefEntityToScene( &ent );
 		} else if ( it->kind == ME_ITEM_BRUSH ) {
-			refEntity_t ent;
-
 			ME_BrushUpToDate( it );
 			if ( !it->h )
 				continue;
+		} else if ( it->kind == ME_ITEM_LIGHT ) {
+			ME_LightNow( it, color );
+			if ( color[0] + color[1] + color[2] <= 0.01f )
+				continue;
+		} else {
+			continue;
+		}
+
+		VectorCopy( it->org, base );
+		if ( it->kind != ME_ITEM_LIGHT ) {
 			memset( &ent, 0, sizeof( ent ) );
 			ent.hModel = it->h;
-			VectorCopy( it->org, ent.origin );
-			VectorCopy( it->org, ent.oldorigin );
-			VectorCopy( it->org, ent.lightingOrigin );
-			AnglesToAxis( it->ang, ent.axis );
-			re->AddRefEntityToScene( &ent );
-		} else if ( it->kind == ME_ITEM_LIGHT ) {
-			vec3_t color;
+			if ( it->kind == ME_ITEM_BRUSH ) {
+				AnglesToAxis( it->ang, ent.axis );
+			} else {
+				ME_ItemAxis( it, ent.axis );
+				ent.nonNormalizedAxes = (qboolean)( it->scale != 1.0f );
+			}
+			if ( moves && it->mSpin != 0.0f )
+				ME_SpinNow( it, time, ent.axis, base );
+		}
+		if ( moves && it->mMode == ME_MOVE_STREAM ) {
+			copies = Q_max( 1, Q_min( it->mCopies, copiesLeft ) );
+			copiesLeft -= copies;
+		}
+		for ( int k = 0; k < copies; k++ ) {
+			vec3_t org;
 
-			ME_LightNow( it, color );
-			if ( color[0] + color[1] + color[2] > 0.01f )
-				re->AddLightToScene( it->org, it->radius, color[0], color[1], color[2] );
+			VectorCopy( base, org );
+			if ( moves ) {
+				vec3_t offset;
+
+				ME_MotionOffset( it, k, time, offset );
+				VectorAdd( org, offset, org );
+			}
+			if ( it->kind == ME_ITEM_LIGHT ) {
+				re->AddLightToScene( org, it->radius, color[0], color[1], color[2] );
+				continue;
+			}
+			VectorCopy( org, ent.origin );
+			VectorCopy( org, ent.oldorigin );
+			VectorCopy( org, ent.lightingOrigin );
+			re->AddRefEntityToScene( &ent );
 		}
 	}
 }
@@ -5628,6 +5795,18 @@ static void ME_AddEditorLines( void ) {
 		ME_Cross( me.aim, 4.0f, meAimColor );
 	if ( me.tab == ME_TAB_TEXTURES && !me.showLayouts )
 		ME_TexLines();
+	// the way the chosen one goes
+	if ( ME_OnMotionPage() ) {
+		const meItem_t *it = ME_SelectedItem();
+
+		if ( it && ME_KindMoves( it->kind ) && it->mMode != ME_MOVE_NONE ) {
+			vec3_t end;
+
+			VectorAdd( it->org, it->mMove, end );
+			ME_Line( it->org, end, meAimColor );
+			ME_Cross( end, ME_POINT_SIZE, meAimColor );
+		}
+	}
 
 	// ours first, they're what's worked on
 	for ( int i = 0; i < me.numItems; i++ ) {
@@ -5762,7 +5941,7 @@ void CL_MapEditor_AddToScene( const refdef_t *fd ) {
 	}
 	if ( !ME_Shown() || !me.map[0] || Q_stricmp( me.map, cl.mapname ) )
 		return;
-	ME_AddItems();
+	ME_AddItems( fd->time );
 	if ( me.open )
 		ME_AddEditorLines();
 }
@@ -6413,9 +6592,75 @@ static void ME_DrawPropChoice( float *py, float x, float w ) {
 	*py = y;
 }
 
+// how the chosen one moves
+static void ME_DrawMotion( float *py, float x, float w, meItem_t *it ) {
+	static const char *modes[ME_NUM_MOVES] = { "Still", "Stream", "To and fro" };
+	static const char *moveNames[3] = { "Move X", "Move Y", "Move Z" };
+	static const char *axes[3] = { "Up", "Side", "Front" };
+	const float third = ( w - 8 ) / 3.0f;
+	float y = *py;
+
+	for ( int i = 0; i < ME_NUM_MOVES; i++ ) {
+		if ( ME_Button( x + i * ( third + 4 ), y, third, modes[i], (qboolean)( it->mMode == i ), qtrue ) && it->mMode != i ) {
+			// something to see to start with: along X, or up and down
+			if ( i != ME_MOVE_NONE && VectorLength( it->mMove ) < 1.0f )
+				VectorSet( it->mMove, i == ME_MOVE_STREAM ? 1024.0f : 0.0f, 0.0f, i == ME_MOVE_STREAM ? 0.0f : 64.0f );
+			it->mMode = i;
+			ME_Changed();
+		}
+	}
+	y += ME_CTRL_H + ME_GAP;
+	if ( it->mMode != ME_MOVE_NONE ) {
+		for ( int i = 0; i < 3; i++ ) {
+			ME_Num( x, y, w, moveNames[i], va( "%i", ME_Round( it->mMove[i] ) ), &it->mMove[i], 64.0f, -ME_MAX_MOVE, ME_MAX_MOVE, 1.0f );
+			y += ME_CTRL_H + ME_GAP;
+		}
+		ME_Num( x, y, w, "Speed", va( "%i", ME_Round( it->mSpeed ) ), &it->mSpeed, 32.0f, 1.0f, ME_MAX_SPEED, 1.0f );
+		y += ME_CTRL_H + ME_GAP;
+		if ( it->mMode == ME_MOVE_STREAM ) {
+			if ( ME_NumInt( x, y, w, "Copies", va( "%i", it->mCopies ), &it->mCopies, 1, 1, ME_MAX_COPIES ) )
+				ME_Changed();
+			y += ME_CTRL_H + ME_GAP;
+		}
+	}
+	if ( it->kind != ME_ITEM_LIGHT ) {
+		ME_Num( x, y, w, "Spin", va( "%i", ME_Round( it->mSpin ) ), &it->mSpin, 15.0f, -ME_MAX_SPIN, ME_MAX_SPIN, 1.0f );
+		y += ME_CTRL_H + ME_GAP;
+		if ( it->mSpin != 0.0f ) {
+			for ( int i = 0; i < 3; i++ ) {
+				if ( ME_Button( x + i * ( third + 4 ), y, third, axes[i], (qboolean)( it->mSpinAxis == i ), qtrue ) && it->mSpinAxis != i ) {
+					it->mSpinAxis = i;
+					ME_Changed();
+				}
+			}
+			y += ME_CTRL_H + ME_GAP;
+		}
+	}
+	if ( it->mMode != ME_MOVE_NONE ) {
+		const float length = VectorLength( it->mMove );
+
+		if ( length < 1.0f )
+			ME_Text( x, y, S_COLOR_YELLOW "Nowhere to go: set a Move", meWhite );
+		else if ( it->mMode == ME_MOVE_TOFRO )
+			ME_TextClipped( x, y, w, va( S_COLOR_GREY "%i units, there and back in %.1f s", ME_Round( length ), 2.0f * length / it->mSpeed ), meWhite );
+		else if ( it->mCopies > 1 )
+			ME_TextClipped( x, y, w, va( S_COLOR_GREY "%i units, one every %i, %.1f s apart", ME_Round( length ), ME_Round( length / it->mCopies ),
+				length / it->mSpeed / it->mCopies ), meWhite );
+		else
+			ME_TextClipped( x, y, w, va( S_COLOR_GREY "%i units, then again: every %.1f s", ME_Round( length ), length / it->mSpeed ), meWhite );
+		y += ME_ROW_H;
+	}
+	ME_TextClipped( x, y, w, S_COLOR_GREY "It moves on this page, and once you leave the editor", meWhite );
+	*py = y + ME_ROW_H;
+}
+
+static const char *ME_MotionLabel( const meItem_t *it ) {
+	return !ME_ItemMoves( it ) ? "Motion" : it->mMode == ME_MOVE_STREAM ? "Motion (stream)" : it->mMode == ME_MOVE_TOFRO ? "Motion (to and fro)" : "Motion (spins)";
+}
+
 static void ME_DrawModelsTab( float x, float y, float w ) {
 	meItem_t *it;
-	const int rows = 9;
+	int rows = 9;
 	static int matches[ME_MAX_NAMES];
 	int numMatches = 0, clicked;
 	char lower[sizeof( me.search )];
@@ -6437,6 +6682,17 @@ static void ME_DrawModelsTab( float x, float y, float w ) {
 		it = ME_SelectedItem();
 		if ( it && it->kind != ME_ITEM_MODEL && it->kind != ME_ITEM_PROP )
 			it = NULL;
+	}
+
+	if ( it && ME_Button( x, y, w, ME_MotionLabel( it ), me.motionPage, qtrue ) )
+		me.motionPage = (qboolean)!me.motionPage;
+	if ( it ) {
+		y += ME_CTRL_H + ME_GAP;
+		if ( me.motionPage ) {
+			ME_DrawMotion( &y, x, w, it );
+			return;
+		}
+		rows = 7;
 	}
 
 	if ( it ) {
@@ -6502,6 +6758,13 @@ static void ME_DrawLightsTab( float x, float y, float w ) {
 	if ( !it ) {
 		ME_Text( x, y + 4, S_COLOR_GREY "Add puts a light at the crosshair", meWhite );
 		ME_Text( x, y + 4 + ME_ROW_H, S_COLOR_GREY "Only dynamic lights can be added at runtime", meWhite );
+		return;
+	}
+	if ( ME_Button( x, y, w, ME_MotionLabel( it ), me.motionPage, qtrue ) )
+		me.motionPage = (qboolean)!me.motionPage;
+	y += ME_CTRL_H + ME_GAP;
+	if ( me.motionPage ) {
+		ME_DrawMotion( &y, x, w, it );
 		return;
 	}
 	ME_Num( x, y, w, "Reach", va( "%i", ME_Round( it->radius ) ), &it->radius, 25.0f, 8.0f, 2000.0f, 1.0f );
@@ -7121,7 +7384,7 @@ static void ME_FaceTexNum( float x, float y, float w, meItem_t *it, int k, const
 }
 
 static void ME_DrawBrushesTab( float x, float y, float w ) {
-	const float quarter = ( w - 12 ) / 4.0f, half = ( w - 4 ) * 0.5f;
+	const float quarter = ( w - 12 ) / 4.0f, half = ( w - 4 ) * 0.5f, third = ( w - 8 ) / 3.0f;
 	meItem_t *it;
 
 	if ( !re->ext.BrushModel ) {
@@ -7143,13 +7406,17 @@ static void ME_DrawBrushesTab( float x, float y, float w ) {
 		ME_Text( x, y + 4 + ME_ROW_H * 2, S_COLOR_GREY "in Models can be made editable too", meWhite );
 		return;
 	}
-	if ( ME_Button( x, y, half, "Shape", (qboolean)( me.bPage == 0 ), qtrue ) )
+	if ( ME_Button( x, y, third, "Shape", (qboolean)( me.bPage == 0 ), qtrue ) )
 		me.bPage = 0;
-	if ( ME_Button( x + half + 4, y, half, me.bFaces ? va( "Faces (%i picked)", ME_NumFacesPicked( it ) ) : "Faces", (qboolean)( me.bPage == 1 ), qtrue ) )
+	if ( ME_Button( x + third + 4, y, third, me.bFaces ? va( "Faces (%i)", ME_NumFacesPicked( it ) ) : "Faces", (qboolean)( me.bPage == 1 ), qtrue ) )
 		me.bPage = 1;
+	if ( ME_Button( x + ( third + 4 ) * 2, y, third, "Motion", (qboolean)( me.bPage == 2 ), qtrue ) )
+		me.bPage = 2;
 	y += ME_CTRL_H + ME_GAP + 2;
 
-	if ( me.bPage == 0 ) {
+	if ( me.bPage == 2 ) {
+		ME_DrawMotion( &y, x, w, it );
+	} else if ( me.bPage == 0 ) {
 		const float fifth = ( w - 34 - 16 ) / 4.0f;
 		static const int grids[4] = { 8, 16, 32, 0 };
 

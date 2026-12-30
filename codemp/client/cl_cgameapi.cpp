@@ -433,6 +433,8 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 	CL_ShaderManager_SkyLook();
 	// the map editor's models and lights are in every main view
 	CL_MapEditor_AddToScene( fd );
+	// the buildings that fly past t1_rail's tram
+	CL_Rail_AddToScene( fd );
 	// a cinematic's extras, people only this client draws
 	CL_Extras_AddToScene( fd );
 	// and its props and lights

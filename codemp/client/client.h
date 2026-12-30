@@ -1017,6 +1017,11 @@ qboolean CL_HeadLook_Bone( void *g2, const char *bone, const vec3_t in, vec3_t o
 void CL_HeadLook_Disconnect( void );
 void CL_HeadLook_Init( void );
 
+// cl_rail.cpp: scenery that flies past, on the maps made for it (t1_rail)
+void CL_Rail_AddToScene( const refdef_t *fd );
+void CL_Rail_Shutdown( void );
+void CL_Rail_Init( void );
+
 // cl_lookaround.cpp: +lookaround, the camera turned round your character while it's held
 qboolean CL_LookAround_Held( void );
 void CL_LookAround_Turn( float yaw, float pitch );

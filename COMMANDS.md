@@ -377,6 +377,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `rpc_cinematics 0` keeps cinematics sent through RPMod from taking your camera
 - `rpc_mapEdits 0` only shows your map edits inside the editor
 - `rpc_mapShare 0` ignores map edits other players share
+- `rpc_railScenery 0` stops the city flying past the tram on `t1_rail`
 - `cl_storyMarkers 0` hides where the armed stories wait
 - `cl_npcNames 0` hides the NPC names under the crosshair
 - `cl_customEmotes 0` hides the custom emotes admins share

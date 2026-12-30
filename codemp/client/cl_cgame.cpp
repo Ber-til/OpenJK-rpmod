@@ -737,6 +737,7 @@ void CL_ShutdownCGame( void ) {
 	CL_ShaderManager_Shutdown();
 	CL_EffectManager_Shutdown();
 	CL_MapEditor_Shutdown();
+	CL_Rail_Shutdown();
 	CL_Storyteller_Shutdown();
 	CL_SoundManager_Shutdown();
 	CL_AnimManager_Shutdown();

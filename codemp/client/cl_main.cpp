@@ -3094,6 +3094,7 @@ void CL_Init( void ) {
 	CL_Characters_Init();
 	CL_HeadLook_Init();
 	CL_LookAround_Init();
+	CL_Rail_Init();
 	CL_Datapad_Init ();
 	CL_EscMenu_Init ();
 	CL_AssetManager_Init ();
