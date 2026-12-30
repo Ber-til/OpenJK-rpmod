@@ -41,6 +41,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define SL_LAND_FADE_MS	2000
 #define SL_TEXT			200
 #define SL_SCAN_MS		3000		// G held this long on a target: scanned
+#define SL_CARD_MS		20000		// and its card shown this long
 
 typedef enum { SL_SECTOR, SL_LINK, SL_NEWS, SL_INFO, SL_WING } slKind_t;
 typedef enum { SL_TO_SECTOR, SL_TO_LINK, SL_TO_WING } slTo_t;
@@ -103,6 +104,8 @@ static struct {
 	qboolean	scanFinishing;
 	std::vector<std::string>	scanCard;
 	std::string	scanTitle;
+	int			scanCardId, scanCardAt;		// whose card, shown since
+	qboolean	piloting;					// last frame: at a ship's helm
 
 	slAsk_t		say, hail, answer, land, waypoint, event, wingAsk, scanBegin, scanFinish;
 	sfxHandle_t	sHyperIn, sHyperOut, sHail;
@@ -498,6 +501,16 @@ void CL_SpaceLife_Frame( void ) {
 	SL_Answered( sl.waypoint );
 	SL_Answered( sl.event );
 	SL_Answered( sl.wingAsk );
+	// the helm left: the card with it (its key isn't ours any more), and a scan under way
+	{
+		const qboolean piloting = SPB_Pose( pos, ang, axis );
+
+		if ( sl.piloting && !piloting ) {
+			sl.scanCard.clear();
+			sl.scanId = 0;
+		}
+		sl.piloting = piloting;
+	}
 	if ( HTTP_Poll( &sl.scanBegin.req ) && !( sl.scanBegin.req.status == 200 && !strncmp( sl.scanBegin.req.answer, "ok", 2 ) ) ) {
 		char why[160];
 
@@ -516,15 +529,25 @@ void CL_SpaceLife_Frame( void ) {
 			sl.scanFinishing = qtrue;
 		}
 	}
+	// the card goes by itself, sooner when another ship's targeted
+	if ( !sl.scanCard.empty() && ( cls.realtime - sl.scanCardAt >= SL_CARD_MS
+		|| ( CL_Space_TargetId() > 0 && CL_Space_TargetId() != sl.scanCardId ) ) )
+		sl.scanCard.clear();
 	if ( HTTP_Poll( &sl.scanFinish.req ) ) {
+		const int scanned = sl.scanId;
+
 		sl.scanId = 0;
 		sl.scanFinishing = qfalse;
-		if ( sl.scanFinish.req.status == 200 && !strncmp( sl.scanFinish.req.answer, "ok", 2 ) ) {
+		if ( !scanned ) {
+			// the helm was left meanwhile: not shown
+		} else if ( sl.scanFinish.req.status == 200 && !strncmp( sl.scanFinish.req.answer, "ok", 2 ) ) {
 			// type, name, owner, hull, shield, aboard, fit <slot> <component> lines
 			const char *p = strchr( sl.scanFinish.req.answer, '\n' );
 			std::vector<std::string> fit;
 
 			sl.scanCard.clear();
+			sl.scanCardId = scanned;
+			sl.scanCardAt = cls.realtime;
 			sl.scanTitle = "Scan";
 			while ( p && *++p ) {
 				const char *end = strchr( p, '\n' );
@@ -794,22 +817,31 @@ void CL_SpaceLife_Draw( void ) {
 
 		SCR_FillRect( SCREEN_WIDTH * 0.5f - 60, SCREEN_HEIGHT * 0.5f + 92, 120, 6, back );
 		SCR_FillRect( SCREEN_WIDTH * 0.5f - 60, SCREEN_HEIGHT * 0.5f + 92, 120 * k, 6, slCyan );
-		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 100, SCREEN_WIDTH, sl.scanFinishing ? "Scanned: reading..." : "Scanning: keep G held",
+		WG_TypedText( 0, SCREEN_HEIGHT * 0.5f + 100, SCREEN_WIDTH, sl.scanFinishing ? "Scanned: reading..." : va( "Scanning: keep %s held", SPK_Name( SPK_SCAN ) ),
 			slCyan, cls.menuFont, 0.45f, qtrue, qtrue );
 	}
 	if ( !sl.scanCard.empty() && !SB_IsOpen() ) {
-		static const vec4_t back = { 0.02f, 0.05f, 0.1f, 0.85f };
+		const float fade = Com_Clamp( 0.0f, 1.0f, ( SL_CARD_MS - ( cls.realtime - sl.scanCardAt ) ) / 1000.0f );
+		const vec4_t back = { 0.02f, 0.05f, 0.1f, 0.85f * fade };
 		const float x = 400, w = 232;
-		float y = 40;
+		float y = 82;		// under the target's panel
+		vec4_t cyan, white, dim;
 
-		SCR_FillRect( x, y - 4, w, 20 + 12 * (float)sl.scanCard.size(), back );
-		SCR_FillRect( x, y - 4, w, 1, slCyan );
-		WG_TypedText( x + 6, y, w - 12, sl.scanTitle.c_str(), slCyan, cls.menuFont, 0.55f, qfalse, qtrue );
+		VectorCopy4( slCyan, cyan );
+		VectorCopy4( slWhite, white );
+		VectorCopy4( slDim, dim );
+		cyan[3] *= fade;
+		white[3] *= fade;
+		dim[3] *= fade;
+		SCR_FillRect( x, y - 4, w, 32 + 12 * (float)sl.scanCard.size(), back );
+		SCR_FillRect( x, y - 4, w, 1, cyan );
+		WG_TypedText( x + 6, y, w - 12, sl.scanTitle.c_str(), cyan, cls.menuFont, 0.55f, qfalse, qtrue );
 		y += 14;
 		for ( const std::string &line : sl.scanCard ) {
-			WG_TypedText( x + 6, y, w - 12, line.c_str(), slWhite, cls.menuFont, 0.45f, qfalse, qtrue );
+			WG_TypedText( x + 6, y, w - 12, line.c_str(), white, cls.menuFont, 0.45f, qfalse, qtrue );
 			y += 12;
 		}
+		WG_TypedText( x + 6, y + 1, w - 12, va( "%s: close", SPK_Name( SPK_TARGET_NONE ) ), dim, cls.menuFont, 0.4f, qfalse, qtrue );
 	}
 	if ( sl.wingLeader && !sl.typing ) {
 		std::string names;
