@@ -458,8 +458,8 @@ void CL_Aura_OwnColor( const char *alignment, float rgb[3] ) {
 }
 
 // an NPC's aura, as the crosshair colours it: on no team (yellow) Neutral, on the players' team (green)
-// the Light Side, any other team (red) the Dark Side; the alignment's own colour, level 1. Droids (R2
-// units, protocol droids, AU_DroidModel's) and vehicles (speeders, fighters, walkers) have none; an animal ridden
+// the Light Side, any other team (red) the Dark Side; the alignment's own colour, level 1. Droids (by their
+// class, or AU_DroidModel's) and vehicles (speeders, fighters, walkers) have none; an animal ridden
 // (VH_ANIMAL, a tauntaun) is a being, and has its own
 static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 	const char *model;
@@ -473,9 +473,11 @@ static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 
 // droids the game doesn't class as droids: NPC packs give some CLASS_PRISONER (a class living beings
 // have too), so they're known by their model's folder, as the server sends it ("models/players/du5t/
-// model.glm*main"): these of the JEDI pack, and any more cl_senseDroids names
+// model.glm*main"): these of the JEDI pack, singleplayer's two whose class multiplayer hasn't, and any more
+// cl_senseDroids names
 static qboolean AU_DroidModel( const entityState_t *es ) {
-	static const char *const known[] = { "du5t", "csd", "s7-4r" };
+	static const char *const known[] = { "du5t", "csd", "s7-4r", "cd364", "f1ly", "f3-rn", "traindroid", "traindroid2",
+		"saber_droid", "assassin_droid" };
 	char folder[MAX_QPATH];
 	const char *model, *extra;
 	char *c;
@@ -510,6 +512,26 @@ static qboolean AU_DroidModel( const entityState_t *es ) {
 	return qfalse;
 }
 
+static qboolean AU_DroidClass( int npcClass ) {
+	switch ( npcClass ) {
+	case CLASS_R2D2:
+	case CLASS_R5D2:
+	case CLASS_PROTOCOL:
+	case CLASS_GONK:
+	case CLASS_MOUSE:
+	case CLASS_PROBE:
+	case CLASS_INTERROGATOR:
+	case CLASS_SEEKER:
+	case CLASS_REMOTE:
+	case CLASS_SENTRY:
+	case CLASS_MARK1:
+	case CLASS_MARK2:
+		return qtrue;
+	default:
+		return qfalse;
+	}
+}
+
 static auBeing_t AU_NpcBeing( int num ) {
 	auBeing_t b = { qtrue, AU_NEUTRAL, 1 };
 
@@ -520,7 +542,7 @@ static auBeing_t AU_NpcBeing( int num ) {
 			continue;
 		if ( es->eType != ET_NPC )
 			break;
-		if ( es->NPC_class == CLASS_R2D2 || es->NPC_class == CLASS_PROTOCOL || ( es->NPC_class == CLASS_VEHICLE && !AU_RiddenAnimal( es ) )
+		if ( AU_DroidClass( es->NPC_class ) || ( es->NPC_class == CLASS_VEHICLE && !AU_RiddenAnimal( es ) )
 			|| AU_DroidModel( es ) )
 			b.color = AU_COLOR_OFF;
 		else if ( es->teamowner )
@@ -1097,7 +1119,7 @@ void CL_Aura_Init( void ) {
 	cl_senseAura = Cvar_Get( "cl_senseAura", "1", CVAR_ARCHIVE_ND, "Force Sense shows auras (alignment colours, a cloud or an outline, a light as big "
 		"as their level) in place of the game's shell; 0 keeps the shell" );
 	cl_senseDroids = Cvar_Get( "cl_senseDroids", "", CVAR_ARCHIVE_ND, "More NPC models (their folder under models/players, "
-		"space-separated) that are droids, with no aura for Force Sense, besides R2 units, protocol droids and the JEDI pack's" );
+		"space-separated) that are droids, with no aura for Force Sense, besides the game's own droids and the JEDI pack's" );
 	Cmd_AddCommand( "aura", AU_Aura_f, "Force Sense's auras: /aura self shows yours on you, /aura off hides it" );
 	au.selfAlign = -1;
 }
