@@ -439,6 +439,8 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 	ent->lightDir[0] = DotProduct( lightDir, ent->e.axis[0] );
 	ent->lightDir[1] = DotProduct( lightDir, ent->e.axis[1] );
 	ent->lightDir[2] = DotProduct( lightDir, ent->e.axis[2] );
+	if ( spaceLit )
+		VectorNormalize( ent->lightDir );		// OpenJK-rpmod: space's models are scaled down, their light isn't
 }
 
 /*
