@@ -39,6 +39,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "smaa/AreaTex.h"		// SMAA's tables (MIT licence: smaa/LICENSE.txt)
 #include "smaa/SearchTex.h"
 #include "tr_WorldEffects.h"
+#include "vk_rpmod_sky.h"
 #include "../game/surfaceflags.h"
 
 static cvar_t	*r_ssao;
@@ -51,7 +52,7 @@ static cvar_t	*r_smaa;
 static cvar_t	*r_water, *r_waterStrength, *r_waterRipples;
 static cvar_t	*r_wetSurfaces, *r_wetStrength;
 static cvar_t	*r_heatHaze, *r_heatHazeStrength;
-static cvar_t	*r_skySharpen, *r_clouds, *r_cloudShadows, *r_aerialHaze, *r_aerialHazeStart, *r_skyScene[4];
+static cvar_t	*r_skySharpen, *r_clouds, *r_cloudDetail, *r_cloudShadows, *r_aerialHaze, *r_aerialHazeStart, *r_skyScene[4];
 static cvar_t	*r_sharpen;
 static cvar_t	*r_relief, *r_reliefStrength, *r_reliefSpecular, *r_reliefStored;
 static cvar_t	*r_litSmoke, *r_rimLight;
@@ -78,6 +79,8 @@ static cvar_t	*r_unfocusedLite, *rp_comUnfocused;
 #define RP_MAX_HAZE			12		// heat haze's sources a view, six a pass
 #define RP_MAX_WET			4		// rain boxes a view whose ground is wet
 #define RP_MAX_SKYOBJ		16		// the sky composer's objects
+#define RP_SKY_W			( RP_MAX_SKYOBJ * 4 )		// its table: the objects, its numbers, then the air (skytable.glsl)
+#define RP_SKY_H			( 2 + RPSKY_AIR_H )
 #define RP_SUNMAP_N			256		// the sun map's texels across at most
 static void RP_SunMapForget( void );
 static void RP_DestroyImage( VkImage *image, VkImageView *view, VkDeviceMemory *memory );
@@ -91,7 +94,7 @@ static struct {
 	VkShaderModule		ssaoFs, aoBlurFs, aoApplyFs, shaftsFs[3], mblurFs, gradeFs, fxaaFs, casFs, volumFs, ssrFs, ssrBlurFs, shadowFs;
 	VkShaderModule		smaaFs[3];		// edges, weights, blending
 	VkShaderModule		fsrFs[2];		// upscaling, sharpening
-	VkShaderModule		waterFs, wetFs, hazeFs, skyFs, aerialFs;
+	VkShaderModule		waterFs, wetFs, hazeFs, skyFs, cloudFs, aerialFs;
 	VkShaderModule		reliefFs[2];	// r_relief 2: unfogged, fogged
 	VkShaderModule		rimFs;
 	VkPipeline			rimPipe, addPipe;	// rim light, then added to the view
@@ -200,7 +203,29 @@ static struct {
 	qboolean			lightIsMoon;		// the light last found (RP_LightSun) is the moon's
 	vec2_t				cloudDrift;			// how far the clouds have drifted
 	int					cloudTime;
-	int					flashUntil, nextFlash;
+	int					flashAt, nextFlash;	// lightning: when it last struck, when it will
+	float				flashFrom;			// which side, 0 to 1
+	// the clouds with depth, half the picture's size, this frame's and the one before's; made once they're wanted
+	VkImage				cloudImage[2];
+	VkImageView			cloudView[2];
+	VkDeviceMemory		cloudMemory[2];
+	VkFramebuffer		cloudFb[2];
+	VkDescriptorSet		cloudSet[2];
+	VkRenderPass		cloudPass;
+	VkPipeline			cloudPipe;
+	int					cloudNow;			// the one drawn last
+	int					cloudFrame;			// when, by tr.frameCount; -1: nothing to go on from
+	vec3_t				cloudWas[3];		// the camera it was drawn from
+	float				cloudTan[2];
+	VkRect2D			cloudRect;
+	// the noise they and the planets are cut from: a cube, a tiny plain one until it's worked out
+	VkImage				noiseImage;
+	VkImageView			noiseView;
+	VkDeviceMemory		noiseMemory;
+	VkDescriptorSet		noiseSet;
+	qboolean			noiseReady;
+	qboolean			skyDirty;			// the table's objects changed
+	float				skyKey[16];			// what its numbers were worked out from
 	qboolean			setsAllocated;
 	VkDescriptorSet		skyResult;			// the post image the sky passes left the view in
 
@@ -222,7 +247,7 @@ static struct {
 	VkRect2D			prevRect;
 } rp;
 
-#define RP_NUM_SETS VK_RPMOD_SETS	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet, shadowIdSet
+#define RP_NUM_SETS VK_RPMOD_SETS	// sceneSet, postSet[2], distSet, depthSet, aoSet[2], shadowSet, maskSet, smaaSet[2], smaaTableSet[2], fsrSet[2], waterSet, skySet, sunSet, shadowIdSet, noiseSet, cloudSet[2]
 #if RP_NUM_SETS > VK_RPMOD_SETS
 #error the descriptor pool has to have room for these sets
 #endif
@@ -284,6 +309,8 @@ void vk_rpmod_register_cvars( void ) {
 	ri.Cvar_CheckRange( r_skySharpen, 0, 1, qfalse );
 	r_clouds = ri.Cvar_Get( "r_clouds", "1", CVAR_ARCHIVE_ND, va( "Clouds: 1 shows the clouds an admin composed in the sky (/skycomposer), drifting with the wind and lit by the sun; 0 hides them%s", fbo ) );
 	ri.Cvar_CheckRange( r_clouds, 0, 1, qfalse );
+	r_cloudDetail = ri.Cvar_Get( "r_cloudDetail", "2", CVAR_ARCHIVE_ND, "Clouds' detail: 0 one flat layer, the cheapest; 1 to 3 clouds with depth, lit through by the sun: low, medium, high" );
+	ri.Cvar_CheckRange( r_cloudDetail, 0, 3, qtrue );
 	r_cloudShadows = ri.Cvar_Get( "r_cloudShadows", "0.5", CVAR_ARCHIVE_ND, "Clouds' shadows on the ground: how dark, 0 none to 1" );
 	ri.Cvar_CheckRange( r_cloudShadows, 0, 1, qfalse );
 	r_aerialHaze = ri.Cvar_Get( "r_aerialHaze", "0", CVAR_ARCHIVE_ND, va( "Aerial haze: far things fade into the sky's colour, less high up; how thick, 0 none to 4%s", fbo ) );
@@ -581,7 +608,7 @@ once: the shaders and the pipeline layout
 ===============
 */
 void vk_rpmod_init( void ) {
-	VkDescriptorSetLayout setLayouts[3] = { vk.set_layout_sampler, vk.set_layout_sampler, vk.set_layout_sampler };
+	VkDescriptorSetLayout setLayouts[5] = { vk.set_layout_sampler, vk.set_layout_sampler, vk.set_layout_sampler, vk.set_layout_sampler, vk.set_layout_sampler };
 	VkPipelineLayoutCreateInfo desc;
 	VkPushConstantRange push;
 
@@ -621,6 +648,7 @@ void vk_rpmod_init( void ) {
 	RP_MODULE( rp.wetFs, rpmod_wet_frag_spv, "rpmod wet surfaces" );
 	RP_MODULE( rp.hazeFs, rpmod_haze_frag_spv, "rpmod heat haze" );
 	RP_MODULE( rp.skyFs, rpmod_sky_frag_spv, "rpmod sky" );
+	RP_MODULE( rp.cloudFs, rpmod_clouds_frag_spv, "rpmod clouds" );
 	RP_MODULE( rp.aerialFs, rpmod_aerial_frag_spv, "rpmod aerial haze" );
 	RP_MODULE( rp.reliefFs[0], rpmod_relief_frag_spv, "rpmod relief" );
 	RP_MODULE( rp.reliefFs[1], rpmod_relief_fog_frag_spv, "rpmod relief fogged" );
@@ -645,7 +673,7 @@ void vk_rpmod_shutdown( void ) {
 	VkShaderModule *modules[] = { &rp.depthFs, &rp.depthMsFs, &rp.dofFs, &rp.filterFs, &rp.copyFs,
 		&rp.ssaoFs, &rp.aoBlurFs, &rp.aoApplyFs, &rp.softFs[0], &rp.softFs[1], &rp.softFs[2], &rp.softFs[3], &rp.softFs[4], &rp.softFs[5],
 		&rp.shaftsFs[0], &rp.shaftsFs[1], &rp.shaftsFs[2], &rp.mblurFs, &rp.gradeFs, &rp.fxaaFs, &rp.casFs, &rp.volumFs, &rp.ssrFs, &rp.ssrBlurFs, &rp.shadowFs,
-		&rp.smaaFs[0], &rp.smaaFs[1], &rp.smaaFs[2], &rp.fsrFs[0], &rp.fsrFs[1], &rp.waterFs, &rp.wetFs, &rp.hazeFs, &rp.skyFs, &rp.aerialFs,
+		&rp.smaaFs[0], &rp.smaaFs[1], &rp.smaaFs[2], &rp.fsrFs[0], &rp.fsrFs[1], &rp.waterFs, &rp.wetFs, &rp.hazeFs, &rp.skyFs, &rp.cloudFs, &rp.aerialFs,
 		&rp.reliefFs[0], &rp.reliefFs[1], &rp.rimFs };
 
 	for ( size_t i = 0; i < ARRAY_LEN( modules ); i++ ) {
@@ -657,6 +685,8 @@ void vk_rpmod_shutdown( void ) {
 		qvkDestroyPipelineLayout( vk.device, rp.layout, NULL );
 	rp.layout = VK_NULL_HANDLE;
 	RP_DestroyImage( &grid.image, &grid.view, &grid.memory );
+	RP_DestroyImage( &rp.noiseImage, &rp.noiseView, &rp.noiseMemory );
+	RpSky_NoiseFree( qtrue );
 	// the sets go with the descriptor pool
 	rp.setsAllocated = qfalse;
 }
@@ -730,14 +760,14 @@ static void RP_DestroyImage( VkImage *image, VkImageView *view, VkDeviceMemory *
 		*memory = VK_NULL_HANDLE;
 }
 
-static void RP_SetImage( VkDescriptorSet set, VkImageView view, VkImageLayout layout, int filter ) {
+static void RP_SetImage( VkDescriptorSet set, VkImageView view, VkImageLayout layout, int filter, qboolean repeat = qfalse ) {
 	VkDescriptorImageInfo info;
 	VkWriteDescriptorSet desc;
 	Vk_Sampler_Def sd;
 
 	Com_Memset( &sd, 0, sizeof( sd ) );
 	sd.gl_mag_filter = sd.gl_min_filter = filter;
-	sd.address_mode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sd.address_mode = repeat ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sd.max_lod_1_0 = qtrue;
 	sd.noAnisotropy = qtrue;
 
@@ -765,7 +795,8 @@ the renderer points its own (vk_update_attachment_descriptors: new window size, 
 void vk_rpmod_init_descriptors( void ) {
 	VkDescriptorSetAllocateInfo alloc;
 	VkDescriptorSet *sets[RP_NUM_SETS] = { &rp.sceneSet, &rp.postSet[0], &rp.postSet[1], &rp.distSet, &rp.depthSet, &rp.aoSet[0], &rp.aoSet[1], &rp.shadowSet, &rp.maskSet,
-		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet, &rp.shadowIdSet, &grid.set };
+		&rp.smaaSet[0], &rp.smaaSet[1], &rp.smaaTableSet[0], &rp.smaaTableSet[1], &rp.fsrSet[0], &rp.fsrSet[1], &rp.waterSet, &rp.skySet, &rp.sunSet, &rp.shadowIdSet, &grid.set,
+		&rp.noiseSet, &rp.cloudSet[0], &rp.cloudSet[1] };
 
 	Com_Memset( &alloc, 0, sizeof( alloc ) );
 	alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -783,6 +814,7 @@ void vk_rpmod_forget_descriptors( void ) {
 	rp.setsAllocated = qfalse;
 	rp.sceneSet = rp.postSet[0] = rp.postSet[1] = rp.distSet = rp.depthSet = rp.aoSet[0] = rp.aoSet[1] = rp.shadowSet = rp.maskSet = VK_NULL_HANDLE;
 	rp.smaaSet[0] = rp.smaaSet[1] = rp.smaaTableSet[0] = rp.smaaTableSet[1] = rp.fsrSet[0] = rp.fsrSet[1] = rp.waterSet = rp.skySet = rp.sunSet = rp.shadowIdSet = VK_NULL_HANDLE;
+	rp.noiseSet = rp.cloudSet[0] = rp.cloudSet[1] = VK_NULL_HANDLE;
 	grid.set = VK_NULL_HANDLE;
 	grid.world = NULL;	// the next map makes its own
 	rp.haveDistance = rp.softOn = qfalse;
@@ -822,6 +854,12 @@ void vk_rpmod_update_descriptors( void ) {
 		RP_SetImage( rp.waterSet, rp.waterView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
 	if ( rp.skyTableView != VK_NULL_HANDLE )
 		RP_SetImage( rp.skySet, rp.skyTableView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
+	if ( rp.noiseView != VK_NULL_HANDLE )
+		RP_SetImage( rp.noiseSet, rp.noiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR, qtrue );
+	for ( int i = 0; i < 2; i++ ) {
+		if ( rp.cloudView[i] != VK_NULL_HANDLE )
+			RP_SetImage( rp.cloudSet[i], rp.cloudView[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR );
+	}
 	if ( rp.sunMapView != VK_NULL_HANDLE )
 		RP_SetImage( rp.sunSet, rp.sunMapView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_NEAREST );
 	// FSR's: read a pixel at a time, and shown one to one by the gamma pass
@@ -1048,11 +1086,15 @@ void vk_rpmod_create_attachments( void ) {
 		&rp.smaaTable[1], &rp.smaaTableView[1], &rp.smaaTableMemory[1], "rpmod smaa search table" );
 	// the sky composer's table, empty until there's a scene
 	{
-		static float none[RP_MAX_SKYOBJ * 4 * 4];
+		static float none[RP_SKY_W * RP_SKY_H * 4];
+		static const byte grey[4] = { 128, 128, 128, 128 };
 
-		RP_CreateTable( VK_FORMAT_R32G32B32A32_SFLOAT, RP_MAX_SKYOBJ * 4, 1, (const unsigned char *)none, sizeof( none ),
+		RP_CreateTable( VK_FORMAT_R32G32B32A32_SFLOAT, RP_SKY_W, RP_SKY_H, (const unsigned char *)none, sizeof( none ),
 			&rp.skyTable, &rp.skyTableView, &rp.skyTableMemory, "rpmod sky objects" );
 		rp.skySceneCount = -1;
+		rp.skyKey[0] = 1e9f;
+		if ( rp.noiseImage == VK_NULL_HANDLE )
+			RP_CreateTable( VK_FORMAT_R8G8B8A8_UNORM, 1, 1, grey, sizeof( grey ), &rp.noiseImage, &rp.noiseView, &rp.noiseMemory, "rpmod sky noise", 1 );
 	}
 	// the sun map, empty (not ready) until one's made
 	{
@@ -1157,6 +1199,9 @@ void vk_rpmod_destroy_attachments( void ) {
 	RP_DestroyImage( &rp.maskColor, &rp.maskColorView, &rp.maskColorMemory );
 	RP_DestroyImage( &rp.waterImage, &rp.waterView, &rp.waterMemory );
 	RP_DestroyImage( &rp.skyTable, &rp.skyTableView, &rp.skyTableMemory );
+	for ( int i = 0; i < 2; i++ )
+		RP_DestroyImage( &rp.cloudImage[i], &rp.cloudView[i], &rp.cloudMemory[i] );
+	rp.cloudFrame = -1;
 	RP_DestroyImage( &rp.sunMap, &rp.sunMapView, &rp.sunMapMemory );
 	RP_DestroyImage( &rp.waterColor, &rp.waterColorView, &rp.waterColorMemory );
 }
@@ -1345,12 +1390,13 @@ void vk_rpmod_create_render_passes( void ) {
 	rp.distPass = RP_CreatePass( VK_FORMAT_R32_SFLOAT, "render pass - rpmod distance" );
 	rp.aoPass = RP_CreatePass( VK_FORMAT_R8_UNORM, "render pass - rpmod ambient occlusion" );
 	rp.smaaPass = RP_CreatePass( VK_FORMAT_R8G8B8A8_UNORM, "render pass - rpmod smaa" );
+	rp.cloudPass = RP_CreatePass( VK_FORMAT_R16G16B16A16_SFLOAT, "render pass - rpmod clouds" );
 	if ( rp.fsrDepth != VK_NULL_HANDLE )
 		rp.fsrWindowPass = RP_CreateFsrWindowPass();
 }
 
 void vk_rpmod_destroy_render_passes( void ) {
-	VkRenderPass *passes[] = { &rp.postPass, &rp.distPass, &rp.aoPass, &rp.shadowPass, &rp.smaaPass, &rp.fsrWindowPass };
+	VkRenderPass *passes[] = { &rp.postPass, &rp.distPass, &rp.aoPass, &rp.shadowPass, &rp.smaaPass, &rp.cloudPass, &rp.fsrWindowPass };
 
 	rp.ready = qfalse;
 	for ( size_t i = 0; i < ARRAY_LEN( passes ); i++ ) {
@@ -1444,7 +1490,7 @@ void vk_rpmod_create_framebuffers( void ) {
 }
 
 void vk_rpmod_destroy_framebuffers( void ) {
-	VkFramebuffer *fbs[] = { &rp.postFb[0], &rp.postFb[1], &rp.distFb, &rp.aoFb[0], &rp.aoFb[1], &rp.shadowFb, &rp.maskFb, &rp.smaaFb[0], &rp.smaaFb[1], &rp.fsrFb[0], &rp.fsrFb[1], &rp.waterFb, &rp.fsrWindowFb };
+	VkFramebuffer *fbs[] = { &rp.postFb[0], &rp.postFb[1], &rp.distFb, &rp.aoFb[0], &rp.aoFb[1], &rp.shadowFb, &rp.maskFb, &rp.smaaFb[0], &rp.smaaFb[1], &rp.fsrFb[0], &rp.fsrFb[1], &rp.waterFb, &rp.fsrWindowFb, &rp.cloudFb[0], &rp.cloudFb[1] };
 
 	rp.ready = qfalse;
 	for ( size_t i = 0; i < ARRAY_LEN( fbs ); i++ ) {
@@ -1570,7 +1616,7 @@ static VkPipeline RP_CreatePipeline( VkShaderModule fs, VkRenderPass pass, VkSam
 void vk_rpmod_destroy_pipelines( void ) {
 	VkPipeline *pipes[] = { &rp.depthPipe, &rp.dofPipe, &rp.filterPipe, &rp.copyPipe, &rp.ssaoPipe, &rp.aoBlurPipe,
 		&rp.aoApplyPipe, &rp.shaftsPipe[0], &rp.shaftsPipe[1], &rp.shaftsPipe[2], &rp.mblurPipe, &rp.gradePipe,
-		&rp.fxaaPipe, &rp.casPipe, &rp.volumPipe, &rp.ssrPipe, &rp.ssrBlurPipe, &rp.shadowPipe, &rp.smaaPipe[0], &rp.smaaPipe[1], &rp.smaaPipe[2], &rp.fsrPipe[0], &rp.fsrPipe[1], &rp.waterPipe, &rp.wetPipe, &rp.hazePipe, &rp.skyPipe, &rp.aerialPipe, &rp.rimPipe, &rp.addPipe };
+		&rp.fxaaPipe, &rp.casPipe, &rp.volumPipe, &rp.ssrPipe, &rp.ssrBlurPipe, &rp.shadowPipe, &rp.smaaPipe[0], &rp.smaaPipe[1], &rp.smaaPipe[2], &rp.fsrPipe[0], &rp.fsrPipe[1], &rp.waterPipe, &rp.wetPipe, &rp.hazePipe, &rp.skyPipe, &rp.cloudPipe, &rp.aerialPipe, &rp.rimPipe, &rp.addPipe };
 
 	rp.ready = qfalse;
 	for ( size_t i = 0; i < ARRAY_LEN( pipes ); i++ ) {
@@ -1617,6 +1663,7 @@ void vk_rpmod_create_pipelines( void ) {
 	rp.wetPipe = RP_CreatePipeline( rp.wetFs, rp.postPass, one, qfalse, "rpmod wet surfaces" );
 	rp.hazePipe = RP_CreatePipeline( rp.hazeFs, rp.postPass, one, qfalse, "rpmod heat haze" );
 	rp.skyPipe = RP_CreatePipeline( rp.skyFs, rp.postPass, one, qfalse, "rpmod sky" );
+	rp.cloudPipe = RP_CreatePipeline( rp.cloudFs, rp.cloudPass, one, qfalse, "rpmod clouds" );
 	rp.aerialPipe = RP_CreatePipeline( rp.aerialFs, rp.postPass, one, qfalse, "rpmod aerial haze" );
 	rp.rimPipe = RP_CreatePipeline( rp.rimFs, rp.postPass, one, qfalse, "rpmod rim light" );
 	rp.addPipe = RP_CreatePipeline( rp.copyFs, vk.render_pass.main.handle, (VkSampleCountFlagBits)vkSamples, RP_BLEND_ADD, "rpmod add" );
@@ -1675,15 +1722,19 @@ static void RP_SetViewport( const VkRect2D *r ) {
 	qvkCmdSetScissor( vk.cmd->command_buffer, 0, 1, r );
 }
 
-static void RP_Quad3( VkPipeline pipe, VkDescriptorSet set0, VkDescriptorSet set1, VkDescriptorSet set2, const void *push, uint32_t pushSize, const VkRect2D *r ) {
-	VkDescriptorSet sets[3] = { set0, set1, set2 };
-
+static void RP_QuadSets( VkPipeline pipe, const VkDescriptorSet *sets, uint32_t numSets, const void *push, uint32_t pushSize, const VkRect2D *r ) {
 	qvkCmdBindPipeline( vk.cmd->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe );
-	qvkCmdBindDescriptorSets( vk.cmd->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rp.layout, 0, set2 != VK_NULL_HANDLE ? 3 : set1 != VK_NULL_HANDLE ? 2 : 1, sets, 0, NULL );
+	qvkCmdBindDescriptorSets( vk.cmd->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rp.layout, 0, numSets, sets, 0, NULL );
 	if ( push )
 		qvkCmdPushConstants( vk.cmd->command_buffer, rp.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pushSize, push );
 	RP_SetViewport( r );
 	qvkCmdDraw( vk.cmd->command_buffer, 4, 1, 0, 0 );
+}
+
+static void RP_Quad3( VkPipeline pipe, VkDescriptorSet set0, VkDescriptorSet set1, VkDescriptorSet set2, const void *push, uint32_t pushSize, const VkRect2D *r ) {
+	const VkDescriptorSet sets[3] = { set0, set1, set2 };
+
+	RP_QuadSets( pipe, sets, set2 != VK_NULL_HANDLE ? 3 : set1 != VK_NULL_HANDLE ? 2 : 1, push, pushSize, r );
 }
 
 // one pass into an image of our own
@@ -2874,6 +2925,10 @@ static void RP_FindHaze( drawSurf_t *drawSurfs, int numDrawSurfs, const VkRect2D
 static void RP_SkyScene( void );
 static void RP_SkyWeather( void );
 static float RP_CloudCover( void );
+static void RP_SkyNumbers( const vec3_t hour );
+static void RP_SkyNoise( void );
+static float RP_Flash( float *age );
+static qboolean RP_DrawClouds( const VkRect2D *r, VkDescriptorSet src, float cover, float rain, float flash, const float (*cam)[4], const float *tanHalf );
 static void RP_SunMapStep( void );
 static qboolean RP_SunMapReady( void );
 
@@ -2915,8 +2970,16 @@ static qboolean RP_SkyPasses( const VkRect2D *rr ) {
 			float c[4];
 		} p;
 		vec3_t sun;
+		const float rain = R_IsRaining() ? 1.0f : 0.0f;
+		float flashAge;
+		const float flash = RP_Flash( &flashAge );
 
 		RP_SkySun( sun );
+		// only a composed sky, its things and its clouds need the air and the noise worked out
+		if ( rp.skyComposed || rp.numSkyObjects > 0 || cover > 0.0f ) {
+			RP_SkyNumbers( sun );
+			RP_SkyNoise();
+		}
 		RP_RectVec( &r, p.rect );
 		RP_TanHalf( p.a );
 		p.a[2] = backEnd.viewParms.zFar;
@@ -2934,16 +2997,27 @@ static qboolean RP_SkyPasses( const VkRect2D *rr ) {
 
 		if ( skyPass ) {
 			p.sun[3] = rp.skyComposed ? 1.0f : 0.0f;		// the admin's choice, the same for everyone
-			p.b[3] = (float)rp.numSkyObjects;
+			p.b[3] = rp.noiseReady ? (float)rp.numSkyObjects : 0.0f;		// their surfaces are cut from it: a few seconds' wait, once
+			if ( cover > 0.0f && RP_DrawClouds( &r, src, cover, rain, flash, p.cam, p.a ) )
+				p.b[3] += 100.0f;
+			else if ( r_cloudDetail->integer && !rp.noiseReady && RpSky_NoiseComing() )
+				p.b[0] = 0.0f;		// a second or two, once: no flat ones that turn into others
+			p.cam[2][3] = flashAge;
 			p.c[0] = r_skySharpen->value;
-			p.c[1] = R_IsRaining() ? 1.0f : 0.0f;
-			p.c[2] = backEnd.refdef.time < rp.flashUntil ? 1.0f : 0.0f;
-			p.c[3] = 1.0f;
+			p.c[1] = rain;
+			p.c[2] = flash;
+			p.c[3] = rp.flashFrom;
 			vk_begin_render_pass( rp.postPass, rp.postFb[next], qfalse, glConfig.vidWidth, glConfig.vidHeight );
-			RP_Quad3( rp.skyPipe, src, rp.distSet, rp.skySet, &p, sizeof( p ), &r );
+			{
+				const VkDescriptorSet sets[5] = { src, rp.distSet, rp.skySet, rp.noiseSet, rp.cloudImage[0] != VK_NULL_HANDLE ? rp.cloudSet[rp.cloudNow] : rp.sceneSet };
+
+				RP_QuadSets( rp.skyPipe, sets, 5, &p, sizeof( p ), &r );
+			}
 			vk_end_render_pass();
 			src = rp.postSet[next];
 			next ^= 1;
+			p.cam[2][3] = o[2];
+			p.b[0] = cover;
 		}
 		if ( aerialPass ) {
 			if ( cover > 0.0f && r_cloudShadows->value > 0.0f )
@@ -2954,9 +3028,14 @@ static qboolean RP_SkyPasses( const VkRect2D *rr ) {
 				p.b[3] *= RP_MOON_CLOUDS;
 			p.c[0] = R_IsRaining() ? 1.0f : 0.0f;
 			p.c[1] = r_aerialHazeStart->value;
-			p.c[2] = p.c[3] = 0.0f;
+			p.c[2] = rp.skyComposed ? 1.0f : 0.0f;
+			p.c[3] = 0.0f;
 			vk_begin_render_pass( rp.postPass, rp.postFb[next], qfalse, glConfig.vidWidth, glConfig.vidHeight );
-			RP_Quad3( rp.aerialPipe, src, rp.distSet, rp.sunSet, &p, sizeof( p ), &r );
+			{
+				const VkDescriptorSet sets[4] = { src, rp.distSet, rp.sunSet, rp.skySet };
+
+				RP_QuadSets( rp.aerialPipe, sets, 4, &p, sizeof( p ), &r );
+			}
 			vk_end_render_pass();
 			src = rp.postSet[next];
 			next ^= 1;
@@ -3325,10 +3404,12 @@ sun's place, the clouds' drift and the lightning, for the sky's passes
 */
 static void RP_UploadTable( VkImage image, const void *bytes, size_t size, uint32_t width, uint32_t height );
 
+static float rpSkyTable[RP_SKY_W * RP_SKY_H * 4];		// what's in rp.skyTable
+
 static const char *rpSkyKinds[] = { "planet", "gas", "moon", "sun", "station", "nebula", "fleet", "ringed", "rainbow" };
 
 static void RP_SkyScene( void ) {
-	static float table[RP_MAX_SKYOBJ * 4 * 4];
+	float *table = rpSkyTable;
 	static char scene[4 * MAX_CVAR_VALUE_STRING];
 	const char *p;
 	int changes = 0;
@@ -3346,7 +3427,8 @@ static void RP_SkyScene( void ) {
 	rp.numSkyObjects = 0;
 	rp.skyTime = rp.skyClouds = rp.skySunYaw = -1.0f;
 	rp.skyLightning = rp.skyComposed = rp.skyHasSun = rp.skyHasMoon = qfalse;
-	Com_Memset( table, 0, sizeof( table ) );
+	Com_Memset( table, 0, RP_SKY_W * 4 * sizeof( float ) );
+	rp.skyDirty = qtrue;
 
 	p = scene;
 	while ( p ) {
@@ -3428,8 +3510,6 @@ static void RP_SkyScene( void ) {
 			rp.numSkyObjects++;
 		}
 	}
-
-	RP_UploadTable( rp.skyTable, table, sizeof( table ), RP_MAX_SKYOBJ * 4, 1 );
 }
 
 // a table image refilled: the frames drawing with it done first (it changes rarely)
@@ -3693,9 +3773,210 @@ static void RP_SkyWeather( void ) {
 	rp.cloudDrift[1] -= wind[1] * dt * 2.0f;
 
 	if ( rp.skyLightning && now >= rp.nextFlash ) {
-		rp.flashUntil = now + 80 + ( rand() % 160 );
+		rp.flashAt = now;
+		rp.flashFrom = ( rand() & 1023 ) / 1024.0f;
 		rp.nextFlash = now + 3000 + ( rand() % 9000 );
 	}
+}
+
+/*
+===============
+the table's numbers and its air, worked out again when the sun, the moon or the objects change: how
+bright the sky is shown, what lights the clouds (skytable.glsl has the places)
+===============
+*/
+static float RP_Grey( const float *c ) {
+	return c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f;
+}
+
+static float RP_Ease( float a, float b, float v ) {
+	const float t = Com_Clamp( 0.0f, 1.0f, ( v - a ) / ( b - a ) );
+	return t * t * ( 3.0f - 2.0f * t );
+}
+
+static void RP_SkyNumbers( const vec3_t hour ) {
+	static rpSkyAir_t air;
+	static float madeFor = 9.0f, noon, noonThrough;
+	float key[16], *n = rpSkyTable + RP_SKY_W * 4;
+	const float up = hour[2], strong = 0.8f;
+	float gain, weak, night, moonUp = 0.0f;
+	vec3_t light, way, moon = { 0, 0, 0 };
+
+	Com_Memset( key, 0, sizeof( key ) );
+	VectorCopy( hour, key );
+	key[3] = backEnd.viewParms.zFar;
+	if ( rp.skyHasSun ) {
+		VectorCopy( rp.skySunDir, key + 4 );
+		VectorCopy( rp.skySunColor, key + 7 );
+	}
+	if ( rp.skyHasMoon ) {
+		VectorCopy( rp.skyMoonDir, key + 10 );
+		VectorCopy( rp.skyMoonColor, key + 13 );
+	}
+	if ( !rp.skyDirty && !memcmp( key, rp.skyKey, sizeof( key ) ) )
+		return;
+	Com_Memcpy( rp.skyKey, key, sizeof( key ) );
+	rp.skyDirty = qfalse;
+
+	if ( !noon ) {
+		RpSky_Air( 0.9f, &air );
+		noon = RP_Grey( air.mean );
+		noonThrough = RP_Grey( air.through );
+	}
+	if ( fabsf( madeFor - up ) > 0.0015f ) {
+		RpSky_Air( up, &air );
+		madeFor = up;
+	}
+	// the eye gets used to the dusk, though not wholly
+	gain = 0.20f / noon * MIN( powf( noon / MAX( RP_Grey( air.mean ), 1e-7f ), 0.42f ), 9.0f );
+	VectorScale( air.through, strong / noonThrough, light );
+	weak = RP_Grey( light ) / strong;
+	if ( weak < 0.6f && weak > 0.0001f )		// low and red, it's still what lights the place
+		VectorScale( light, MIN( powf( 0.6f / weak, 0.45f ), 3.0f ), light );
+	VectorCopy( hour, way );
+	if ( rp.skyHasSun && rp.skySunDir[2] > 0.01f ) {
+		const float most = MAX( MAX( rp.skySunColor[0], MAX( rp.skySunColor[1], rp.skySunColor[2] ) ), 0.01f );
+
+		VectorCopy( rp.skySunDir, way );
+		for ( int k = 0; k < 3; k++ )
+			light[k] *= powf( rp.skySunColor[k] / most, 1.2f );
+	}
+	night = 1.0f - RP_Ease( -0.18f, 0.02f, up );
+	if ( rp.skyHasMoon && rp.skyMoonDir[2] > 0.03f ) {
+		const float cool[3] = { 0.62f, 0.78f, 1.0f };
+		const float most = MAX( MAX( rp.skyMoonColor[0], MAX( rp.skyMoonColor[1], rp.skyMoonColor[2] ) ), 0.01f );
+
+		moonUp = RP_Ease( 0.03f, 0.2f, rp.skyMoonDir[2] ) * ( 1.0f - RP_Ease( -0.12f, 0.02f, up ) );
+		for ( int k = 0; k < 3; k++ )
+			moon[k] = rp.skyMoonColor[k] / most * cool[k] * moonUp;
+		if ( RP_Grey( moon ) * 0.075f > RP_Grey( light ) ) {
+			VectorScale( moon, 0.075f, light );
+			VectorCopy( rp.skyMoonDir, way );
+		}
+	}
+
+	VectorCopy( light, n );
+	n[3] = 1.0f - RP_Ease( -0.20f, 0.02f, up );
+	VectorCopy( way, n + 4 );
+	n[7] = gain;
+	{
+		const float dark[3] = { 0.0045f, 0.0065f, 0.013f };		// the stars, and what of the moon the air spreads
+
+		for ( int k = 0; k < 3; k++ )
+			n[8 + k] = air.mean[k] * gain + ( dark[k] * night + moon[k] * 0.05f ) * 1.4f;
+	}
+	VectorCopy( moon, n + 12 );
+	n[15] = backEnd.viewParms.zFar * 0.99f;		// from how far on it's sky
+	VectorCopy( hour, n + 16 );
+	for ( int y = 0; y < RPSKY_AIR_H; y++ )
+		Com_Memcpy( rpSkyTable + ( y + 2 ) * RP_SKY_W * 4, air.rows[y * RPSKY_AIR_W], RPSKY_AIR_W * 4 * sizeof( float ) );
+	RP_UploadTable( rp.skyTable, rpSkyTable, sizeof( rpSkyTable ), RP_SKY_W, RP_SKY_H );
+}
+
+// the lightning now, 0 to 1: it flickers and dies away. How long ago it struck, in seconds
+static float RP_Flash( float *age ) {
+	const float a = rp.flashAt ? ( backEnd.refdef.time - rp.flashAt ) * 0.001f : 9.0f;
+
+	*age = a;
+	if ( a < 0.0f || a > 0.7f )
+		return 0.0f;
+	return Com_Clamp( 0.0f, 1.0f, expf( -a * 7.0f ) * ( 0.55f + 0.45f * sinf( a * 90.0f + rp.flashFrom * 40.0f ) ) + ( a > 0.18f ? 0.6f * expf( -( a - 0.18f ) * 11.0f ) : 0.0f ) );
+}
+
+// the noise's cube once its thread is done with it. Not used in this frame yet: the sky's passes come once a view
+static void RP_SkyNoise( void ) {
+	static int askedFrame;
+	const byte *bytes;
+
+	if ( rp.noiseReady || askedFrame == tr.frameCount )
+		return;
+	askedFrame = tr.frameCount;
+	bytes = RpSky_Noise();
+	if ( !bytes )
+		return;
+	qvkDeviceWaitIdle( vk.device );
+	RP_DestroyImage( &rp.noiseImage, &rp.noiseView, &rp.noiseMemory );
+	RP_CreateTable( VK_FORMAT_R8G8B8A8_UNORM, RPSKY_NOISE, RPSKY_NOISE, bytes, RPSKY_NOISE * RPSKY_NOISE * RPSKY_NOISE * 4,
+		&rp.noiseImage, &rp.noiseView, &rp.noiseMemory, "rpmod sky noise", RPSKY_NOISE );
+	RpSky_NoiseFree( qfalse );
+	RP_SetImage( rp.noiseSet, rp.noiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR, qtrue );
+	rp.noiseReady = qtrue;
+}
+
+// the clouds with depth into their own picture; qfalse: there's none, the flat ones do
+static qboolean RP_DrawClouds( const VkRect2D *r, VkDescriptorSet src, float cover, float rain, float flash, const float (*cam)[4], const float *tanHalf ) {
+	const uint32_t w = ( glConfig.vidWidth + 1 ) / 2, h = ( glConfig.vidHeight + 1 ) / 2;
+	const int next = rp.cloudNow ^ 1;
+	VkRect2D half;
+	struct {
+		float rect[4];
+		float a[4];
+		float cam[3][4];
+		float was[3][4];
+	} p;
+	float keep = 0.0f;
+
+	if ( !r_cloudDetail->integer || !rp.noiseReady || rp.cloudPipe == VK_NULL_HANDLE )
+		return qfalse;
+	if ( rp.cloudImage[0] == VK_NULL_HANDLE ) {
+		VkCommandBuffer cmd;
+
+		for ( int i = 0; i < 2; i++ )
+			RP_CreateImageSized( VK_FORMAT_R16G16B16A16_SFLOAT, w, h, &rp.cloudImage[i], &rp.cloudView[i], &rp.cloudMemory[i], va( "rpmod clouds %i", i ) );
+		cmd = vk_begin_command_buffer();
+		for ( int i = 0; i < 2; i++ )
+			vk_record_image_layout_transition( cmd, rp.cloudImage[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		vk_end_command_buffer( cmd, __func__ );
+		for ( int i = 0; i < 2; i++ )
+			RP_SetImage( rp.cloudSet[i], rp.cloudView[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, GL_LINEAR );
+		rp.cloudFrame = -1;
+	}
+	for ( int i = 0; i < 2; i++ ) {
+		if ( rp.cloudFb[i] == VK_NULL_HANDLE )
+			rp.cloudFb[i] = RP_CreateFramebufferSized( rp.cloudPass, rp.cloudView[i], w, h, "framebuffer - rpmod clouds" );
+	}
+
+	RP_RectVec( r, p.rect );
+	p.a[0] = tanHalf[0];
+	p.a[1] = tanHalf[1];
+	p.a[2] = ( tr.frameCount & 1023 ) * 0.618034f;
+	p.a[2] -= floorf( p.a[2] );
+	p.a[3] = r_cloudDetail->integer + rp.flashFrom;
+	Com_Memcpy( p.cam, cam, sizeof( p.cam ) );
+	p.cam[0][3] = cover;
+	p.cam[1][3] = rp.cloudDrift[0] / 1300.0f;		// the wind's units to km
+	p.cam[2][3] = rp.cloudDrift[1] / 1300.0f;
+	// evened out over about a dozen frames; less while lightning lights them
+	if ( rp.cloudFrame >= 0 && tr.frameCount - rp.cloudFrame >= 0 && tr.frameCount - rp.cloudFrame <= 2 && !memcmp( &rp.cloudRect, r, sizeof( *r ) ) )
+		keep = flash > 0.01f ? 0.5f : 0.92f;
+	for ( int i = 0; i < 3; i++ ) {
+		p.was[0][i] = rp.cloudWas[0][i] / MAX( rp.cloudTan[0], 0.001f );
+		p.was[1][i] = rp.cloudWas[1][i] / MAX( rp.cloudTan[1], 0.001f );
+		p.was[2][i] = rp.cloudWas[2][i];
+	}
+	p.was[0][3] = rain;
+	p.was[1][3] = flash;
+	p.was[2][3] = rp.skyComposed ? -1.0f - keep : keep;
+
+	half.offset.x = r->offset.x / 2;
+	half.offset.y = r->offset.y / 2;
+	half.extent.width = MIN( ( r->offset.x + r->extent.width + 1 ) / 2, w ) - half.offset.x;
+	half.extent.height = MIN( ( r->offset.y + r->extent.height + 1 ) / 2, h ) - half.offset.y;
+	{
+		const VkDescriptorSet sets[5] = { src, rp.distSet, rp.skySet, rp.noiseSet, rp.cloudSet[rp.cloudNow] };
+
+		vk_begin_render_pass( rp.cloudPass, rp.cloudFb[next], qfalse, w, h );
+		RP_QuadSets( rp.cloudPipe, sets, 5, &p, sizeof( p ), &half );
+		vk_end_render_pass();
+	}
+	rp.cloudNow = next;
+	rp.cloudFrame = tr.frameCount;
+	rp.cloudRect = *r;
+	for ( int i = 0; i < 3; i++ )
+		VectorCopy( cam[i], rp.cloudWas[i] );
+	rp.cloudTan[0] = tanHalf[0];
+	rp.cloudTan[1] = tanHalf[1];
+	return qtrue;
 }
 
 /*
