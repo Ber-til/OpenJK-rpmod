@@ -1063,6 +1063,7 @@ void CL_MapEditor_OpenForStory( void );
 qboolean CL_Storyteller_ChatLine( void );
 qboolean CL_Storyteller_ServerPrint( const char *text );
 void CL_Storyteller_Hook( char **argv, int argc, const char *message );
+void CL_Storyteller_OfferHook( char **argv, int argc );
 void CL_Storyteller_TriggerUsed( const char *name );
 int CL_Storyteller_UseLock( const char *name, const char **text );
 void CL_MapEditor_PickForStory( int kind );

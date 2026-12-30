@@ -430,6 +430,13 @@ Assemble a mission out of steps, then play it: NPCs, models, effects, sounds, mu
 - Ctrl+click and Shift+click pick several steps; copy, cut, paste and delete them with the buttons or Ctrl+C, Ctrl+X, Ctrl+V and Del, Ctrl+A picks them all
 - Copied steps can be pasted into another tab's story
 
+### Sharing
+
+- **Load**, pick a story, then **Share**: tick the players on your server to offer it to (or `/storyteller share <name> [player]`). The stories it plays go with it; its cinematics, camera shots and NPC routes don't
+- They're told in the console, and see it under **Load**, **Offered** (or `/storyteller offers`): the stories in it, every console command it runs, and what it uses that they don't have. **Take a copy** saves it and opens it in a tab, **Turn down** ends the offer
+- A copy never replaces a story they have (it's saved as `name-2` then), and is never played or armed by itself. An offer waits a week, on whichever server they are next
+- Both games have to be linked with C1B3R
+
 ### Arming
 
 ![](https://i.ibb.co/SD6KTCD8/openjk-x86-2026-10-14-20-17-31-527.png)
@@ -1209,6 +1216,7 @@ Some features reach other players through C1B3R, so only those with this client,
   - Not required (everyone): spawning, managing and the other NPC commands, a route walked with `local` on your own screen
 - **Storyteller**
   - Client required: the steps Say as a player, NPC talk, Walk a route, Objective, Sky look and Play cinematic; seeing players out of sight walk into a watched area
+  - Linked with C1B3R (both players): sharing a story
   - Not required (everyone): every other step, condition and timer
 - **NPC Names**
   - Client required: an admin sharing the names; seeing them needs this client

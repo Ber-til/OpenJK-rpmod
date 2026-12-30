@@ -60,8 +60,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // This lives in the engine rather than cgame so it works whatever cgame the
 // server's mod ships (RPMod loads its own).
 
+#include <string>
+#include <vector>
 #include "client.h"
 #include "qcommon/cm_public.h"
+#include "cl_presence.h"
 #include "cl_widgets.h"
 
 #define ST_TOGGLE_CMD		"storyteller"
@@ -407,7 +410,9 @@ typedef enum {
 	ST_POPUP_SAVE,
 	ST_POPUP_LOAD,
 	ST_POPUP_ARMED,
-	ST_POPUP_CHOOSE
+	ST_POPUP_CHOOSE,
+	ST_POPUP_SHARE,
+	ST_POPUP_OFFERS
 } stPopup_t;
 
 // what the choose popup lists
@@ -3532,6 +3537,12 @@ static qboolean ST_Play( stRun_t *r, stStep_t *steps, int numSteps, const char *
 				return qfalse;
 			}
 			cmd = ST_StepCommand( s, &local, &error );
+			// only a Run a command step runs what's typed in it: a name with a ; in it (someone else's
+			// story, taken from them) isn't one more command
+			if ( cmd && local && s->action != ST_A_COMMAND && strpbrk( cmd, ";\r\n" ) ) {
+				cmd = NULL;
+				error = "a name in it has a ;";
+			}
 			if ( !cmd ) {
 				Com_Printf( S_COLOR_YELLOW "%sstep %i skipped: %s\n", prefix, r->pc + 1, error ? error : "nothing to send" );
 				r->pc++;
@@ -3727,19 +3738,16 @@ static void ST_WriteLine( fileHandle_t f, const char *text ) {
 	FS_Write( text, strlen( text ), f );
 }
 
-static qboolean ST_Save( const char *name ) {
-	fileHandle_t f;
+static qboolean ST_WriteStory( const char *name, const stStep_t *steps, int numSteps ) {
+	fileHandle_t f = FS_FOpenFileWrite( ST_StoryPath( name ) );
 
-	if ( !name[0] )
-		return qfalse;
-	f = FS_FOpenFileWrite( ST_StoryPath( name ) );
 	if ( !f ) {
 		ST_Message( va( S_COLOR_RED "Couldn't write %s", ST_StoryPath( name ) ) );
 		return qfalse;
 	}
 	ST_WriteLine( f, "// Storyteller story: action, 1 if it runs, then its settings\n" );
-	for ( int i = 0; i < st.numSteps; i++ ) {
-		const stStep_t *s = &st.steps[i];
+	for ( int i = 0; i < numSteps; i++ ) {
+		const stStep_t *s = &steps[i];
 		const stActionDef_t *def = ST_Def( s );
 
 		ST_WriteLine( f, va( "%s %i", def->key, s->enabled ? 1 : 0 ) );
@@ -3748,6 +3756,12 @@ static qboolean ST_Save( const char *name ) {
 		ST_WriteLine( f, "\n" );
 	}
 	FS_FCloseFile( f );
+	return qtrue;
+}
+
+static qboolean ST_Save( const char *name ) {
+	if ( !name[0] || !ST_WriteStory( name, st.steps, st.numSteps ) )
+		return qfalse;
 	Q_strncpyz( st.name, name, sizeof( st.name ) );
 	st.dirty = qfalse;
 	ST_Message( va( S_COLOR_GREEN "Saved %s (%i step%s)", name, st.numSteps, st.numSteps == 1 ? "" : "s" ) );
@@ -3778,17 +3792,13 @@ static int ST_SplitLine( char *line, char **argv, int max ) {
 	return argc;
 }
 
-// a saved story's steps; how many, -1 if there is none
-static int ST_ReadStory( const char *name, stStep_t *steps, int max, int *skipped ) {
-	char *buf, *line, *next, *argv[ST_MAX_FIELDS + 2];
+// a story's text as steps, the text cut up in place; how many
+static int ST_ParseStory( char *buf, stStep_t *steps, int max, int *skipped ) {
+	char *line, *next, *argv[ST_MAX_FIELDS + 2];
 	int len, argc, count = 0;
 	stStep_t *s;
 
 	*skipped = 0;
-	len = FS_ReadFile( ST_StoryPath( name ), (void **)&buf );
-	if ( len < 0 || !buf )
-		return -1;
-
 	for ( line = buf; line && *line; line = next ) {
 		next = strchr( line, '\n' );
 		if ( next )
@@ -3822,6 +3832,18 @@ static int ST_ReadStory( const char *name, stStep_t *steps, int max, int *skippe
 		if ( s->action == ST_A_TRIGGER && !Q_stricmp( s->values[0], "door or button" ) )
 			Q_strncpyz( s->values[0], "door", ST_VALUE_LEN );
 	}
+	return count;
+}
+
+// a saved story's steps; how many, -1 if there is none
+static int ST_ReadStory( const char *name, stStep_t *steps, int max, int *skipped ) {
+	char *buf;
+	int count;
+
+	*skipped = 0;
+	if ( FS_ReadFile( ST_StoryPath( name ), (void **)&buf ) < 0 || !buf )
+		return -1;
+	count = ST_ParseStory( buf, steps, max, skipped );
 	FS_FreeFile( buf );
 	return count;
 }
@@ -4050,6 +4072,485 @@ static void ST_DoSave( void ) {
 		st.popup = ST_POPUP_NONE;
 		st.focus = ST_F_NONE;
 	}
+}
+
+/*
+===============================================================================
+
+SHARING
+
+A saved story offered to other players here, with the stories it plays: C1B3R keeps the offer for
+their account (a week), they look at what's in it and take a copy or not. A copy never goes over
+a story they have, and is never played or armed by itself. The commands a story runs on the
+machine that plays it are shown before it's taken.
+
+===============================================================================
+*/
+
+#define ST_SHARE_MAX		16		// players at once, and stories in one offer, as C1B3R takes
+#define ST_MAX_OFFERS		30
+#define ST_SHARE_NAME		38		// a copy's name before its number: its path is a MAX_QPATH
+
+typedef enum {
+	ST_ASK_SHARE,
+	ST_ASK_GET,
+	ST_ASK_DONE
+} stAsk_t;
+
+typedef struct {
+	int			id;
+	char		name[MAX_QPATH];
+	char		from[MAX_NAME_LENGTH * 2];
+	int			stories;
+} stOffer_t;
+
+typedef struct {
+	std::string	text;
+	qboolean	raw;			// a command: its colour codes shown
+} stOfferLine_t;
+
+typedef struct {
+	std::string	name, text;
+} stShared_t;
+
+static httpRequest_t stOffersHttp, stShareHttp;		// the list; sharing, looking at one, done with it
+
+static struct {
+	char		story[MAX_QPATH];			// the one offered
+	qboolean	picked[MAX_CLIENTS];
+	char		said[MAX_CLIENTS][48];
+	int			scroll;
+
+	stAsk_t		asked;						// what stShareHttp is on
+	stOffer_t	offers[ST_MAX_OFFERS];
+	int			numOffers;
+	int			newest;						// the newest offer told of
+	char		session[64];				// the C1B3R session the offers were asked in
+	qboolean	askAgain;
+	stList_t	list, lineList;
+
+	int			shownId;					// the offer whose stories these are
+	int			askedId;
+	std::vector<stShared_t>		stories;
+	std::vector<stOfferLine_t>	lines;
+} stShare;
+
+static qboolean ST_SharePost( httpRequest_t *req, const char *path, const std::string &fields ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session || req->state == HTTP_BUSY )
+		return qfalse;
+	CL_Presence_Json( body, session );
+	body += fields + "}";
+	return CL_Presence_Post( req, path, body );
+}
+
+// an answer's lines, each split at its tabs, to fn
+template <typename F> static void ST_ShareLines( const char *answer, F fn ) {
+	while ( *answer ) {
+		const size_t len = strcspn( answer, "\n" );
+		std::vector<std::string> fields;
+		std::string line( answer, len );
+		size_t at = 0, tab;
+
+		do {
+			tab = line.find( '\t', at );
+			fields.push_back( CL_Presence_Unfield( line.substr( at, tab == std::string::npos ? tab : tab - at ).c_str() ) );
+			at = tab + 1;
+		} while ( tab != std::string::npos );
+		fn( fields );
+		answer += len;
+		if ( *answer )
+			answer++;
+	}
+}
+
+// what went wrong, as C1B3R says it; one from before stories were shared has no such page
+static const char *ST_ShareError( const httpRequest_t *req ) {
+	static char why[256];
+
+	if ( req->status == 404 && !Q_stricmpn( req->answer, "404", 3 ) )
+		return "C1B3R can't share stories yet";
+	if ( req->status <= 0 || !req->answer[0] )
+		return "C1B3R didn't answer";
+	Q_strncpyz( why, req->answer, sizeof( why ) );
+	why[strcspn( why, "\r\n" )] = '\0';
+	return why;
+}
+
+// said in the window, and in the console when it's closed
+static void ST_ShareSay( const char *text ) {
+	ST_Message( text );
+	if ( !st.open )
+		Com_Printf( "Storyteller: %s\n", text );
+}
+
+static qboolean ST_ShareNameOk( const char *name ) {
+	const char *c = name;
+
+	while ( *c && ST_NameChar( (byte)*c ) )
+		c++;
+	return (qboolean)( name[0] && !*c && strlen( name ) < 60 );
+}
+
+// a saved story and those it plays, and those they play, once each
+static void ST_ShareCollect( const char *name, std::vector<stShared_t> &out, std::vector<std::string> &missing, stStep_t *steps ) {
+	std::vector<std::string> todo( 1, name );
+
+	for ( size_t i = 0; i < todo.size(); i++ ) {
+		stShared_t one;
+		char *buf;
+		int count, skipped;
+
+		if ( !ST_ShareNameOk( todo[i].c_str() ) || FS_ReadFile( ST_StoryPath( todo[i].c_str() ), (void **)&buf ) < 0 || !buf ) {
+			missing.push_back( todo[i] );
+			continue;
+		}
+		one.name = todo[i];
+		one.text = buf;
+		out.push_back( one );
+		count = ST_ParseStory( buf, steps, ST_MAX_STEPS, &skipped );
+		FS_FreeFile( buf );
+		for ( int k = 0; k < count; k++ ) {
+			qboolean have = qfalse;
+
+			if ( steps[k].action != ST_A_PLAYSTORY || !steps[k].values[0][0] )
+				continue;
+			for ( const std::string &t : todo )
+				have = (qboolean)( have || !Q_stricmp( t.c_str(), steps[k].values[0] ) );
+			if ( !have )
+				todo.push_back( steps[k].values[0] );
+		}
+	}
+}
+
+static void ST_ShareSend( void ) {
+	std::vector<stShared_t> stories;
+	std::vector<std::string> missing;
+	std::string fields = ",\"stories\":[";
+	stStep_t *steps;
+	int n = 0;
+
+	for ( int c = 0; c < MAX_CLIENTS; c++ )
+		n += stShare.picked[c] && CL_PlayerSlotName( c )[0] ? 1 : 0;
+	if ( !n || n > ST_SHARE_MAX ) {
+		ST_ShareSay( n ? va( S_COLOR_YELLOW "At most %i players at once", ST_SHARE_MAX ) : S_COLOR_YELLOW "Tick the players first" );
+		return;
+	}
+	if ( !CL_Presence_Session() ) {
+		ST_ShareSay( S_COLOR_YELLOW "Not connected to C1B3R: it carries the stories" );
+		return;
+	}
+	steps = (stStep_t *)Z_Malloc( ST_MAX_STEPS * sizeof( stStep_t ), TAG_GENERAL, qfalse );
+	ST_ShareCollect( stShare.story, stories, missing, steps );
+	Z_Free( steps );
+	if ( stories.empty() || Q_stricmp( stories[0].name.c_str(), stShare.story ) ) {
+		ST_ShareSay( va( S_COLOR_RED "No story called %s", stShare.story ) );
+		return;
+	}
+	for ( const std::string &m : missing )
+		Com_Printf( S_COLOR_YELLOW "Storyteller: %s plays a story called %s, which you don't have: it goes without it\n", stShare.story, m.c_str() );
+
+	for ( size_t i = 0; i < stories.size(); i++ ) {
+		fields += i ? ",{\"name\":" : "{\"name\":";
+		CL_Presence_Json( fields, stories[i].name.c_str() );
+		fields += ",\"text\":";
+		CL_Presence_Json( fields, stories[i].text.c_str() );
+		fields += "}";
+	}
+	fields += "],\"clients\":[";
+	n = 0;
+	for ( int c = 0; c < MAX_CLIENTS; c++ ) {
+		if ( !stShare.picked[c] || !CL_PlayerSlotName( c )[0] )
+			continue;
+		fields += va( "%s%i", n++ ? "," : "", c );
+		stShare.said[c][0] = '\0';
+	}
+	fields += "]";
+	if ( !ST_SharePost( &stShareHttp, "/v2/stories/share", fields ) ) {
+		ST_ShareSay( S_COLOR_YELLOW "Wait: still busy with the last one" );
+		return;
+	}
+	stShare.asked = ST_ASK_SHARE;
+}
+
+static void ST_OpenShare( const char *name ) {
+	Q_strncpyz( stShare.story, name, sizeof( stShare.story ) );
+	memset( stShare.picked, 0, sizeof( stShare.picked ) );
+	memset( stShare.said, 0, sizeof( stShare.said ) );
+	stShare.scroll = 0;
+	st.popup = ST_POPUP_SHARE;
+	st.focus = ST_F_NONE;
+}
+
+static void ST_OpenOffers( void ) {
+	memset( &stShare.list, 0, sizeof( stShare.list ) );
+	stShare.list.sel = stShare.numOffers ? 0 : -1;
+	stShare.list.lastClickRow = -1;
+	stShare.askedId = stShare.shownId = 0;
+	stShare.askAgain = qtrue;
+	st.popup = ST_POPUP_OFFERS;
+	st.focus = ST_F_NONE;
+}
+
+// a line of what's in an offer, broken where it's long: nothing of a command is left out
+static void ST_OfferLine( const char *text, qboolean raw ) {
+	std::string all( text );
+	const size_t width = 62;
+
+	do {
+		stOfferLine_t line;
+		size_t cut = all.size() <= width ? all.size() : all.rfind( ' ', width );
+
+		if ( all.size() > width && ( cut == std::string::npos || cut < width / 2 ) )
+			cut = width;		// one long word
+		line.text = all.substr( 0, cut );
+		line.raw = raw;
+		stShare.lines.push_back( line );
+		all.erase( 0, cut );
+		if ( all.find_first_not_of( ' ' ) == std::string::npos )
+			all.clear();
+		if ( !all.empty() )
+			all.insert( 0, "  " );
+	} while ( !all.empty() );
+}
+
+// what's in the offer shown: its stories, the commands they run, and what they use that isn't in it
+static void ST_OfferDescribe( void ) {
+	stStep_t *steps = (stStep_t *)Z_Malloc( ST_MAX_STEPS * sizeof( stStep_t ), TAG_GENERAL, qfalse );
+	std::vector<std::string> commands, needs;
+
+	stShare.lines.clear();
+	memset( &stShare.lineList, 0, sizeof( stShare.lineList ) );
+	stShare.lineList.sel = stShare.lineList.lastClickRow = -1;
+	for ( size_t i = 0; i < stShare.stories.size(); i++ ) {
+		std::string text = stShare.stories[i].text;
+		int skipped;
+		const int count = ST_ParseStory( &text[0], steps, ST_MAX_STEPS, &skipped );
+
+		ST_OfferLine( va( "%s" S_COLOR_GREY "  %i step%s%s", stShare.stories[i].name.c_str(), count, count == 1 ? "" : "s", i ? ", played by it" : "" ), qfalse );
+		if ( skipped )
+			ST_OfferLine( va( S_COLOR_YELLOW "  %i line%s your client doesn't know: left out", skipped, skipped == 1 ? "" : "s" ), qfalse );
+		for ( int k = 0; k < count; k++ ) {
+			const char *v = steps[k].values[0], *kind = NULL;
+
+			if ( !v[0] )
+				continue;
+			if ( steps[k].action == ST_A_COMMAND )
+				commands.push_back( v );
+			else if ( steps[k].action == ST_A_CINEMATIC && CL_Cinematic_PlayMs( v ) < 0 )
+				kind = "the cinematic ";
+			else if ( steps[k].action == ST_A_CAM_SHOT )
+				kind = "the camera shot ";
+			else if ( steps[k].action == ST_A_NPC_WALK && steps[k].values[1][0] )
+				kind = "the NPC route ", v = steps[k].values[1];
+			if ( kind ) {
+				const std::string need = std::string( kind ) + v;
+				qboolean have = qfalse;
+
+				for ( const std::string &n : needs )
+					have = (qboolean)( have || n == need );
+				if ( !have )
+					needs.push_back( need );
+			}
+		}
+	}
+	Z_Free( steps );
+	if ( !commands.empty() ) {
+		ST_OfferLine( S_COLOR_YELLOW "Played, it runs these in your console:", qfalse );
+		for ( const std::string &c : commands )
+			ST_OfferLine( ( "  " + c ).c_str(), qtrue );
+	}
+	if ( !needs.empty() ) {
+		ST_OfferLine( S_COLOR_GREY "It uses these, which aren't sent with it:", qfalse );
+		for ( const std::string &n : needs )
+			ST_OfferLine( ( "  " + n ).c_str(), qtrue );
+	}
+}
+
+static void ST_OfferDone( int id, qboolean taken ) {
+	if ( ST_SharePost( &stShareHttp, "/v2/stories/done", va( ",\"offer\":%i,\"taken\":%i", id, taken ? 1 : 0 ) ) )
+		stShare.asked = ST_ASK_DONE;
+}
+
+// the offer shown, saved as stories of yours: under their names, or name-2... where you have others called that
+static void ST_OfferTake( void ) {
+	const size_t num = stShare.stories.size();
+	stStep_t *steps = (stStep_t *)Z_Malloc( ST_MAX_STEPS * sizeof( stStep_t ), TAG_GENERAL, qfalse );
+	std::vector<std::string> names;
+	char first[MAX_QPATH];
+
+	for ( size_t i = 0; i < num; i++ ) {
+		std::string name = stShare.stories[i].name;
+
+		for ( int n = 2; ; n++ ) {
+			qboolean used = (qboolean)( FS_ReadFile( ST_StoryPath( name.c_str() ), NULL ) >= 0 );
+
+			for ( const std::string &other : names )
+				used = (qboolean)( used || !Q_stricmp( other.c_str(), name.c_str() ) );
+			if ( !used )
+				break;
+			name = stShare.stories[i].name.substr( 0, ST_SHARE_NAME ) + va( "-%i", n );
+		}
+		names.push_back( name );
+	}
+	for ( size_t i = 0; i < num; i++ ) {
+		std::string text = stShare.stories[i].text;
+		int skipped;
+		const int count = ST_ParseStory( &text[0], steps, ST_MAX_STEPS, &skipped );
+
+		// the stories it plays, by the names they have here
+		for ( int k = 0; k < count; k++ ) {
+			for ( size_t j = 0; steps[k].action == ST_A_PLAYSTORY && j < num; j++ ) {
+				if ( Q_stricmp( steps[k].values[0], stShare.stories[j].name.c_str() ) )
+					continue;
+				Q_strncpyz( steps[k].values[0], names[j].c_str(), ST_VALUE_LEN );
+				break;
+			}
+		}
+		if ( !ST_WriteStory( names[i].c_str(), steps, count ) ) {
+			Z_Free( steps );
+			return;			// said why; the offer stays
+		}
+		Com_Printf( S_COLOR_GREEN "Storyteller: " S_COLOR_WHITE "saved %s (%i step%s)\n", names[i].c_str(), count, count == 1 ? "" : "s" );
+	}
+	Z_Free( steps );
+	ST_OfferDone( stShare.shownId, qtrue );
+	Q_strncpyz( first, names[0].c_str(), sizeof( first ) );
+	st.popup = ST_POPUP_NONE;
+	if ( ST_LoadInTab( first ) )
+		ST_Message( va( S_COLOR_GREEN "Taken: saved as %s%s", first, num > 1 ? va( ", with %i it plays", (int)num - 1 ) : "" ) );
+}
+
+static void ST_ShareFrame( void ) {
+	const char *session = CL_Presence_Session();
+
+	// offers wait at C1B3R: asked for once connected, when told of one, and when they're shown
+	if ( session && ( stShare.askAgain || Q_stricmp( stShare.session, session ) )
+		&& ST_SharePost( &stOffersHttp, "/v2/stories/offers", "" ) ) {
+		Q_strncpyz( stShare.session, session, sizeof( stShare.session ) );
+		stShare.askAgain = qfalse;
+	}
+
+	if ( HTTP_Poll( &stOffersHttp ) && stOffersHttp.status == 200 ) {
+		const int had = stShare.numOffers && stShare.list.sel >= 0 && stShare.list.sel < stShare.numOffers ? stShare.offers[stShare.list.sel].id : 0;
+		int newest = stShare.newest;
+
+		stShare.numOffers = 0;
+		stShare.list.sel = -1;
+		ST_ShareLines( stOffersHttp.answer, [&]( const std::vector<std::string> &f ) {
+			if ( f[0] != "offer" || f.size() < 5 || stShare.numOffers >= ST_MAX_OFFERS )
+				return;
+			stOffer_t *o = &stShare.offers[stShare.numOffers++];
+
+			o->id = atoi( f[1].c_str() );
+			Q_strncpyz( o->name, f[2].c_str(), sizeof( o->name ) );
+			Q_strncpyz( o->from, f[3].c_str(), sizeof( o->from ) );
+			o->stories = atoi( f[4].c_str() );
+			if ( o->id == had )
+				stShare.list.sel = stShare.numOffers - 1;
+			if ( o->id > stShare.newest )
+				Com_Printf( S_COLOR_CYAN "Storyteller: " S_COLOR_WHITE "%s" S_COLOR_WHITE " offers you the story %s: /storyteller offers\n", o->from, o->name );
+			newest = Q_max( newest, o->id );
+		} );
+		stShare.newest = newest;
+		if ( stShare.list.sel < 0 && stShare.numOffers )
+			stShare.list.sel = 0;
+	}
+
+	if ( HTTP_Poll( &stShareHttp ) ) {
+		if ( stShareHttp.status != 200 ) {
+			ST_ShareSay( va( S_COLOR_YELLOW "%s", ST_ShareError( &stShareHttp ) ) );
+			if ( stShare.asked != ST_ASK_SHARE )
+				stShare.askAgain = qtrue;
+		} else if ( stShare.asked == ST_ASK_SHARE ) {
+			int sent = 0, skipped = 0;
+
+			ST_ShareLines( stShareHttp.answer, [&]( const std::vector<std::string> &f ) {
+				const int c = f.size() >= 2 ? atoi( f[1].c_str() ) : -1;
+
+				if ( c < 0 || c >= MAX_CLIENTS )
+					return;
+				if ( f[0] == "sent" ) {
+					sent++;
+					stShare.picked[c] = qfalse;
+					if ( f.size() >= 3 && f[2] == "1" ) {
+						Q_strncpyz( stShare.said[c], S_COLOR_YELLOW "sees it once updated", sizeof( stShare.said[c] ) );
+						Com_Printf( S_COLOR_YELLOW "Storyteller: %s" S_COLOR_YELLOW "'s client is too old: the offer waits a week for them to update\n", CL_PlayerSlotName( c ) );
+					} else {
+						Q_strncpyz( stShare.said[c], S_COLOR_GREEN "offered", sizeof( stShare.said[c] ) );
+					}
+				} else if ( f[0] == "skip" ) {
+					const char *why = f.size() >= 3 ? f[2].c_str() : "not sent";
+
+					skipped++;
+					Q_strncpyz( stShare.said[c], va( S_COLOR_YELLOW "%s", why ), sizeof( stShare.said[c] ) );
+					Com_Printf( S_COLOR_YELLOW "Storyteller: not offered to %s" S_COLOR_YELLOW ": %s\n", CL_PlayerSlotName( c ), why );
+				}
+			} );
+			ST_ShareSay( skipped ? va( S_COLOR_YELLOW "%s offered to %i, not to %i", stShare.story, sent, skipped )
+				: va( S_COLOR_GREEN "%s offered to %i: they choose to take it", stShare.story, sent ) );
+		} else if ( stShare.asked == ST_ASK_GET ) {
+			stShare.stories.clear();
+			ST_ShareLines( stShareHttp.answer, [&]( const std::vector<std::string> &f ) {
+				stShared_t one;
+
+				if ( f[0] != "story" || f.size() < 3 || !ST_ShareNameOk( f[1].c_str() ) || stShare.stories.size() >= ST_SHARE_MAX )
+					return;
+				one.name = f[1];
+				one.text = f[2];
+				stShare.stories.push_back( one );
+			} );
+			stShare.shownId = stShare.askedId;
+			ST_OfferDescribe();
+		} else {
+			stShare.askAgain = qtrue;
+		}
+	}
+
+	// the picked offer's stories, to look at
+	if ( st.open && st.popup == ST_POPUP_OFFERS && stShare.list.sel >= 0 && stShare.list.sel < stShare.numOffers
+		&& stShare.askedId != stShare.offers[stShare.list.sel].id ) {
+		const int id = stShare.offers[stShare.list.sel].id;
+
+		if ( ST_SharePost( &stShareHttp, "/v2/stories/get", va( ",\"offer\":%i", id ) ) ) {
+			stShare.asked = ST_ASK_GET;
+			stShare.askedId = id;
+			stShare.shownId = 0;
+		}
+	}
+}
+
+// cmd:storyoffer/<client>/<offer>: someone offers this player a story
+void CL_Storyteller_OfferHook( char **argv, int argc ) {
+	if ( argc >= 1 && atoi( argv[0] ) == clc.clientNum )
+		stShare.askAgain = qtrue;
+}
+
+// a saved story offered from the console: to the player named, or in the window to those ticked there
+static void ST_ShareCommand( const char *name, const char *who ) {
+	int c;
+
+	if ( FS_ReadFile( ST_StoryPath( name ), NULL ) < 0 ) {
+		Com_Printf( "Storyteller: no story called %s\n", name );
+		return;
+	}
+	if ( !who[0] ) {
+		CL_Storyteller_Open();
+		if ( st.open )
+			ST_OpenShare( name );
+		return;
+	}
+	c = ST_FindPlayer( who );
+	if ( c < 0 || c == clc.clientNum ) {
+		Com_Printf( "Storyteller: %s\n", c < 0 ? va( "nobody here (or more than one) is called %s", who ) : "that's you" );
+		return;
+	}
+	Q_strncpyz( stShare.story, name, sizeof( stShare.story ) );
+	memset( stShare.picked, 0, sizeof( stShare.picked ) );
+	stShare.picked[c] = qtrue;
+	ST_ShareSend();
 }
 
 /*
@@ -5658,6 +6159,7 @@ void CL_Storyteller_Frame( void ) {
 	ST_VarsFrame();
 	ST_PickFrame();
 	ST_RunFrame();
+	ST_ShareFrame();
 	ST_FarFrame();
 	ST_ReportFrame();
 }
@@ -5719,6 +6221,12 @@ void CL_Storyteller_f( void ) {
 		// in a tab of its own, as the Load list does
 		if ( !ST_LoadInTab( Cmd_Argv( 2 ) ) )
 			Com_Printf( "Storyteller: couldn't open %s\n", Cmd_Argv( 2 ) );
+	} else if ( !Q_stricmp( arg, "share" ) && Cmd_Argc() >= 3 ) {
+		ST_ShareCommand( Cmd_Argv( 2 ), Cmd_ArgsFrom( 3 ) );
+	} else if ( !Q_stricmp( arg, "offers" ) ) {
+		CL_Storyteller_Open();
+		if ( st.open )
+			ST_OpenOffers();
 	} else if ( !Q_stricmp( arg, "arm" ) && Cmd_Argc() >= 3 ) {
 		const char *how = Cmd_Argv( 3 );
 		// all: every story open in a tab
@@ -5769,6 +6277,8 @@ void CL_Storyteller_f( void ) {
 		Com_Printf( "       storyteller open <name>      open a saved story in a tab of its own\n" );
 		Com_Printf( "       storyteller save <name>      save the story\n" );
 		Com_Printf( "       storyteller list             list the saved stories\n" );
+		Com_Printf( "       storyteller share <name> [player]  offer a saved story to other players: they take a copy or not\n" );
+		Com_Printf( "       storyteller offers           the stories offered to you\n" );
 		Com_Printf( "       storyteller arm <name> [again|<times>]  arm a saved story: it plays when its first step\n" );
 		Com_Printf( "                                    is set off, once, every time with again, or that many times\n" );
 		Com_Printf( "       storyteller arm all [again|<times>]  arm every story open in a tab (those starting with a When)\n" );
@@ -6826,7 +7336,7 @@ static void ST_DrawBar( void ) {
 	}
 	if ( ST_Button( ST_ACTIONS_X + 52, y, 48, "Save", qfalse, (qboolean)( st.numSteps > 0 ) ) )
 		ST_OpenSave();
-	if ( ST_Button( ST_ACTIONS_X + 104, y, 46, "Load", qfalse, qtrue ) )
+	if ( ST_Button( ST_ACTIONS_X + 104, y, 46, "Load", (qboolean)( stShare.numOffers > 0 ), qtrue ) )
 		ST_OpenLoad();
 
 	if ( !st.run.running ) {
@@ -7049,8 +7559,126 @@ static void ST_DrawArmedPopup( void ) {
 		st.popup = ST_POPUP_NONE;
 }
 
+#define ST_SHARE_ROW		16.0f
+#define ST_SHARE_ROWS		14
+
+// the players a story can go to: the one aimed at first, then the rest; you left out
+static int ST_SharePlayers( int *out ) {
+	const int aimed = CL_AimedPlayer( 1024.0f );
+	int n = 0;
+
+	if ( aimed >= 0 && aimed != clc.clientNum && CL_PlayerSlotName( aimed )[0] )
+		out[n++] = aimed;
+	for ( int c = 0; c < MAX_CLIENTS; c++ ) {
+		if ( c != clc.clientNum && c != aimed && CL_PlayerSlotName( c )[0] )
+			out[n++] = c;
+	}
+	return n;
+}
+
+static void ST_DrawSharePopup( void ) {
+	const float x = ST_POPUP_X, w = ST_POPUP_W, y = 80, h = 320;
+	const qboolean busy = (qboolean)( stShareHttp.state == HTTP_BUSY );
+	int players[MAX_CLIENTS], picked = 0;
+	const int n = ST_SharePlayers( players );
+
+	for ( int c = 0; c < MAX_CLIENTS; c++ ) {
+		if ( !CL_PlayerSlotName( c )[0] ) {		// they left
+			stShare.picked[c] = qfalse;
+			stShare.said[c][0] = '\0';
+		}
+		picked += stShare.picked[c] ? 1 : 0;
+	}
+	ST_Box( x, y, w, h, stPanelOpaque );
+	ST_TextClipped( x + 8, y + 8, w - 16, va( "Share %s", stShare.story ), stWhite );
+	ST_TextWrapped( x + 8, y + 24, w - 16, "A copy as it's saved, with the stories it plays. Not its cinematics, camera shots and NPC routes.", stDim, 2 );
+
+	if ( ST_InRect( x, y, w, h ) )
+		stShare.scroll += st.wheel;
+	stShare.scroll = Com_Clampi( 0, Q_max( 0, n - ST_SHARE_ROWS ), stShare.scroll );
+	if ( !n )
+		ST_Text( x + 8, y + 60, S_COLOR_GREY "Nobody else is here", stWhite );
+	for ( int i = stShare.scroll; i < n && i < stShare.scroll + ST_SHARE_ROWS; i++ ) {
+		const int c = players[i];
+		const float ry = y + 54 + ( i - stShare.scroll ) * ST_SHARE_ROW;
+		const qboolean linked = CL_Presence_Linked( c );
+
+		if ( stShare.picked[c] )
+			ST_Fill( x + 8, ry, w - 16, ST_SHARE_ROW - 1, stHighlight );
+		else if ( linked && ST_InRect( x + 8, ry, w - 16, ST_SHARE_ROW - 1 ) )
+			ST_Fill( x + 8, ry, w - 16, ST_SHARE_ROW - 1, stHoverBox );
+		ST_Box( x + 11, ry + 3, 9, 9, stPanelLight );
+		if ( stShare.picked[c] )
+			ST_Fill( x + 13, ry + 5, 5, 5, stWhite );
+		ST_TextClipped( x + 26, ry + 1, 120, CL_PlayerSlotName( c ), linked ? stWhite : stDim );
+		ST_TextClipped( x + 150, ry + 1, w - 160, stShare.said[c][0] ? stShare.said[c] : linked ? "" : S_COLOR_GREY "no C1B3R link", stWhite );
+		if ( linked && ST_Clicked( x + 8, ry, w - 16, ST_SHARE_ROW - 1 ) )
+			stShare.picked[c] = (qboolean)!stShare.picked[c];
+	}
+	if ( n > ST_SHARE_ROWS )
+		ST_Text( x + 8, y + h - 38, va( S_COLOR_GREY "%i-%i of %i: the wheel scrolls", stShare.scroll + 1, Q_min( n, stShare.scroll + ST_SHARE_ROWS ), n ), stWhite );
+
+	if ( ST_Button( x + 8, y + h - 22, 110, busy ? "Sending" : va( "Offer to %i", picked ), qfalse, (qboolean)( picked && !busy ) ) )
+		ST_ShareSend();
+	if ( ST_Button( x + w - 88, y + h - 22, 80, "Close", qfalse, qtrue ) )
+		st.popup = ST_POPUP_NONE;
+}
+
+static void ST_DrawOfferRow( int row, float x, float y, float w ) {
+	const stOffer_t *o = &stShare.offers[row];
+
+	ST_TextClipped( x, y, w * 0.5f - 4, o->name, stWhite );
+	ST_TextClipped( x + w * 0.5f, y, w * 0.5f, va( S_COLOR_GREY "from " S_COLOR_WHITE "%s", o->from ), stWhite );
+}
+
+static void ST_DrawOfferLine( int row, float x, float y, float w ) {
+	const stOfferLine_t *l = &stShare.lines[row];
+
+	if ( l->raw )
+		ST_RawText( x, y, l->text.c_str(), stWhite );
+	else
+		ST_Text( x, y, l->text.c_str(), stWhite );
+}
+
+static void ST_DrawOffersPopup( void ) {
+	const float x = 130, w = 380, y = 60, h = 350;
+	const qboolean busy = (qboolean)( stShareHttp.state == HTTP_BUSY );
+	const stOffer_t *o = stShare.list.sel >= 0 && stShare.list.sel < stShare.numOffers ? &stShare.offers[stShare.list.sel] : NULL;
+	const qboolean shown = (qboolean)( o && stShare.shownId == o->id && !stShare.stories.empty() );
+
+	ST_Box( x, y, w, h, stPanelOpaque );
+	ST_Text( x + 8, y + 8, va( "Stories offered to you" S_COLOR_GREY "  %i", stShare.numOffers ), stWhite );
+	if ( !stShare.numOffers )
+		ST_TextWrapped( x + 8, y + 30, w - 16, "Nobody has offered you a story. An offer waits a week for you.", stDim, 3 );
+	else
+		ST_List( &stShare.list, stShare.numOffers, x + 8, y + 26, w - 16, 84, ST_DrawOfferRow, NULL );
+	if ( shown )
+		ST_List( &stShare.lineList, (int)stShare.lines.size(), x + 8, y + 122, w - 16, h - 154, ST_DrawOfferLine, NULL );
+	else if ( o )
+		ST_Text( x + 8, y + 122, S_COLOR_GREY "Asking what's in it", stWhite );
+	stShare.lineList.sel = -1;
+
+	if ( ST_Button( x + 8, y + h - 22, 100, "Take a copy", qfalse, (qboolean)( shown && !busy ) ) ) {
+		ST_OfferTake();
+		return;
+	}
+	if ( ST_Button( x + 114, y + h - 22, 90, "Turn down", qfalse, (qboolean)( o && !busy ) ) )
+		ST_OfferDone( o->id, qfalse );
+	if ( ST_Button( x + w - 88, y + h - 22, 80, "Close", qfalse, qtrue ) )
+		st.popup = ST_POPUP_NONE;
+}
+
 static void ST_DrawPopup( void ) {
 	const float x = ST_POPUP_X, w = ST_POPUP_W;
+
+	if ( st.popup == ST_POPUP_SHARE ) {
+		ST_DrawSharePopup();
+		return;
+	}
+	if ( st.popup == ST_POPUP_OFFERS ) {
+		ST_DrawOffersPopup();
+		return;
+	}
 
 	if ( st.popup == ST_POPUP_ARMED ) {
 		ST_DrawArmedPopup();
@@ -7090,9 +7718,18 @@ static void ST_DrawPopup( void ) {
 	}
 	if ( st.dirty )
 		ST_Text( x + 8, y + h - 44, S_COLOR_YELLOW "The story open now isn't saved", stWhite );
-	if ( ST_Button( x + 8, y + h - 22, 80, "Load", qfalse, (qboolean)( st.storyList.sel >= 0 && st.storyList.sel < st.numStories ) ) )
+	const qboolean haveStory = (qboolean)( st.storyList.sel >= 0 && st.storyList.sel < st.numStories );
+	if ( ST_Button( x + 8, y + h - 22, 62, "Load", qfalse, haveStory ) )
 		picked = st.storyList.sel;
-	if ( ST_Button( x + w - 88, y + h - 22, 80, "Cancel", qfalse, qtrue ) )
+	if ( ST_Button( x + 76, y + h - 22, 62, "Share", qfalse, haveStory ) ) {
+		ST_OpenShare( st.stories[st.storyList.sel] );
+		return;
+	}
+	if ( ST_Button( x + 144, y + h - 22, 80, va( "Offered (%i)", stShare.numOffers ), (qboolean)( stShare.numOffers > 0 ), qtrue ) ) {
+		ST_OpenOffers();
+		return;
+	}
+	if ( ST_Button( x + w - 70, y + h - 22, 62, "Cancel", qfalse, qtrue ) )
 		st.popup = ST_POPUP_NONE;
 	if ( picked >= 0 && picked < st.numStories && ST_LoadInTab( st.stories[picked] ) )
 		st.popup = ST_POPUP_NONE;

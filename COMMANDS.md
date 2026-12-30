@@ -130,6 +130,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/storyteller continue` goes on past a "wait for me" step (bind it to a key)
 - `/storyteller stop` stops playing
 - `/storyteller save <name>` saves the story; `/storyteller load <name>` loads one; `/storyteller list` lists them
+- `/storyteller share <name> [player]` offers a saved story to a player here, by name or number, or without one to those you tick; `/storyteller offers` shows the stories offered to you
 - `/storyteller open <name>` opens a saved story in a tab of its own
 - `/storyteller markers [on|off]` draws where the armed stories wait, on your screen
 - `/storyteller arm <name> [again|<times>]` arms a saved story: it plays when its first step is set off, once, every time with `again`, or that many times
