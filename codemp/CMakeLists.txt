@@ -487,6 +487,7 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_soundmanager.cpp"
 		"${MPDir}/client/cl_radialmenu.cpp"
 		"${MPDir}/client/cl_saberstyle.cpp"
+		"${MPDir}/client/cl_deflect.cpp"
 		"${MPDir}/client/cl_rpadmin.cpp"
 		"${MPDir}/client/cl_emotepreview.cpp"
 		"${MPDir}/client/cl_extras.cpp"

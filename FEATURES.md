@@ -37,6 +37,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Chat Capitals](#chat-capitals)
 - [Console Key](#console-key)
 - [Saber Light](#saber-light)
+- [Your Own Deflections](#your-own-deflections)
 - [NPC Names](#npc-names)
 - [RPMod Colors in the Console](#rpmod-colors-in-the-console)
 - [Chat Range in the Console](#chat-range-in-the-console)
@@ -940,6 +941,10 @@ Lightsabers light up what's around them in their own color, pulsing as they hum.
 - It takes the place of the game's own steady saber light
 - On your screen only, nothing is sent: you see everyone's blades light up, whatever client they use
 - Needs dynamic lights on (`r_dynamiclight 1`)
+
+## Your Own Deflections
+
+Stopping blaster bolts with your saber plays its animation on you too, whatever your ping: the original game only shows it on the others. It's only on your screen, and swings, rolls and Force powers still start at once. `cl_deflectAnims 0` turns it off.
 
 ## NPC Names
 

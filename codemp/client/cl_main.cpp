@@ -3066,6 +3066,7 @@ void CL_Init( void ) {
 	CL_NpcNames_Init ();
 	CL_ConSettings_Init ();
 	CL_SaberStyle_Init ();
+	CL_Deflect_Init ();
 	CL_EmotePreview_Init ();
 	CL_AnimManager_Init ();
 	CL_Presets_Init ();

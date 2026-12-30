@@ -369,6 +369,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `s_UseOpenAL 1` 3D sound through OpenAL Soft, with the maps' own echo and reverb (**EAX** in the sound settings; off by default, after a restart of the game); `s_eaxNearEdge 0` stops bending sounds around the nearest edge of walls; `s_externalEaxMan 1` uses Creative's `EaxMan.dll` from the game folder
 - `cl_ratioFix 1` turns the widescreen text fix on
 - `cl_saberStyles` holds the styles set with `/saberstyles`
+- `cl_deflectAnims 1` your own saber's deflections of blaster bolts shown on you, which your ping hid (0 for the original game's way)
 - `rpc_cinematics 0` keeps cinematics sent through RPMod from taking your camera
 - `rpc_mapEdits 0` only shows your map edits inside the editor
 - `rpc_mapShare 0` ignores map edits other players share

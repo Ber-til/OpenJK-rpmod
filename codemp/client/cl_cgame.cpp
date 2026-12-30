@@ -228,6 +228,8 @@ qboolean CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 	Com_Memcpy( snapshot->areamask, clSnap->areamask, sizeof( snapshot->areamask ) );
 	snapshot->ps = clSnap->ps;
 	snapshot->vps = clSnap->vps; //get the vehicle ps
+	// your own deflections, held through your prediction
+	CL_Deflect_SnapPlayer( &snapshot->ps, snapshotNumber, clSnap->serverTime );
 	// a camera shot's animation let go: the cgame starts its own again
 	CL_RpCinematic_SnapPlayer( &snapshot->ps );
 	// and moved where a cinematic has them

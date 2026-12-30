@@ -15,6 +15,7 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Changed] `Vulkan: waterfalls`. With **Water** on, waterfalls run down in strands of foam in the map's own light, and those made of glowing white smoke are drawn as falling water and mist. Needs the new `openjk-rpmod.pk3` that comes with the client
 - [Changed] `JPG textures load faster`. They're read with libjpeg-turbo on Windows. Maps already prepare most textures in the background, so a big map loads only a little sooner. From OpenJK, after fau's work on jk2mv
 - [Fixed] `PNG library`. Two files of the bundled libpng were left at a version from 2014; they match the rest now. From OpenJK
+- [Fixed] `Your own deflections`. You see yourself deflect blaster bolts now, as you see others do it. The animation is over in 49 ms on the server, and your game draws you ahead of the server by your ping, so with more than about 50 ms of it yours was skipped every time, since the original game. It stays on for 150 ms, and attacks still start right away. `cl_deflectAnims 0` turns it off. From a player's report
 
 ## 0.11.0 - Dec 28th 2026
 

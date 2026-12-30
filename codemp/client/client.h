@@ -1555,6 +1555,10 @@ const char *CL_Languages_Filter( const char *text );
 
 // cl_saberstyle.cpp
 void CL_SaberStyle_Init( void );
+
+// cl_deflect.cpp
+void CL_Deflect_Init( void );
+void CL_Deflect_SnapPlayer( playerState_t *ps, int snapshotNum, int serverTime );
 qboolean CL_SaberStyle_Cycle( void );
 void CL_SaberStyle_Frame( void );
 
