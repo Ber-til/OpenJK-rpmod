@@ -43,7 +43,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #define DS_NAME			33
 #define DS_DESC			301
-#define DS_MAX_ITEMS	32
+#define DS_MAX_ITEMS	32			// of a kind in a system, till C1B3R says how many it takes
+#define DS_FIND_FROM	10			// a list longer than this can be searched
 #define DS_ROW			18.0f
 #define DS_LOG			8
 #define DS_ST_ASKS		8
@@ -127,6 +128,8 @@ typedef struct {
 typedef struct {
 	std::string	name, desc;
 	int			mod, dc;
+	int			lines;					// its description's, wrapped to linesW
+	float		linesW;
 } dsSheetAction_t;
 
 typedef struct {
@@ -168,6 +171,7 @@ static struct {
 	// the systems
 	std::vector<dsSystem_t> systems;
 	qboolean	listKnown;
+	int			most[DT_NUM];			// traits, classes and actions C1B3R takes in one
 
 	// the one open: its rules, and your sheet in it
 	int			sysId;
@@ -191,6 +195,7 @@ static struct {
 	int			tab, item;
 	char		itemWas[DS_NAME];		// the item's name as it was opened: renamed, what uses it goes with it
 	char		newRank[DS_NAME];
+	float		listScroll, listContent;	// the list as an item of it was opened
 	qboolean	dirty, leaving, deleting;
 
 	// the players
@@ -198,6 +203,7 @@ static struct {
 	qboolean	playersKnown;
 	int			grantXp, askAction, askDc;
 
+	char		find[DS_NAME];			// the long list on the page, searched
 	char		*focus;					// the text field typed in
 	int			focusSize;
 
@@ -430,7 +436,7 @@ static void DS_ReadSheet( const char *answer ) {
 		} else if ( f[0] == "trait" && f.size() >= 6 ) {
 			ds.traits.push_back( { f[1], DS_Int( f, 2 ), DS_Int( f, 3 ), DS_Int( f, 4 ), DS_Int( f, 5 ) } );
 		} else if ( f[0] == "action" && f.size() >= 5 ) {
-			ds.actions.push_back( { f[1], f[4], DS_Int( f, 2 ), DS_Int( f, 3 ) } );
+			ds.actions.push_back( { f[1], f[4], DS_Int( f, 2 ), DS_Int( f, 3 ), 0, 0.0f } );
 		}
 	}
 	ds.want.clear();
@@ -498,6 +504,7 @@ static void DS_OpenSystem( int id ) {
 	ds.scroll = 0;
 	ds.rulesKnown = ds.sheetKnown = ds.joined = ds.picking = qfalse;
 	ds.dc = 0;
+	ds.find[0] = '\0';
 	ds.players.clear();
 	ds.playersKnown = qfalse;
 	Cvar_Set( "cl_diceSystem", va( "%i", id ) );
@@ -846,6 +853,11 @@ void CL_Dice_Frame( void ) {
 
 			ds.systems.clear();
 			for ( size_t i = 0; i < lines.size(); i++ ) {
+				if ( lines[i][0] == "limits" && lines[i].size() >= 4 ) {
+					ds.most[DT_TRAITS] = DS_Int( lines[i], 1 );
+					ds.most[DT_CLASSES] = DS_Int( lines[i], 2 );
+					ds.most[DT_ACTIONS] = DS_Int( lines[i], 3 );
+				}
 				if ( lines[i][0] == "system" && lines[i].size() >= 6 )
 					ds.systems.push_back( { DS_Int( lines[i], 1 ), lines[i][2], lines[i][3], lines[i][5], (qboolean)( DS_Int( lines[i], 4 ) != 0 ) } );
 			}
@@ -995,6 +1007,20 @@ static void DS_Field( float x, float y, float w, char *buf, int size, const char
 	}
 }
 
+// the search over a long list: the height it takes
+static float DS_Find( float x, float y, float w, int count, const char *what ) {
+	if ( count <= DS_FIND_FROM ) {
+		ds.find[0] = '\0';
+		return 0;
+	}
+	DS_Field( x, y, w, ds.find, sizeof( ds.find ), va( "type to find %s", what ) );
+	return DP_CTRL_H + 4;
+}
+
+static qboolean DS_Found( const char *name ) {
+	return (qboolean)( !ds.find[0] || Q_stristr( name, ds.find ) );
+}
+
 static void DS_Label( float x, float y, float w, const char *text, const float *color ) {
 	if ( DS_Seen( y, 12 ) )
 		DP_Text( x, y + 3, w, text, color, DP_Font(), 0.56f, qfalse );
@@ -1039,14 +1065,18 @@ static qboolean DS_ButtonAt( float x, float y, float w, const char *label, qbool
 	return (qboolean)( DS_Seen( y, DP_CTRL_H ) && DP_Button( x, y, w, label, on ) );
 }
 
+static void DS_WrapStyle( wgStyle_t *style ) {
+	DS_Style( style );
+	style->scale = 0.52f;
+	style->lineH = 10;
+}
+
 // a line of text wrapped to w: its height
 static float DS_Wrapped( float x, float y, float w, const char *text, const float *color ) {
 	wgStyle_t style;
 	int lines;
 
-	DS_Style( &style );
-	style.scale = 0.52f;
-	style.lineH = 10;
+	DS_WrapStyle( &style );
 	lines = WG_TextLines( &style, text, w );
 	for ( int i = 0; i < lines; i++ ) {
 		if ( DS_Seen( y + i * 10, 10 ) )
@@ -1072,6 +1102,7 @@ static void DS_NewSystem( void ) {
 	ds.tab = DT_RULES;
 	ds.scroll = 0;
 	ds.dirty = ds.leaving = ds.deleting = qfalse;
+	ds.find[0] = '\0';
 }
 
 static void DS_EditSystem( void ) {
@@ -1087,6 +1118,7 @@ static void DS_EditSystem( void ) {
 	ds.tab = DT_RULES;
 	ds.scroll = 0;
 	ds.dirty = ds.leaving = ds.deleting = qfalse;
+	ds.find[0] = '\0';
 }
 
 static float DS_DrawList( float x, float y, float w ) {
@@ -1271,11 +1303,19 @@ static float DS_DrawSheet( float x, float y, float w ) {
 	y += 18;
 	DS_Number( x, y, w, "Against DC", &ds.dc, 0, 200, 1, "its own" );
 	y += DP_CTRL_H + 4;
-	for ( size_t i = 0; i < ds.actions.size(); i++ ) {
-		const dsSheetAction_t &a = ds.actions[i];
-		const int mod = DS_Modifier( a.name.c_str() );
+	y += DS_Find( x, y, w, (int)ds.actions.size(), "an action" );
 
+	int found = 0;
+
+	for ( size_t i = 0; i < ds.actions.size(); i++ ) {
+		dsSheetAction_t &a = ds.actions[i];
+
+		if ( !DS_Found( a.name.c_str() ) )
+			continue;
+		found++;
 		if ( DS_Seen( y, DP_CTRL_H ) ) {
+			const int mod = DS_Modifier( a.name.c_str() );
+
 			DP_Text( x, y + 3, w * 0.5f, a.name.c_str(), dpText, DP_Font(), 0.56f, qfalse );
 			DP_Text( x + w * 0.5f, y + 3, w * 0.25f, va( "%c%i  DC %i", mod < 0 ? '-' : '+', abs( mod ), ds.dc ? ds.dc : a.dc ), dpDim, DP_Font(), 0.54f, qfalse );
 			if ( DP_Button( x + w - DP_Wide( 44 ), y, DP_Wide( 44 ), "Roll", qfalse ) ) {
@@ -1286,8 +1326,23 @@ static float DS_DrawSheet( float x, float y, float w ) {
 			}
 		}
 		y += DP_CTRL_H + 2;
-		if ( a.desc.size() && DS_Seen( y, 10 ) )
-			y += DS_Wrapped( x + 6, y, w - 6, a.desc.c_str(), dpDim ) + 2;
+		if ( a.desc.empty() )
+			continue;
+		// out of view it takes the same room, or the page would jump as it's scrolled
+		if ( a.linesW != w ) {
+			wgStyle_t style;
+
+			DS_WrapStyle( &style );
+			a.lines = WG_TextLines( &style, a.desc.c_str(), w - 6 );
+			a.linesW = w;
+		}
+		if ( y + a.lines * 10 > dsTop && y < dsBottom )
+			DS_Wrapped( x + 6, y, w - 6, a.desc.c_str(), dpDim );
+		y += a.lines * 10 + 2;
+	}
+	if ( !found && ds.find[0] ) {
+		DS_Label( x, y, w, "No action called that", dpDim );
+		y += 14;
 	}
 	return y;
 }
@@ -1363,6 +1418,8 @@ static void DS_OpenItem( int i ) {
 	ds.item = i;
 	Q_strncpyz( ds.itemWas, DS_ItemName( ds.tab, i ), sizeof( ds.itemWas ) );
 	ds.page = DS_ITEM;
+	ds.listScroll = ds.scroll;
+	ds.listContent = ds.content;
 	ds.scroll = 0;
 	ds.focus = NULL;
 }
@@ -1370,7 +1427,9 @@ static void DS_OpenItem( int i ) {
 static void DS_CloseItem( void ) {
 	DS_Renamed( ds.tab, ds.itemWas, DS_ItemName( ds.tab, ds.item ) );
 	ds.page = DS_EDIT;
-	ds.scroll = 0;
+	// where it was in the list
+	ds.scroll = ds.listScroll;
+	ds.content = ds.listContent;
 	ds.focus = NULL;
 }
 
@@ -1420,12 +1479,19 @@ static float DS_DrawRules( float x, float y, float w ) {
 }
 
 static float DS_DrawItems( float x, float y, float w ) {
-	static const char *what[DT_NUM] = { "", "trait", "class", "action" };
-	const int count = DS_ItemCount( ds.tab );
+	static const char *find[DT_NUM] = { "", "a trait", "a class", "an action" };
+	const int count = DS_ItemCount( ds.tab ), most = ds.most[ds.tab] ? ds.most[ds.tab] : DS_MAX_ITEMS;
 
+	if ( count > DS_FIND_FROM ) {
+		DS_Label( x, y, w, va( "%i of %i", count, most ), dpDim );
+		y += 14;
+	}
+	y += DS_Find( x, y, w, count, find[ds.tab] );
 	for ( int i = 0; i < count; i++ ) {
 		const char *name = DS_ItemName( ds.tab, i );
 
+		if ( !DS_Found( name ) )
+			continue;
 		if ( DS_Seen( y, DP_CTRL_H ) ) {
 			if ( DP_Button( x, y, w - DP_Wide( 22 ), name[0] ? name : "(no name)", qfalse ) ) {
 				DS_OpenItem( i );
@@ -1444,7 +1510,8 @@ static float DS_DrawItems( float x, float y, float w ) {
 		}
 		y += DP_CTRL_H + 3;
 	}
-	if ( count < DS_MAX_ITEMS && DS_ButtonAt( x, y + 4, w, va( "Add a %s", what[ds.tab] ), qfalse ) ) {
+	if ( count < most && DS_ButtonAt( x, y + 4, w, va( "Add %s", find[ds.tab] ), qfalse ) ) {
+		ds.find[0] = '\0';
 		if ( ds.tab == DT_TRAITS ) {
 			dsTrait_t t;
 
@@ -1601,6 +1668,7 @@ static float DS_DrawEdit( float x, float y, float w ) {
 	for ( int i = 0; i < DT_NUM; i++ ) {
 		if ( DS_ButtonAt( x + tw * i, y, tw - 2, tabs[i], (qboolean)( ds.tab == i ) ) ) {
 			ds.tab = i;
+			ds.find[0] = '\0';
 			ds.scroll = 0;
 			ds.focus = NULL;
 		}
@@ -1622,11 +1690,17 @@ static float DS_DrawPlayers( float x, float y, float w ) {
 
 	if ( !ds.rules.actions.empty() ) {
 		ds.askAction = Com_Clampi( 0, (int)ds.rules.actions.size() - 1, ds.askAction );
+		y += DS_Find( x, y, w, (int)ds.rules.actions.size(), "an action to ask for" );
+		// the next one searched for, from the one picked
+		for ( size_t n = 0; n < ds.rules.actions.size() && !DS_Found( ds.rules.actions[ds.askAction].name ); n++ )
+			ds.askAction = ( ds.askAction + 1 ) % (int)ds.rules.actions.size();
 		action = &ds.rules.actions[ds.askAction];
 		if ( DS_Seen( y, DP_CTRL_H ) ) {
 			DP_Text( x, y + 3, w * 0.4f, "Ask for", dpText, DP_Font(), 0.56f, qfalse );
 			if ( DP_Button( x + w * 0.4f, y, w * 0.6f, va( "< %s >", action->name ), qfalse ) ) {
-				ds.askAction = ( ds.askAction + 1 ) % (int)ds.rules.actions.size();
+				do {
+					ds.askAction = ( ds.askAction + 1 ) % (int)ds.rules.actions.size();
+				} while ( &ds.rules.actions[ds.askAction] != action && !DS_Found( ds.rules.actions[ds.askAction].name ) );
 				ds.askDc = 0;
 			}
 		}
@@ -1704,6 +1778,8 @@ static float DS_DrawAsk( float x, float y, float w ) {
 static void DS_Back( void ) {
 	ds.focus = NULL;
 	ds.scroll = 0;
+	if ( ds.page != DS_ITEM )
+		ds.find[0] = '\0';
 	switch ( ds.page ) {
 	case DS_ITEM:
 		DS_CloseItem();
@@ -1764,6 +1840,7 @@ void CL_Dice_Draw( const dpRect_t *s ) {
 			ds.page = DS_PLAYERS;
 			ds.scroll = 0;
 			ds.playersKnown = qfalse;
+			ds.find[0] = '\0';
 			DS_AskPlayers();
 			return;
 		}
@@ -1822,6 +1899,12 @@ void CL_Dice_Shown( qboolean shown ) {
 		DS_AskSystem();
 }
 
+// a search changes nothing in the system
+static void DS_Typed( void ) {
+	if ( ds.focus != ds.find )
+		ds.dirty = qtrue;
+}
+
 qboolean CL_Dice_Key( int key ) {
 	if ( key == A_MWHEELUP || key == A_MWHEELDOWN ) {
 		ds.scroll = Q_max( 0.0f, ds.scroll + ( key == A_MWHEELUP ? -24.0f : 24.0f ) );
@@ -1834,13 +1917,13 @@ qboolean CL_Dice_Key( int key ) {
 		return qtrue;
 	}
 	if ( WG_EditKey( ds.focus, ds.focusSize, key, NULL ) & WG_EDIT_CHANGED )
-		ds.dirty = qtrue;
+		DS_Typed();
 	return qtrue;
 }
 
 void CL_Dice_Char( int ch ) {
 	if ( ds.focus && WG_EditChar( ds.focus, ds.focusSize, ch, NULL ) )
-		ds.dirty = qtrue;
+		DS_Typed();
 }
 
 // /datapad dice [system]: opened on the systems, or on one by its number or name
@@ -1914,6 +1997,7 @@ static void DS_Dicemaster_f( void ) {
 			ds.page = DS_PLAYERS;
 			ds.scroll = 0;
 			ds.playersKnown = qfalse;
+			ds.find[0] = '\0';
 			DS_AskPlayers();
 		}
 		Cbuf_AddText( "datapad dice\n" );
