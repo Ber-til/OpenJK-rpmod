@@ -1375,7 +1375,7 @@ void CL_MouseMove( usercmd_t *cmd ) {
 	mx *= cl.cgameSensitivity;
 	my *= cl.cgameSensitivity;
 
-	// +headlook held: the turn below goes to the head, the body's way kept
+	// +lookaround or +headlook held: the turn below goes to the camera or the head, the body's way kept
 	vec3_t bodyAngles;
 	VectorCopy( cl.viewangles, bodyAngles );
 
@@ -1405,7 +1405,10 @@ void CL_MouseMove( usercmd_t *cmd ) {
 	else
 		cmd->forwardmove = ClampChar( cmd->forwardmove - m_forward->value * my );
 
-	if ( CL_HeadLook_Held() ) {
+	if ( CL_LookAround_Held() ) {
+		CL_LookAround_Turn( cl.viewangles[YAW] - bodyAngles[YAW], cl.viewangles[PITCH] - bodyAngles[PITCH] );
+		VectorCopy( bodyAngles, cl.viewangles );
+	} else if ( CL_HeadLook_Held() ) {
 		CL_HeadLook_Turn( cl.viewangles[YAW] - bodyAngles[YAW], cl.viewangles[PITCH] - bodyAngles[PITCH] );
 		VectorCopy( bodyAngles, cl.viewangles );
 	}
@@ -1576,9 +1579,12 @@ usercmd_t CL_CreateCmd( void ) {
 
 	VectorCopy( cl.viewangles, oldAngles );
 
-	// keyboard angle adjustment (with +headlook held, the head's)
+	// keyboard angle adjustment (with +lookaround held, the camera's; with +headlook, the head's)
 	CL_AdjustAngles ();
-	if ( CL_HeadLook_Held() ) {
+	if ( CL_LookAround_Held() ) {
+		CL_LookAround_Turn( cl.viewangles[YAW] - oldAngles[YAW], cl.viewangles[PITCH] - oldAngles[PITCH] );
+		VectorCopy( oldAngles, cl.viewangles );
+	} else if ( CL_HeadLook_Held() ) {
 		CL_HeadLook_Turn( cl.viewangles[YAW] - oldAngles[YAW], cl.viewangles[PITCH] - oldAngles[PITCH] );
 		VectorCopy( oldAngles, cl.viewangles );
 	}

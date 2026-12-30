@@ -141,6 +141,8 @@ static const prDef_t prInteract[] = {
 	BIND( "MENUS_LOOK_DOWN", "Look Down", "+lookdown" ),
 	BIND( "MENUS_MOUSE_LOOK", "Mouse Look", "+mlook" ),
 	BIND( "MENUS_CENTER_VIEW", "Center View", "centerview" ),
+	BIND( NULL, "Look Around", "+lookaround" ),
+	BIND( NULL, "Turn Head Only", "+headlook" ),
 	TERM
 };
 

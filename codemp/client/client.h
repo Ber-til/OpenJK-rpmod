@@ -1015,6 +1015,16 @@ void CL_HeadLook_Entity( const refEntity_t *ent, void *bodyGhoul2 );
 qboolean CL_HeadLook_Bone( void *g2, const char *bone, const vec3_t in, vec3_t out );
 void CL_HeadLook_Disconnect( void );
 void CL_HeadLook_Init( void );
+
+// cl_lookaround.cpp: +lookaround, the camera turned round your character while it's held
+qboolean CL_LookAround_Held( void );
+void CL_LookAround_Turn( float yaw, float pitch );
+void CL_LookAround_Frame( void );
+void CL_LookAround_CvarRegister( vmCvar_t *vmCvar, const char *varName, const char *defaultValue, uint32_t flags );
+void CL_LookAround_CvarUpdate( vmCvar_t *vmCvar );
+qboolean CL_LookAround_View( const refdef_t *fd, refdef_t *out );
+void CL_LookAround_Disconnect( void );
+void CL_LookAround_Init( void );
 qboolean CL_EffectManager_Active( void );
 void CL_EffectManager_Close( void );
 void CL_EffectManager_OpenForStory( void );

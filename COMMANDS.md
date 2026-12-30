@@ -343,6 +343,7 @@ The console commands, keys and settings this client adds. What each feature does
 ## Settings
 
 - `+headlook` (held, e.g. `/bind alt +headlook`) turns only your head with the mouse or arrow keys, seen by others with the client; tapped twice, your head stays turned until the next press; `cl_headLookView 0|1|2` whether your view turns with it (never, first person, always)
+- `+lookaround` (held, e.g. `/bind mouse3 +lookaround`) turns the camera round your character with the mouse, who goes on facing the same way; let go, it comes back behind
 - `cl_lookLean <0-4>` how far players lean back and forward with their look (2; 1 as the game does it)
 - `r_fullscreen 0|1|2` a window, full screen, or borderless: a window over the whole monitor at the desktop's resolution (then `vid_restart`)
 - `r_borderlessMonitor <n>` the monitor borderless covers: 1, 2... (0, the one the game is on; then `vid_restart`)
