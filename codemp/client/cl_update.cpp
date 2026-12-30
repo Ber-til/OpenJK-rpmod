@@ -373,23 +373,24 @@ void CL_Update_Frame( void ) {
 	}
 }
 
-// on the main menu, when there's a newer one
-void CL_Update_Draw( void ) {
+// on the main menu, when there's a newer one; qtrue when it's said
+qboolean CL_Update_Draw( void ) {
 	static const vec4_t yellow = { 1.0f, 0.85f, 0.2f, 1.0f };
 	const char *text;
 	qhandle_t font;
 	float scale, w;
 
 	if ( UP_RC || cls.state != CA_DISCONNECTED || !( Key_GetCatcher() & KEYCATCH_UI ) || UP_Compare() != -1 )
-		return;
+		return qfalse;
 	font = re->RegisterFont( "arialnb" );
 	if ( !font )
-		return;
+		return qfalse;
 	text = va( "OpenJK-rpmod %s is out (you have %s): /version for where to get it", up.latest, GIT_TAG );
 	scale = 0.6f;
 	w = (float)re->Font_StrLenPixels( text, font, scale );
 	// at the bottom: overlays like ReShade's take the top
 	re->Font_DrawString( (int)( ( SCREEN_WIDTH - w ) * 0.5f ), SCREEN_HEIGHT - 12, text, yellow, font | STYLE_DROPSHADOW, -1, scale );
+	return qtrue;
 }
 
 static void UP_Version_f( void ) {

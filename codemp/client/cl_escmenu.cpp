@@ -142,6 +142,9 @@ const escTool_t escTools[] = {
 	{ "Music Manager",		"musicmanager",		"Hear music and play it for everyone" },
 	{ "Animation Manager",	"animationmanager",	"Every animation; emote chains, custom emotes" },
 	{ "Asset Manager",		"assetmanager",		"What's on the map, its pk3s, packed in one" },
+#if defined(USE_ASSET_UPDATER)
+	{ "Asset Updates",		"updates",			"RPMod's new maps, skins and other assets, downloaded in the game" },
+#endif
 	{ "Presets",			"presets",			"Characters saved, swapped to in a click" },
 	{ "Skin Select",		"skinselect",		"Every skin of your model, worn in a click" },
 	{ "Special Moves",		"specialmoves",		"Saber moves explained, played from a key" },

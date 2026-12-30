@@ -597,6 +597,27 @@ if(BuildMPEngine)
 		"${MPDir}/client/snd_music.cpp"
 		"${MPDir}/client/snd_music.h"
 		)
+	if(BuildAssetUpdater)
+		set(MPEngineClientFiles ${MPEngineClientFiles}
+			"${MPDir}/client/cl_assets.cpp"
+			"${MPDir}/client/cl_assets.h"
+			"${MPDir}/client/cl_assetcore.cpp"
+			"${MPDir}/client/cl_assetcore.h"
+			"${MPDir}/client/cl_assetfile.cpp"
+			"${MPDir}/client/cl_assetfile.h"
+			"${MPDir}/client/cl_assetget.cpp"
+			"${MPDir}/client/cl_assetpending.cpp"
+			"${MPDir}/client/cl_assetpanel.cpp"
+			"${MPDir}/client/cl_assetpanel.h"
+			"${MPDir}/client/cl_assethttp.cpp"
+			)
+		set(MPEngineDefines ${MPEngineDefines} "USE_ASSET_UPDATER")
+		if(AssetUpdaterTestServer)
+			set_source_files_properties("${MPDir}/client/cl_assetcore.cpp" "${MPDir}/client/cl_assetget.cpp"
+				"${MPDir}/client/cl_assetpending.cpp" PROPERTIES COMPILE_DEFINITIONS
+				"ASSETS_TEST_SERVER=\"${AssetUpdaterTestServer}\";ASSETS_TEST_KEY=\"${AssetUpdaterTestKey}\"")
+		endif()
+	endif()
 	source_group("client" FILES ${MPEngineClientFiles})
 	set(MPEngineFiles ${MPEngineFiles} ${MPEngineClientFiles})
 

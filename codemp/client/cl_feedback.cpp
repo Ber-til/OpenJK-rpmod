@@ -38,6 +38,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // the answers are written.
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_widgets.h"
 #include "cl_http.h"
 #include "cl_presence.h"
@@ -840,6 +841,7 @@ static void FB_Open( int page ) {
 		fb.font = cls.menuFont;
 	if ( Key_GetCatcher() & KEYCATCH_CONSOLE )
 		Con_Close();
+	CL_AssetPanel_Close();	// it has the same place
 	fb.page = page;
 	fb.untouched = (qboolean)( page == 0 );
 	if ( !fb.open ) {

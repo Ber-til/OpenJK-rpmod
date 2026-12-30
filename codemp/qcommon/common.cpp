@@ -30,6 +30,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/game_version.h"
 #include "../server/NPCNav/navigator.h"
 #include "../shared/sys/sys_local.h"
+#ifndef DEDICATED
+#include "client/cl_assets.h"
+#endif
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -1199,6 +1202,11 @@ void Com_Init( char *commandLine ) {
 
 		// Init network before filesystem
 		NET_Init();
+
+#ifndef DEDICATED
+		// updates of pk3s and of RPMod's code, put in place while none of them is open
+		CL_Assets_Startup();
+#endif
 
 		FS_InitFilesystem ();
 

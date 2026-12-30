@@ -364,6 +364,10 @@ The console commands, keys and settings this client adds. What each feature does
 - `rpc_removeExtraColorsInConsole 0` shows RPMod's extra colors in the console
 - `rpc_chatRangeConsole_mode <0-3>`, `rpc_chatRangeConsole_min`, `rpc_chatRangeConsole_max`, `rpc_chatRangeConsole_alpha` set the chat range in the console
 - `cl_updateCheck 0` never asks GitHub whether there's a newer OpenJK-rpmod
+- `updates` opens the window to check RPMod's assets (maps, skins, RPMod itself) for updates and download them
+- `update_check` asks RPMod's updater service which assets (maps, skins, RPMod's own pk3s) are new or newer than yours, `update_list` lists them, `update_status` shows how far it is, `update_cancel` stops it
+- `update_download <numbers>` downloads those of `update_list`, `update_download all` every one it can; updates of what you have are put in place at the next start; typed in the console only
+- `cl_assetUpdate 0` turns that off, `cl_assetUpdateAutoCheck 1` checks as the game starts (0), `cl_assetUpdateUnofficial 1` lists Unofficial updates too (0), `cl_assetUpdateCommunity <names>` lists these communities' assets too (`jedi`)
 - `cl_c1b3rToken` is this game's link, made by `/c1b3r link`: keep it to yourself
 - `cl_c1b3rUrl` is C1B3R's address, for everything that talks to it: the link to everyone with this client, through which the tools' hooks go, /feedback's reports and answers, and the datapad's apps; empty, nothing is shared and hooks show on your screen only. It replaces cl_presenceUrl and cl_feedbackUrl (one set to an address of its own is carried over)
 - `renderersettings sync` / `apply`: what Setup's RENDERER page uses to show the renderer settings and to set them at the next `vid_restart`

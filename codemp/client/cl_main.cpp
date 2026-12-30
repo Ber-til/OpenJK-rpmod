@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_film.h"
 
 #include <limits.h>
@@ -2446,6 +2447,7 @@ void CL_Frame ( int msec ) {
 	CL_ChatSplit_Frame();
 	CL_LoadPk3_Frame();
 	CL_Update_Frame();
+	CL_Assets_Frame();
 	// /feedback's answers in
 	CL_Feedback_Frame();
 	// the hooks to the players with this client
@@ -3077,6 +3079,7 @@ void CL_Init( void ) {
 	CL_PhotoMode_Init();
 	CL_RpAdmin_Init ();
 	CL_Update_Init ();
+	CL_Assets_Init();
 	CL_Feedback_Init ();
 	CL_Presence_Init();
 	CL_RenderMenu_Init();
@@ -3364,6 +3367,7 @@ void CL_Shutdown( void ) {
 	CL_PhotoMode_Shutdown();
 	Cmd_RemoveCommand( "toolaccess" );
 	CL_Update_Shutdown();
+	CL_Assets_Shutdown();
 	CL_Feedback_Shutdown();
 	CL_Presence_Shutdown();
 	CL_Dismember_Shutdown();

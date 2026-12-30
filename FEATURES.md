@@ -1137,6 +1137,29 @@ Know when there's a newer OpenJK-rpmod.
 - A build made between releases is named after the next one (`v0.7.4-dev-g5cc1ce8`), and is out of date once that one is out
 - On Linux and macOS it needs libcurl, which macOS always has and most Linux systems do; without it the game runs as ever, only without the check
 
+## Asset Updates
+
+See which of RPMod's assets (maps, skins, sounds, RPMod itself) are new or newer than yours, and get the new ones, without leaving the game.
+
+- `/updates`, or **Asset Updates** in the Esc menu's tools, opens the window, on the main menu or while you play: **Check for updates**, tick what you want, **Download**. RPMod's Required ones and updates of what you have are ticked already. Hold the mouse over one to read what it is, or why it wasn't downloaded
+- It shows how far the check or the download is; both go on with the window closed, and **Cancel** stops them. When something waits for the next start, **Quit the game** is there (it asks once more)
+- **Check as the game starts** looks each time, and says on the main menu when there's something. Nothing is ever downloaded unless you click or type it
+- When a server drops you because you don't have its map, a window says which of RPMod's assets has it (the server says which pk3 it uses) and **Download and rejoin** gets it and takes you back. When RPMod doesn't have it, it says so
+- Many maps and skins go in the `JEDI` folder, which the game only reads when it's started with `+set fs_basegame JEDI`; without it, the windows tell you
+- The same in the console: `/update_check` looks, in the background: you can go on playing. `/update_status` shows how far it is, `/update_cancel` stops it
+- `/update_list` lists what it found: how much each matters to RPMod, whether it's new or an update of one you have, its size and its place in GameData
+- The first check reads every pk3 and zip in GameData, which takes from half a minute to a few minutes; their hashes are kept in `assethashes.txt`, so later ones only read what changed
+- `/update_download 1 4 5` gets those of the list, `/update_download all` every one it can, in the background, also through a map change; `/update_status` and `/update_cancel` work on it too. At the main menu they're used at once; on a server, once you leave it, or now with `/loadpk3`
+- An update of a pk3 you have, which the game keeps open, waits for the next start and is put in place then: `/update_list` says **restart the game to finish**. If a file is in use at that moment (a second game, the Launcher), it waits for the start after
+- RPMod's own files (`rpmod`, its client among them) are downloaded together and changed together, all or none, so they always fit each other
+- Whatever interrupts that, a crash or a power cut, the next start puts back what was there and does it again. One changed since by the Launcher is left as it is
+- A pk3 is only used once its size, its hash and RPMod's signature are right, checked again as it's put in place. Until then it's in `rpmod/.updates`. Only pk3s for `rpmod`, `base` and `JEDI` are taken
+- The RPMod Launcher itself and OpenJK-rpmod's own updates still need the Launcher, and are marked so
+- A download has to be clicked in the window, or `update_download` typed in the console: from a server, a bind or a cfg it's refused
+- What's sent to RPMod's updater service is what the Launcher sends: the name, folder, size and hash of each pk3 and zip but the game's own, your system (Windows, Linux or Mac) and the settings below. No name, no account
+- `/cl_assetUpdateAutoCheck 1` checks each time the game starts (0), `/cl_assetUpdateUnofficial 1` lists Unofficial ones too (0), `/cl_assetUpdateCommunity` says whose community assets are listed (`jedi`; empty for none), and `/cl_assetUpdate 0` turns it all off
+- On Linux and macOS it needs libcurl, as the update check does
+
 ## Feedback
 
 Send a bug or an idea for the OpenJK-RPMod project, and read the answers, without leaving the game. Not every idea will be in RPMod itself.

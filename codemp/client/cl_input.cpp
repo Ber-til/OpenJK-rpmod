@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
@@ -1098,6 +1099,8 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 	}
 	else if ( Key_GetCatcher( ) & KEYCATCH_CONSETTINGS ) {
 		CL_ConSettings_MouseEvent( dx, dy );
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_FEEDBACK ) && CL_AssetPanel_Owns() ) {
+		CL_AssetPanel_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_FEEDBACK ) {
 		CL_Feedback_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_UI ) {

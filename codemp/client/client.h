@@ -696,7 +696,7 @@ void CL_ModelManager_Draw( void );
 #define KEYCATCH_CONSETTINGS	0x4000	// engine only, the console settings window owns keyboard and mouse
 #define KEYCATCH_ANIMMANAGER	0x8000	// engine only, the animation manager owns keyboard and mouse
 #define KEYCATCH_PRESETS		0x10000	// engine only, the presets own keyboard and mouse
-#define KEYCATCH_FEEDBACK		0x20000	// engine only, the feedback window owns keyboard and mouse
+#define KEYCATCH_FEEDBACK		0x20000	// engine only, the feedback window owns keyboard and mouse, or the asset updates' (CL_AssetPanel_Owns)
 #define KEYCATCH_ASSETMANAGER	0x40000	// engine only, the asset manager owns keyboard and mouse
 #define KEYCATCH_SPECIALMOVES	0x80000	// engine only, the special moves menu owns keyboard and mouse
 #define KEYCATCH_CHATLOG		0x100000	// engine only, the chat log window owns keyboard and mouse
@@ -1663,7 +1663,7 @@ void CL_G2_FreeLaterNow( void );
 void CL_Presets_RendererRestarted( void );
 void CL_RenderMenu_Shutdown( void );
 void CL_Update_Frame( void );
-void CL_Update_Draw( void );
+qboolean CL_Update_Draw( void );
 
 void CL_Storyteller_Init( void );
 void CL_Storyteller_Shutdown( void );

@@ -61,6 +61,14 @@ option(UseAddressSanitizer "Whether to enable runtime address sanitizer" OFF)
 option(UseUndefinedSanitizer "Whether to enable runtime Undefined Behavior sanitizer" OFF)
 option(BuildEalMan "Build the portable EAL Manager library" ON)
 option(BuildOpenALSupport "Build the optional OpenAL sound backend" ON)
+option(BuildAssetUpdater "Build the check of RPMod's assets for updates into the MP client" ON)
+# for trying the asset updater against tests/assets/mock_server.py, e.g. http://127.0.0.1:8123: RPMod's own
+# service is then never asked. Not for a build anyone else gets, so a release can't be made with it
+set(AssetUpdaterTestServer "" CACHE STRING "For tests only: the server the asset updater asks in place of RPMod's")
+set(AssetUpdaterTestKey "" CACHE STRING "With it, the public key downloads are checked with: the RSA modulus, 512 hex digits")
+if(AssetUpdaterTestServer AND (RPModRC OR DEFINED ENV{CI} OR DEFINED ENV{GITHUB_ACTIONS}))
+	message(FATAL_ERROR "AssetUpdaterTestServer is for tests on your own computer, never for a release")
+endif()
 
 include(CMakeDependentOption)
 cmake_dependent_option(BuildSymbolServer "Build WIP Windows Symbol Server (experimental and unused)" OFF "NOT WIN32 OR NOT MSVC" OFF)

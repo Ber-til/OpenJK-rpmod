@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/stringed_ingame.h"
 #include "qcommon/timing.h"
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
 #include "botlib/botlib.h"
@@ -526,7 +527,10 @@ static void CL_AddCgameCommand( const char *cmdName ) {
 
 static void CL_CM_LoadMap( const char *mapname, qboolean subBSP ) {
 	if ( subBSP )	CM_LoadSubBSP( va( "maps/%s.bsp", mapname+1 ), qfalse );
-	else			CM_LoadMap( mapname, qtrue, NULL );
+	else {
+		CL_AssetPanel_MapWanted( mapname );
+		CM_LoadMap( mapname, qtrue, NULL );
+	}
 }
 
 static void CL_GetGlconfig( glconfig_t *glconfig ) {
