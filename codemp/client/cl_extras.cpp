@@ -209,6 +209,15 @@ int CL_Extras_Bodies( int *nums, vec3_t *orgs, int max ) {
 	return n;
 }
 
+// the extra whose model that is, -1 none: known for sure, wherever it stands
+int CL_Extras_OwnerOf( const void *ghoul2 ) {
+	for ( int i = 0; i < CL_MAX_EXTRAS && ghoul2; i++ ) {
+		if ( exExtras[i].defined && exExtras[i].g2 == ghoul2 )
+			return CL_EXTRA_NUM_BASE + i;
+	}
+	return -1;
+}
+
 // a saber in a hand: its model after the body's, bolted to it, and its blades' bolts
 static void EX_AddSaber( extra_t *x, const char *glm, const char *hand, int blades ) {
 	const int model = re->G2API_InitGhoul2Model( &x->g2, glm, 0, 0, 0, 0, 0 );

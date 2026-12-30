@@ -794,6 +794,7 @@ void CL_Extras_Show( int num, qboolean shown );
 qboolean CL_Extras_Origin( int num, vec3_t out );
 qboolean CL_Extras_Yaw( int num, float *yaw );
 int CL_Extras_Bodies( int *nums, vec3_t *orgs, int max );
+int CL_Extras_OwnerOf( const void *ghoul2 );		// the extra whose model that is, -1 none
 void CL_Extras_AddToScene( const refdef_t *fd );
 // a body only this client draws, posed and held on a pose's last frame (the world's bodies)
 typedef struct {

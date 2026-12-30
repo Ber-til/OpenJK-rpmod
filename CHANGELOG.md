@@ -21,6 +21,7 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Fixed] `PNG library`. Two files of the bundled libpng were left at a version from 2014; they match the rest now. From OpenJK
 - [Fixed] `World editor: nothing shown`. With several zones on the map, `/world` could take your mouse and show no window. The zones' outlines used up everything the renderer draws in a frame, and the window comes after them. They take a small part of it now, so the window always shows. From a player's report
 - [Fixed] `Your own deflections`. You see yourself deflect blaster bolts now, as you see others do it. The animation is over in 49 ms on the server, and your game draws you ahead of the server by your ping, so with more than about 50 ms of it yours was skipped every time, since the original game. It stays on for 150 ms, and attacks still start right away. `cl_deflectAnims 0` turns it off. From a player's report
+- [Fixed] `Cinematic manager: extras' animations`. An extra stood still through its Animation and Emote actions, and through a force power's animation, since 0.10.1. It plays them again, also when it stands right next to someone
 - [Fixed] `Storyteller: a ; in a name`. A `;` in the name of a Walk NPC or Play cinematic step ran what came after it as another console command; the step is skipped now
 - [Fixed] `Head only: a head held still`. On others' screens, a head turned with `+headlook` went back after 3 seconds if it didn't move. It stays now as long as you hold it
 
