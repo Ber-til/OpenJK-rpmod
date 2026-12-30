@@ -474,10 +474,11 @@ static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 // droids the game doesn't class as droids: NPC packs give some CLASS_PRISONER (a class living beings
 // have too), so they're known by their model's folder, as the server sends it ("models/players/du5t/
 // model.glm*main"): these of the JEDI pack, singleplayer's two whose class multiplayer hasn't, and any more
-// cl_senseDroids names
+// cl_senseDroids names. The same for things made NPCs to be thrown about with the Force (CLASS_JEDI): crates,
+// barrels, tables (toss_*), a ball
 static qboolean AU_DroidModel( const entityState_t *es ) {
 	static const char *const known[] = { "du5t", "csd", "s7-4r", "cd364", "f1ly", "f3-rn", "traindroid", "traindroid2",
-		"saber_droid", "assassin_droid" };
+		"saber_droid", "assassin_droid", "duneball" };
 	char folder[MAX_QPATH];
 	const char *model, *extra;
 	char *c;
@@ -490,6 +491,8 @@ static qboolean AU_DroidModel( const entityState_t *es ) {
 	Q_strncpyz( folder, model + 15, sizeof( folder ) );
 	if ( ( c = strchr( folder, '/' ) ) != NULL )
 		*c = 0;
+	if ( !Q_stricmpn( folder, "toss_", 5 ) )
+		return qtrue;
 	for ( size_t i = 0; i < ARRAY_LEN( known ); i++ ) {
 		if ( !Q_stricmp( folder, known[i] ) )
 			return qtrue;
