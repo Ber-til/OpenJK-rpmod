@@ -187,7 +187,8 @@ The console commands, keys and settings this client adds. What each feature does
 ## Map Editor keys
 
 - `Hold right mouse` look and fly; `WASD, Space, C` move (Shift fast, Ctrl slow); `wheel` zooms while flying
-- `Left click` pick, a map prop too
+- `Left click` pick, a map prop too; `Shift+click` pick more, or take one off (on a brush's Faces page: its faces); `Ctrl+click` only that one of a group
+- `Ctrl+G` group what's picked, or ungroup it
 - `G` move it, `Del` delete it, `Ctrl+D` copy it
 - `Ctrl+S` save, `Esc` back
 

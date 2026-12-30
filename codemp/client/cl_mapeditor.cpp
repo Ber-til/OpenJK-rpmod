@@ -31,6 +31,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // What's chosen has red, green and blue arrows to drag it along X, Y and Z.
 // Models, props, brushes and lights can move: a way to go again and again, with copies of it an
 // endless stream; there and back; spinning. From the server's time, so alike for everyone.
+// Several chosen (Shift+click) move, turn, copy and delete together; grouped (Ctrl+G), a click on
+// one chooses them all.
 // Lights: dynamic lights, their colour and reach, and a light style they can follow.
 // (Triggers moved to the world editor, cl_worlditems.cpp: zones used or walked into, kept by
 // C1B3R for everyone. Old layouts' rpm_trigger entities are skipped.)
@@ -60,7 +62,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // An edit is m (a model), p (a map prop), l (a light), a (a speaker), s (a light style),
 // h (a hidden brush entity) or t (surfaces given a texture: their numbers, =, the texture), then its numbers; a model's path and a style's letters come last, with
 // spaces put in so no word is long, and taken out again; v is a fog volume, f the map's fog; M is
-// how the one before it moves.
+// how the one before it moves, G its group.
 // Only what's drawn changes: walls hidden still block,
 // props moved don't, as the server knows nothing of it. Players who join later see the
 // edits once they're shared again.
@@ -226,6 +228,7 @@ typedef enum {
 	ME_NUM_MOVES
 } meMove_t;
 
+#define ME_MAX_GROUP		100000
 #define ME_MAX_COPIES		64			// of one in a stream
 #define ME_MAX_ALLCOPIES	768			// of all of them, well inside what a scene can take
 #define ME_MAX_MOVE			65536.0f
@@ -317,6 +320,10 @@ typedef struct {
 	int			mCopies;
 	float		mSpin;
 	int			mSpinAxis;
+
+	// chosen along with me.sel (which has it too when others do); and its group, chosen as one, 0 none
+	qboolean	picked;
+	int			group;
 } meItem_t;
 
 // a triangle of the world: its surface, which of the surface's it is, and its corners
@@ -2258,6 +2265,16 @@ static void ME_ForgetHandles( void ) {
 	me.texDirty = qtrue;
 }
 
+// the one the others follow, as it was when they last did
+static struct {
+	int		index;		// -1 none
+	vec3_t	org, ang, size;
+	float	scale;
+} meLead = { -1 };
+
+static qboolean ME_CtrlDown( void );
+static qboolean ME_IsGroup( void );
+
 static void ME_Clear( void ) {
 	for ( int i = 0; i < me.numItems; i++ )
 		ME_FreeBrush( &me.items[i] );
@@ -2289,11 +2306,109 @@ static void ME_Clear( void ) {
 	me.grabbing = qfalse;
 	me.dirty = qfalse;
 	me.propsDirty = qtrue;
+	meLead.index = -1;
 }
 
 static const char *ME_ServerPattern( int style );
 
-static void ME_Select( int kind, int index ) {
+/*
+Several of ours chosen: Shift+click, or a group. me.sel is the one the arrows are on; the others
+keep their place around it, whatever moves or turns it.
+*/
+
+static qboolean ME_IsPicked( int index ) {
+	return (qboolean)( me.selKind == ME_SEL_ITEM && ( me.sel == index || me.items[index].picked ) );
+}
+
+static int ME_NumPicked( void ) {
+	int n = 0;
+
+	for ( int i = 0; i < me.numItems; i++ )
+		n += ME_IsPicked( i ) ? 1 : 0;
+	return n;
+}
+
+static void ME_AxisAngles( const matrix3_t axis, vec3_t ang ) {
+	const float s = Com_Clamp( -1.0f, 1.0f, -axis[0][2] );
+
+	ang[PITCH] = RAD2DEG( asinf( s ) );
+	if ( fabsf( s ) > 0.9999f ) {
+		ang[YAW] = RAD2DEG( atan2f( -axis[1][0], axis[1][1] ) );
+		ang[ROLL] = 0.0f;
+	} else {
+		ang[YAW] = RAD2DEG( atan2f( axis[0][1], axis[0][0] ) );
+		ang[ROLL] = RAD2DEG( atan2f( axis[1][2], axis[2][2] ) );
+	}
+	for ( int i = 0; i < 3; i++ )
+		ang[i] = AngleNormalize360( ang[i] );
+}
+
+// whatever moved or turned me.sel since the last time, the others with it
+static void ME_Follow( void ) {
+	const meItem_t *it = ME_SelectedItem();
+	matrix3_t was, now;
+	qboolean turned;
+
+	if ( !it ) {
+		meLead.index = -1;
+		return;
+	}
+	turned = (qboolean)!VectorCompare( it->ang, meLead.ang );
+	// a brush's side pushed or something scaled moves its middle: that's its own
+	if ( meLead.index == me.sel && me.bDrag < 0 && it->scale == meLead.scale && VectorCompare( it->size, meLead.size )
+		&& ( turned || !VectorCompare( it->org, meLead.org ) ) ) {
+		const float yaw = it->ang[YAW] - meLead.ang[YAW];
+		const qboolean level = (qboolean)( it->ang[PITCH] == meLead.ang[PITCH] && it->ang[ROLL] == meLead.ang[ROLL] );
+		const vec3_t yawOnly = { 0, yaw, 0 };
+
+		if ( level ) {
+			AxisClear( was );
+			AnglesToAxis( yawOnly, now );
+		} else {
+			AnglesToAxis( meLead.ang, was );
+			AnglesToAxis( it->ang, now );
+		}
+		for ( int i = 0; i < me.numItems; i++ ) {
+			meItem_t *other = &me.items[i];
+			vec3_t from;
+
+			if ( i == me.sel || !other->picked )
+				continue;
+			VectorSubtract( other->org, meLead.org, from );
+			VectorAdd( it->org, from, other->org );
+			if ( !turned )
+				continue;
+			VectorCopy( it->org, other->org );
+			for ( int k = 0; k < 3; k++ )
+				VectorMA( other->org, DotProduct( from, was[k] ), now[k], other->org );
+			if ( level ) {
+				other->ang[YAW] = AngleNormalize360( other->ang[YAW] + yaw );
+			} else {
+				matrix3_t axis, turnedAxis;
+
+				AnglesToAxis( other->ang, axis );
+				for ( int a = 0; a < 3; a++ ) {
+					VectorClear( turnedAxis[a] );
+					for ( int k = 0; k < 3; k++ )
+						VectorMA( turnedAxis[a], DotProduct( axis[a], was[k] ), now[k], turnedAxis[a] );
+				}
+				ME_AxisAngles( turnedAxis, other->ang );
+			}
+		}
+	}
+	meLead.index = me.sel;
+	VectorCopy( it->org, meLead.org );
+	VectorCopy( it->ang, meLead.ang );
+	VectorCopy( it->size, meLead.size );
+	meLead.scale = it->scale;
+}
+
+// one alone, out of its group
+static void ME_SelectOne( int kind, int index ) {
+	ME_Follow();
+	meLead.index = -1;
+	for ( int i = 0; i < me.numItems; i++ )
+		me.items[i].picked = qfalse;
 	me.grabbing = qfalse;
 	me.dragAxis = -1;
 	me.selKind = kind;
@@ -2305,6 +2420,111 @@ static void ME_Select( int kind, int index ) {
 		Q_strncpyz( me.styles[index].pattern, ME_ServerPattern( index )[0] ? ME_ServerPattern( index ) : "z", sizeof( me.styles[index].pattern ) );
 		VectorSet( me.styles[index].color, 1, 1, 1 );
 	}
+}
+
+// one, and what's grouped with it
+static void ME_Select( int kind, int index ) {
+	ME_SelectOne( kind, index );
+	if ( kind != ME_SEL_ITEM || index < 0 || index >= me.numItems || !me.items[index].group )
+		return;
+	for ( int i = 0; i < me.numItems; i++ )
+		me.items[i].picked = (qboolean)( me.items[i].group == me.items[index].group );
+}
+
+// Shift+click: one, and its group, added to what's chosen or taken off it
+static void ME_PickToggle( int index ) {
+	const int group = me.items[index].group;
+	const qboolean on = (qboolean)!ME_IsPicked( index );
+
+	if ( !ME_SelectedItem() ) {
+		ME_Select( ME_SEL_ITEM, index );
+		return;
+	}
+	ME_Follow();
+	me.grabbing = qfalse;
+	me.dragAxis = -1;
+	me.items[me.sel].picked = qtrue;
+	for ( int i = 0; i < me.numItems; i++ ) {
+		if ( i == index || ( group && me.items[i].group == group ) )
+			me.items[i].picked = on;
+	}
+	// the one the arrows were on taken off: they go to another
+	if ( !me.items[me.sel].picked ) {
+		int next = -1;
+
+		for ( int i = 0; i < me.numItems && next < 0; i++ ) {
+			if ( me.items[i].picked )
+				next = i;
+		}
+		meLead.index = -1;
+		me.sel = next;
+		if ( next < 0 )
+			me.selKind = ME_SEL_NONE;
+	}
+	if ( ME_NumPicked() > 1 )
+		ME_Message( va( "%i chosen: they move, turn, copy and delete together", ME_NumPicked() ) );
+}
+
+// a prop or brush of the map's that's chosen, still in the map: lifted out, to be picked along with others
+static void ME_LiftProp( qboolean removed, qboolean grab );
+static void ME_LiftChosen( void ) {
+	const int tab = me.tab;
+
+	if ( me.selKind != ME_SEL_PROP )
+		return;
+	ME_LiftProp( qfalse, qfalse );
+	me.tab = tab;
+}
+
+// one of ours clicked, in the world or its list
+static void ME_ClickItem( int index ) {
+	if ( ME_ShiftDown() ) {
+		ME_LiftChosen();
+		ME_PickToggle( index );
+	}
+	else if ( ME_CtrlDown() )
+		ME_SelectOne( ME_SEL_ITEM, index );
+	else
+		ME_Select( ME_SEL_ITEM, index );
+}
+
+// what's chosen is of one group
+static qboolean ME_IsGroup( void ) {
+	const meItem_t *it = ME_SelectedItem();
+
+	if ( !it || !it->group )
+		return qfalse;
+	for ( int i = 0; i < me.numItems; i++ ) {
+		if ( ME_IsPicked( i ) && me.items[i].group != it->group )
+			return qfalse;
+	}
+	return qtrue;
+}
+
+// what's chosen made a group, chosen by a click on any of it from then on; or a group undone
+static void ME_GroupSelected( void ) {
+	const meItem_t *it = ME_SelectedItem();
+	const int num = ME_NumPicked();
+	int group = 0;
+
+	if ( !it )
+		return;
+	for ( int i = 0; i < me.numItems; i++ )
+		group = Q_max( group, me.items[i].group );
+	if ( ME_IsGroup() ) {
+		group = 0;
+	} else if ( num < 2 ) {
+		ME_Message( S_COLOR_YELLOW "Shift+click others first, then group them" );
+		return;
+	} else {
+		group++;
+	}
+	for ( int i = 0; i < me.numItems; i++ ) {
+		if ( ME_IsPicked( i ) )
+			me.items[i].group = group;
+	}
+	ME_Message( group ? va( S_COLOR_GREEN "%i grouped: a click on any of them picks them all, Ctrl+click only that one", num ) : "Ungrouped" );
+	ME_Changed();
 }
 
 static meItem_t *ME_NewItem( int kind ) {
@@ -2970,21 +3190,50 @@ static void ME_AddItem( int kind ) {
 }
 
 static void ME_CopySelected( void ) {
-	meItem_t *src = ME_SelectedItem(), *it;
+	static int from[ME_MAX_ITEMS], groups[ME_MAX_ITEMS][2];
+	const int num = ME_NumPicked(), first = me.numItems, lead = me.sel;
+	int numFrom = 0, numGroups = 0, group = 0, sel = first;
 
-	if ( !src || !( it = ME_NewItem( src->kind ) ) )
+	if ( !ME_SelectedItem() )
 		return;
-	*it = *src;
-	it->org[0] += 16.0f;
-	it->org[1] += 16.0f;
-	// a brush gets a model of its own
-	if ( it->kind == ME_ITEM_BRUSH ) {
-		it->h = 0;
-		it->bKey = 0;
-		it->bFrom = -1;
+	if ( me.numItems + num > ME_MAX_ITEMS ) {
+		ME_Message( S_COLOR_YELLOW "That's as many as there can be" );
+		return;
 	}
-	me.numItems++;
-	ME_Select( ME_SEL_ITEM, me.numItems - 1 );
+	ME_Follow();
+	for ( int i = 0; i < me.numItems; i++ ) {
+		group = Q_max( group, me.items[i].group );
+		if ( ME_IsPicked( i ) )
+			from[numFrom++] = i;
+	}
+	for ( int n = 0; n < numFrom; n++ ) {
+		meItem_t *it = ME_NewItem( me.items[from[n]].kind );
+		int g = 0;
+
+		*it = me.items[from[n]];
+		it->org[0] += 16.0f;
+		it->org[1] += 16.0f;
+		// a brush gets a model of its own
+		if ( it->kind == ME_ITEM_BRUSH ) {
+			it->h = 0;
+			it->bKey = 0;
+			it->bFrom = -1;
+		}
+		// the copies of a group are a group of their own; one copied out of it is on its own
+		while ( g < numGroups && groups[g][0] != it->group )
+			g++;
+		if ( it->group && g == numGroups ) {
+			groups[numGroups][0] = it->group;
+			groups[numGroups++][1] = ++group;
+		}
+		it->group = !it->group || num < 2 ? 0 : groups[g][1];
+		if ( from[n] == lead )
+			sel = me.numItems;
+		me.numItems++;
+	}
+	ME_SelectOne( ME_SEL_ITEM, sel );
+	for ( int i = first; i < me.numItems && num > 1; i++ )
+		me.items[i].picked = qtrue;
 	ME_Changed();
 }
 
@@ -3019,6 +3268,47 @@ static void ME_DeleteSelected( void ) {
 	ME_Changed();
 }
 
+// all that's chosen deleted, a map prop hidden; or, for Put back, the map props among it put back
+static void ME_DeletePicked( qboolean putBack ) {
+	const qboolean one = (qboolean)( ME_NumPicked() == 1 );
+
+	if ( !ME_SelectedItem() )
+		return;
+	ME_Follow();
+	me.items[me.sel].picked = qtrue;
+	for ( int i = 0; i < me.numItems; i++ ) {
+		meItem_t *it = &me.items[i];
+
+		if ( !it->picked )
+			continue;
+		if ( ( it->kind == ME_ITEM_PROP ) == putBack )
+			continue;
+		if ( it->kind == ME_ITEM_PROP ) {
+			it->removed = qtrue;
+			// alone it stays chosen, to be put back
+			if ( one ) {
+				ME_Changed();
+				return;
+			}
+		}
+		it->picked = qfalse;
+	}
+	for ( int i = 0; i < me.numItems; ) {
+		if ( !me.items[i].picked ) {
+			i++;
+			continue;
+		}
+		me.selKind = ME_SEL_ITEM;
+		me.sel = i;
+		ME_DeleteSelected();
+		i = 0;		// a brush made from the map's takes another with it
+	}
+	me.selKind = ME_SEL_NONE;
+	me.sel = -1;
+	me.grabbing = qfalse;
+	ME_Changed();
+}
+
 static void ME_Grab( void ) {
 	meItem_t *it = ME_SelectedItem();
 
@@ -3039,6 +3329,7 @@ static void ME_CancelGrab( void ) {
 
 	if ( me.grabbing && it )
 		VectorCopy( me.grabFrom, it->org );
+	ME_Follow();
 	me.grabbing = qfalse;
 }
 
@@ -3440,6 +3731,8 @@ static int ME_SaveTo( const char *path ) {
 		}
 		if ( ME_ItemMoves( it ) )
 			ME_Print( f, "motion", ME_MotionText( it ) );
+		if ( it->group )
+			ME_Print( f, "group", va( "%i", it->group ) );
 		FS_Printf( f, "}\n" );
 		count++;
 	}
@@ -3717,8 +4010,10 @@ static qboolean ME_LoadFrom( const char *path ) {
 		const int before = me.numItems;
 
 		ME_LoadEntity( kv, num );
-		if ( me.numItems > before )
+		if ( me.numItems > before ) {
 			ME_ParseMotion( &me.items[before], ME_Value( kv, num, "motion", "" ) );
+			me.items[before].group = Com_Clampi( 0, ME_MAX_GROUP, atoi( ME_Value( kv, num, "group", "0" ) ) );
+		}
 	}
 	FS_FreeFile( buf );
 	ME_RebuildHidden();
@@ -3933,8 +4228,8 @@ static const char *ME_ShareFace( const meFace_t *fc ) {
 // everything shown, to everyone: begin, the edits a hook at a time, end
 static void ME_Share( void ) {
 	char part[ME_SHARE_LEN + 1] = "";
-	static const char *edits[ME_MAX_ITEMS + MAX_LIGHT_STYLES + ME_MAX_HIDDEN + ME_MAX_FOGS + ME_MAX_TEXEDITS + ME_MAX_SHAREFACES + ME_MAX_ITEMS];
-	static char motionText[ME_MAX_ITEMS][128];
+	static const char *edits[ME_MAX_ITEMS + MAX_LIGHT_STYLES + ME_MAX_HIDDEN + ME_MAX_FOGS + ME_MAX_TEXEDITS + ME_MAX_SHAREFACES + ME_MAX_ITEMS * 2];
+	static char motionText[ME_MAX_ITEMS][128], groupText[ME_MAX_ITEMS][16];
 	static char faceText[ME_MAX_SHAREFACES][160];
 	int numFaces = 0;
 	static char texText[ME_MAX_TEXEDITS][ME_TEX_CHUNK + ME_TEX_NAME_LEN * 2 + 16];
@@ -3963,6 +4258,10 @@ static void ME_Share( void ) {
 			if ( ME_ItemMoves( &me.items[i] ) ) {
 				Com_sprintf( motionText[i], sizeof( motionText[i] ), "M %s", ME_MotionText( &me.items[i] ) );
 				edits[numEdits++] = motionText[i];
+			}
+			if ( me.items[i].group ) {
+				Com_sprintf( groupText[i], sizeof( groupText[i] ), "G %i", me.items[i].group );
+				edits[numEdits++] = groupText[i];
 			}
 			// a brush's faces, after it
 			if ( me.items[i].kind == ME_ITEM_BRUSH ) {
@@ -4219,6 +4518,11 @@ static void ME_ApplyShared( const char *edit ) {
 		if ( meRxItem >= 0 && meRxItem < me.numItems && me.rxGot >= me.rxParts )
 			ME_ParseMotion( &me.items[meRxItem], edit + 1 );
 		return;
+	case 'G':
+		// and its group
+		if ( meRxItem >= 0 && meRxItem < me.numItems && me.rxGot >= me.rxParts )
+			me.items[meRxItem].group = Com_Clampi( 0, ME_MAX_GROUP, atoi( edit + 1 ) );
+		return;
 	default:
 		return;
 	}
@@ -4250,7 +4554,7 @@ static void ME_ApplyBatch( void ) {
 		const int items = me.numItems;
 
 		ME_ApplyShared( p );
-		if ( *p != 'M' && *p != 'B' )
+		if ( *p != 'M' && *p != 'G' && *p != 'B' )
 			meRxItem = me.numItems > items ? items : -1;
 	}
 	ME_RebuildHidden();
@@ -4727,6 +5031,37 @@ static qboolean ME_StoryPickAt( const vec3_t org, const vec3_t dir, int *kind, i
 	return (qboolean)( *kind != ME_SEL_NONE );
 }
 
+// Shift+click on a prop or brush of the map's: lifted out and added to what's chosen
+static qboolean ME_PickMapPiece( int tri ) {
+	static qboolean picked[ME_MAX_ITEMS];
+	const int tab = me.tab;
+	int lead, count;
+
+	// the first of them may be the map's too
+	ME_LiftChosen();
+	if ( !ME_SelectedItem() )
+		return qfalse;
+	ME_Follow();
+	lead = me.sel;
+	count = me.numItems;
+	for ( int i = 0; i < count; i++ )
+		picked[i] = ME_IsPicked( i );
+	if ( !ME_ChooseProp( tri ) && !ME_ChooseBrush( me.candBrush ) )
+		return qfalse;
+	ME_LiftProp( qfalse, qfalse );
+	for ( int i = 0; i < count; i++ )
+		me.items[i].picked = picked[i];
+	if ( me.numItems > count )
+		me.items[count].picked = qtrue;
+	me.selKind = ME_SEL_ITEM;
+	me.sel = lead;
+	me.tab = tab;
+	meLead.index = -1;
+	if ( me.numItems > count )
+		ME_Message( va( "Lifted out of the map: %i chosen", ME_NumPicked() ) );
+	return qtrue;
+}
+
 static void ME_ClickWorld( float x, float y ) {
 	vec3_t dir;
 	int kind, index;
@@ -4754,8 +5089,11 @@ static void ME_ClickWorld( float x, float y ) {
 		return;
 	}
 	// the Brushes tab picks a brush of ours, and its faces
-	if ( me.tab == ME_TAB_BRUSHES && !me.showLayouts && ME_BrushClick( dir ) )
-		return;
+	if ( me.tab == ME_TAB_BRUSHES && !me.showLayouts ) {
+		// Shift past its faces, on the Faces page, isn't for the map behind
+		if ( ME_BrushClick( dir ) || ( me.bPage == 1 && ME_ShiftDown() ) )
+			return;
+	}
 	// the Locks tab picks a door or a trigger, never a prop
 	if ( ME_LocksTab() ) {
 		if ( ME_Pick( me.camOrg, dir, &kind, &index ) && kind == ME_SEL_ENT )
@@ -4769,6 +5107,12 @@ static void ME_ClickWorld( float x, float y ) {
 		// a prop of the map's before a trigger it's standing in; joined to the whole map, the
 		// brush clicked
 		me.candBrush = ME_BrushAt( tri, me.camOrg, dir, dist );
+		if ( ME_ShiftDown() && ( me.selKind == ME_SEL_PROP || ME_SelectedItem() ) ) {
+			// nothing there to add: what's chosen stays
+			if ( !ME_PickMapPiece( tri ) && ME_SelectedItem() )
+				ME_Message( S_COLOR_YELLOW "Nothing there to pick along" );
+			return;
+		}
 		if ( ME_ChooseProp( tri ) || ME_ChooseBrush( me.candBrush ) )
 			return;
 		if ( kind == ME_SEL_NONE ) {
@@ -4777,11 +5121,18 @@ static void ME_ClickWorld( float x, float y ) {
 			return;
 		}
 	}
-	ME_Select( kind, index );
-	if ( kind == ME_SEL_ITEM )
-		me.tab = ME_ItemTab( me.items[index].kind );
-	else
+	if ( kind == ME_SEL_ENT && ME_ShiftDown() && ME_SelectedItem() ) {
+		ME_Message( S_COLOR_YELLOW "The map's entities can't be picked along" );
+		return;
+	}
+	if ( kind == ME_SEL_ITEM ) {
+		ME_ClickItem( index );
+		if ( ME_SelectedItem() )
+			me.tab = ME_ItemTab( ME_SelectedItem()->kind );
+	} else {
+		ME_Select( kind, index );
 		me.tab = ME_TAB_MAP;
+	}
 	ME_ScrollToSelection();
 }
 
@@ -5051,6 +5402,10 @@ void CL_MapEditor_KeyEvent( int key, qboolean down ) {
 	switch ( key ) {
 	case A_CAP_G:
 	case A_LOW_G:
+		if ( ME_CtrlDown() ) {
+			ME_GroupSelected();
+			break;
+		}
 		if ( me.selKind == ME_SEL_PROP ) {
 			ME_LiftProp( qfalse, qtrue );
 			break;
@@ -5063,12 +5418,9 @@ void CL_MapEditor_KeyEvent( int key, qboolean down ) {
 	case A_BACKSPACE:
 		if ( me.selKind == ME_SEL_PROP ) {
 			ME_LiftProp( qtrue, qfalse );
-		} else if ( ME_SelectedItem() && ME_SelectedItem()->kind == ME_ITEM_PROP ) {
-			// a map prop is removed, Put back undoes it
-			ME_SelectedItem()->removed = qtrue;
-			ME_Changed();
 		} else {
-			ME_DeleteSelected();
+			// a map prop is removed, Put back undoes it
+			ME_DeletePicked( qfalse );
 		}
 		break;
 	case A_CAP_S:
@@ -5246,6 +5598,8 @@ static void ME_EditorFrame( void ) {
 		else if ( me.haveAim )
 			ME_PlaceAt( it, me.aim, me.aimNormal );
 	}
+	// the others chosen, with the one that moved
+	ME_Follow();
 }
 
 /*
@@ -5565,7 +5919,7 @@ static void ME_AddItems( int time ) {
 
 	for ( int i = 0; i < me.numItems; i++ ) {
 		meItem_t *it = &me.items[i];
-		const qboolean moves = (qboolean)( !still && ME_ItemMoves( it ) && !( me.grabbing && ME_IsSel( ME_SEL_ITEM, i ) ) );
+		const qboolean moves = (qboolean)( !still && ME_ItemMoves( it ) && !( me.grabbing && ME_IsPicked( i ) ) );
 		vec3_t color, base;
 		refEntity_t ent;
 		int copies = 1;
@@ -5811,7 +6165,7 @@ static void ME_AddEditorLines( void ) {
 	// ours first, they're what's worked on
 	for ( int i = 0; i < me.numItems; i++ ) {
 		meItem_t *it = &me.items[i];
-		const qboolean sel = ME_IsSel( ME_SEL_ITEM, i ), hover = ME_IsHover( ME_SEL_ITEM, i );
+		const qboolean sel = ME_IsPicked( i ), hover = ME_IsHover( ME_SEL_ITEM, i );
 		vec3_t mins, maxs;
 
 		if ( it->kind == ME_ITEM_FOG || it->kind == ME_ITEM_WEATHER ) {
@@ -6481,6 +6835,15 @@ static meItem_t *ME_DrawItemList( float *py, float x, float w, int kind, const c
 	for ( int r = 0; r < rows && me.itemScroll[tab] + r < numMatches; r++ ) {
 		const meItem_t *row = &me.items[matches[me.itemScroll[tab] + r]];
 		const float ry = y + 1 + r * ME_ROW_H;
+		float textW = rowW - 8;
+
+		// chosen along with it; and its group, at the right
+		if ( ME_IsPicked( matches[me.itemScroll[tab] + r] ) && matches[me.itemScroll[tab] + r] != me.sel )
+			ME_Fill( x + 1, ry, rowW - 2, ME_ROW_H, meFocus );
+		if ( row->group ) {
+			textW -= 44;
+			ME_TextClipped( x + 8 + textW, ry, 40, va( "group %i", row->group ), meDim );
+		}
 		const char *text;
 
 		if ( row->kind == ME_ITEM_PROP )
@@ -6502,12 +6865,12 @@ static meItem_t *ME_DrawItemList( float *py, float x, float w, int kind, const c
 		else
 			text = va( "%i  %s" S_COLOR_GREY "  %s%s", r + me.itemScroll[tab] + 1, row->noise[0] ? COM_SkipPath( (char *)row->noise ) : S_COLOR_YELLOW "no sound",
 				row->global ? "everywhere" : "here", row->off ? ", stopped" : "" );
-		ME_TextClipped( x + 4, ry, rowW - 8, text, meWhite );
+		ME_TextClipped( x + 4, ry, textW, text, meWhite );
 	}
 	if ( !numMatches )
 		ME_Text( x + 4, y + 2, S_COLOR_GREY "None yet", meWhite );
 	if ( clicked >= 0 )
-		ME_Select( ME_SEL_ITEM, matches[clicked] );
+		ME_ClickItem( matches[clicked] );
 	y += rows * ME_ROW_H + 6;
 
 	it = ME_SelectedItem();
@@ -6523,23 +6886,25 @@ static meItem_t *ME_DrawItemList( float *py, float x, float w, int kind, const c
 	}
 	// a map prop goes back where it was
 	if ( ME_Button( x + ( third + 4 ) * 2, y, third, it && it->kind == ME_ITEM_PROP ? "Put back" : "Delete", qfalse, (qboolean)( it != NULL ) ) ) {
-		ME_DeleteSelected();
+		ME_DeletePicked( (qboolean)( it->kind == ME_ITEM_PROP ) );
 		it = NULL;
 	}
 	y += ME_CTRL_H + ME_GAP;
 	if ( it ) {
-		const float half = ( w - 4 ) * 0.5f;
+		const int num = ME_NumPicked();
 		vec3_t mins, maxs, size;
 
-		if ( ME_Button( x, y, half, me.grabbing ? "Carrying (G)" : "Move (G)", me.grabbing, qtrue ) ) {
+		if ( ME_Button( x, y, third, me.grabbing ? "Carrying (G)" : "Move (G)", me.grabbing, qtrue ) ) {
 			ME_Grab();
 			if ( !me.grabbing )
 				ME_Changed();
 		}
 		ME_ItemBounds( it, mins, maxs );
 		VectorSubtract( maxs, mins, size );
-		if ( ME_Button( x + half + 4, y, half, "Go to it", qfalse, qtrue ) )
+		if ( ME_Button( x + third + 4, y, third, "Go to it", qfalse, qtrue ) )
 			ME_GoTo( it->org, VectorLength( size ) * 0.5f );
+		if ( ME_Button( x + ( third + 4 ) * 2, y, third, ME_IsGroup() ? "Ungroup" : num > 1 ? va( "Group %i", num ) : "Group", ME_IsGroup(), qtrue ) )
+			ME_GroupSelected();
 		y += ME_CTRL_H + ME_GAP;
 		ME_Num( x, y, w, "Height", va( "%i", ME_Round( it->org[2] ) ), &it->org[2], 4.0f, -65536.0f, 65536.0f, 1.0f );
 		y += ME_CTRL_H + ME_GAP;
@@ -6598,8 +6963,12 @@ static void ME_DrawMotion( float *py, float x, float w, meItem_t *it ) {
 	static const char *moveNames[3] = { "Move X", "Move Y", "Move Z" };
 	static const char *axes[3] = { "Up", "Side", "Front" };
 	const float third = ( w - 8 ) / 3.0f;
+	const int wasMode = it->mMode, wasCopies = it->mCopies, num = ME_NumPicked();
+	const float wasSpeed = it->mSpeed;
+	vec3_t wasMove;
 	float y = *py;
 
+	VectorCopy( it->mMove, wasMove );
 	for ( int i = 0; i < ME_NUM_MOVES; i++ ) {
 		if ( ME_Button( x + i * ( third + 4 ), y, third, modes[i], (qboolean)( it->mMode == i ), qtrue ) && it->mMode != i ) {
 			// something to see to start with: along X, or up and down
@@ -6650,7 +7019,21 @@ static void ME_DrawMotion( float *py, float x, float w, meItem_t *it ) {
 			ME_TextClipped( x, y, w, va( S_COLOR_GREY "%i units, then again: every %.1f s", ME_Round( length ), length / it->mSpeed ), meWhite );
 		y += ME_ROW_H;
 	}
-	ME_TextClipped( x, y, w, S_COLOR_GREY "It moves on this page, and once you leave the editor", meWhite );
+	// all that's chosen goes the same way, to stay together; each spins on its own
+	if ( it->mMode != wasMode || it->mCopies != wasCopies || it->mSpeed != wasSpeed || !VectorCompare( it->mMove, wasMove ) ) {
+		for ( int i = 0; i < me.numItems; i++ ) {
+			meItem_t *other = &me.items[i];
+
+			if ( other == it || !ME_IsPicked( i ) || !ME_KindMoves( other->kind ) )
+				continue;
+			other->mMode = it->mMode;
+			other->mCopies = it->mCopies;
+			other->mSpeed = it->mSpeed;
+			VectorCopy( it->mMove, other->mMove );
+		}
+	}
+	ME_TextClipped( x, y, w, num > 1 ? va( S_COLOR_GREY "All %i chosen move alike; Spin is this one's", num )
+		: S_COLOR_GREY "It moves on this page, and once you leave the editor", meWhite );
 	*py = y + ME_ROW_H;
 }
 
@@ -7201,7 +7584,10 @@ static qboolean ME_BrushClick( const vec3_t dir ) {
 	}
 	if ( found < 0 )
 		return qfalse;
-	if ( !ME_IsSel( ME_SEL_ITEM, found ) )
+	// on the Faces page Shift is the faces'
+	if ( me.bPage != 1 )
+		ME_ClickItem( found );
+	else if ( !ME_IsSel( ME_SEL_ITEM, found ) )
 		ME_Select( ME_SEL_ITEM, found );
 	ME_CheckFacePick();
 	if ( me.bPage == 1 && foundFace >= 0 ) {
@@ -7274,7 +7660,7 @@ static void ME_EditorBrushLines( void ) {
 			continue;
 		if ( it == sel )
 			ME_BrushLines( it, meSelColor, (qboolean)( me.tab == ME_TAB_BRUSHES ) );
-		else if ( ME_IsHover( ME_SEL_ITEM, i ) )
+		else if ( ME_IsPicked( i ) || ME_IsHover( ME_SEL_ITEM, i ) )
 			ME_BrushLines( it, meItemColor, qfalse );
 	}
 	if ( sel && me.tab == ME_TAB_BRUSHES && !me.showLayouts && me.bPage == 0 )
@@ -8164,7 +8550,8 @@ static void ME_DrawEditor( void ) {
 		static const char *help[] = {
 			"Hold right mouse: look and fly   WASD  Space/C up/down",
 			"Shift fast  Ctrl slow  wheel zooms while flying",
-			"Click: pick, a map prop or brush too   G: carry it   Del: delete   Ctrl+D: copy",
+			"Click: pick, a map prop or brush too   G: carry   Del: delete   Ctrl+D: copy",
+			"Shift+click: pick more   Ctrl+G: group them   Ctrl+click: one of a group",
 			"Drag an arrow: along X, Y or Z (Shift 16, Ctrl 1/4)   Ctrl+S: save   Esc: back"
 		};
 		for ( int i = 0; i < (int)ARRAY_LEN( help ); i++ )
