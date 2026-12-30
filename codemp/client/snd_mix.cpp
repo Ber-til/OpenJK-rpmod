@@ -431,6 +431,10 @@ void S_PaintChannels( int endtime ) {
 			ltime = s_paintedtime;
 			sc = ch->thesfx;
 
+			// nothing to mix: it couldn't be loaded, or OpenAL had it
+			if ( sc->iSoundLengthInSamples <= 0 || ( sc->eSoundCompressionMethod == ct_16 && !sc->pSoundData ) )
+				continue;
+
 			// we might have to make 2 passes if it is
 			//	a looping sound effect and the end of
 			//	the sameple is hit...

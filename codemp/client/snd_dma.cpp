@@ -5339,7 +5339,15 @@ void SND_TouchSFX(sfx_t *sfx)
 //
 void S_FreeAllSFXMem(void)
 {
-	for (int i=1 ; i < s_numSfx ; i++)	// start @ 1 to skip freeing default sound
+#ifdef _DEBUG
+	const int first = 1;	// "***DEFAULT***" is made, not loaded: it can't be loaded again
+#else
+	// the default sound too: OpenAL and the software mixer each keep a sound their own way, and one left
+	// from the other had no samples to mix. It's loaded again the next time it plays
+	const int first = 0;
+#endif
+
+	for (int i=first ; i < s_numSfx ; i++)
 	{
 		SND_FreeSFXMem(&s_knownSfx[i]);
 	}

@@ -41,6 +41,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_space.h"
 #include "cl_space_local.h"
 #include "snd_local.h"
+#include "snd_ambient.h"
 #include "sys/sys_loadlib.h"
 
 cvar_t	*cl_renderer;
@@ -1346,6 +1347,10 @@ handles will be invalid
 void CL_Snd_Restart_f( void ) {
 	S_Shutdown();
 	S_Init();
+
+	// the map's ambient and door sounds went with it, and the cgame only asks for them as it starts
+	if ( cls.cgameStarted )
+		AS_ParseSets();
 
 //	S_FreeAllSFXMem();			// These two removed by BTO (VV)
 //	S_UnCacheDynamicMusic();	// S_Shutdown() already does this!

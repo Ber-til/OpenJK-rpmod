@@ -38,6 +38,7 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Fixed] `Cinematic manager: extras' animations`. An extra stood still through its Animation and Emote actions, and through a force power's animation, since 0.10.1. It plays them again, also when it stands right next to someone
 - [Fixed] `Cinematic manager: Video`. On a server, recording a cinematic ran your game's clock apart from the server's, so everyone moved at the wrong speed and the game stuttered. It records in real time now, to an mp4 with sound in place of a huge AVI (`cl_videoFormat avi` for the old one)
 - [Fixed] `Photo mode: keys on other keyboard layouts`. Flying was on W, A, S and D whatever the keyboard. It follows the keys you walk with in the game now, e.g. on Dvorak or AZERTY. From a player's report
+- [Fixed] `Sound: a restart during a game`. Turning **EAX** on or off, or any `snd_restart`, while on a server silenced the map's doors, lifts and ambient sounds until the next map load, and after turning EAX off the game could crash the next time a missing sound played. The map's sounds come back at once now, and the crash is gone
 - [Fixed] `Storyteller: a ; in a name`. A `;` in the name of a Walk NPC or Play cinematic step ran what came after it as another console command; the step is skipped now
 - [Fixed] `Head only: a head held still`. On others' screens, a head turned with `+headlook` went back after 3 seconds if it didn't move. It stays now as long as you hold it
 
