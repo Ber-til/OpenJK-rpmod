@@ -491,6 +491,7 @@ static void PS_Hello( void ) {
 	if ( CL_Characters_Held() > 0 )
 		body += va( ",\"char\":%i", CL_Characters_Held() );
 	body += ",\"where\":1";			// it can say where it is (PS_WhereFrame)
+	body += ",\"layers\":1";			// it knows the map editor's layers
 	PS_MapFields( body, cl.serverId );
 	body += "}";
 	if ( !PS_Send( &psHelloHttp, "/v2/hello", body ) ) {
@@ -817,6 +818,10 @@ const char *CL_Presence_Session( void ) {
 
 qboolean CL_Presence_Post( httpRequest_t *req, const char *path, const std::string &body ) {
 	return PS_Send( req, path, body );
+}
+
+void CL_Presence_MapFields( std::string &body ) {
+	PS_MapFields( body, cl.serverId );
 }
 
 void CL_Presence_Json( std::string &out, const char *s ) {

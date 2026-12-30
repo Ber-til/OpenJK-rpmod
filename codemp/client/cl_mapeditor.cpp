@@ -53,24 +53,22 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // mapedits/<map>/<name>.ent (entities a server could spawn later), loaded when wanted and
 // shared, so no one's edits come back on their own over someone else's.
 //
-// Shared, an admin's edits go to everyone on the map with this client, hidden in rpnotify
-// prints (see cl_rphooks.cpp):
-//   cmd:map/begin/<id>/<parts>: <map>      a batch of edits for that map
-//   cmd:map/add/<id>/<part>: <edit> | <edit> | ...
-//   cmd:map/end/<id>/<parts>               shown in place of the player's own until
-//                                          cmd:map/clear: <map>, or another map
+// Shared (the "In layers" part below), a layout goes to C1B3R (maplayers.py there) as a layer of its
+// owner's, and everyone on the map with this client sees all the layers together. They're a set of
+// their own here (mt), apart from what's edited (me): one's own are never mixed with others'.
+// C1B3R says cmd:layers/<version>: <map> when they change, and they're asked for.
 // An edit is m (a model), p (a map prop), l (a light), a (a speaker), s (a light style),
 // h (a hidden brush entity) or t (surfaces given a texture: their numbers, =, the texture), then its numbers; a model's path and a style's letters come last, with
 // spaces put in so no word is long, and taken out again; v is a fog volume, f the map's fog; M is
 // how the one before it moves, G its group.
 // Only what's drawn changes: walls hidden still block,
-// props moved don't, as the server knows nothing of it. Players who join later see the
-// edits once they're shared again.
+// props moved don't, as the server knows nothing of it.
 
 #include "client.h"
 #include "qcommon/cm_public.h"
 #include "qcommon/cm_polylib.h"
 #include "cl_widgets.h"
+#include "cl_presence.h"
 #include <string>
 #include <vector>
 
@@ -79,16 +77,15 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define ME_EXT				".ent"
 #define ME_HEADER			"// map edits, made with /mapedit; only this screen sees them for now\n"
 #define ME_MAX_LAYOUTS		64
-#define ME_SHARE_HOOK		"map"
 #define ME_SHARE_LEN		700			// a hook's edits, well inside what RPMod passes on
 #define ME_SHARE_WORD		32			// longer words go in pieces: RPMod chokes on long ones
-#define ME_MAX_SHARE		96			// hooks waiting to go
-#define ME_SHARE_BUF		( ME_MAX_SHARE * ( ME_SHARE_LEN + 4 ) )
+#define ME_MAX_THEIRS		1024		// things in all the layers shown
+#define ME_LAYERS_RETRY_MS	5000
 
 #define ME_MAX_ENTS			2048
 #define ME_MAX_KV			64
 #define ME_MAX_ITEMS		256
-#define ME_MAX_HIDDEN		64
+#define ME_MAX_HIDDEN		256
 #define ME_MAX_NAMES		16384
 #define ME_NAME_POOL		( ME_MAX_NAMES * 40 )
 #define ME_CMD_LEN			256
@@ -118,14 +115,14 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define ME_MAX_FOGS			64
 #define ME_FOG_NONE			65536.0f	// a fog this thin isn't seen
 #define ME_WEATHER_MAX		4000		// a weather box's particles, at most
-#define ME_MAX_TEXNAMES		64			// textures given to the map's surfaces
+#define ME_MAX_TEXNAMES		128			// textures given to the map's surfaces
 #define ME_TEX_CHUNK		200			// surface numbers in one saved or shared edit, in characters
 #define ME_MAX_TEXEDITS		512			// shared edits of textures
 #define ME_TEX_ROWS			8
 #define ME_TEX_NAME_LEN		200			// a texture given: a shader, or a ground with sprites growing on it
 #define ME_MAX_BFACES		48			// a brush of ours: its faces, all its parts
 #define ME_MAX_BPARTS		16
-#define ME_MAX_BSHADERS		128			// the textures on them
+#define ME_MAX_BSHADERS		250			// the textures on them
 #define ME_MAX_SIDES		24			// a cylinder's
 #define ME_MAX_STEPS		8			// stairs'
 #define ME_TEX_SCALE		0.5f		// a face's texture: a texel this many units, as maps mostly have it
@@ -299,6 +296,7 @@ typedef struct {
 	int			numSeeds;
 	vec3_t		pivot;
 	qboolean	removed;
+	qboolean	covered;			// a layer's: ours or a later layer's has it instead
 
 	// a brush: its shape, made from size (its whole width, depth and height, org at its bottom
 	// middle) and bSides (a cylinder's sides, stairs' steps); the map's brush it
@@ -433,9 +431,9 @@ typedef struct {
 	char		kv[ME_MAX_KV][2][MAX_QPATH];
 	int			numKv, kvScroll, kvEnt;
 
-	// ours
-	meItem_t	items[ME_MAX_ITEMS];
-	int			numItems;
+	// ours (ME_SwapSets puts the layers' in their place meanwhile)
+	meItem_t	*items;
+	int			numItems, maxItems;
 	int			itemScroll[ME_NUM_TABS];
 	meStyle_t	styles[MAX_LIGHT_STYLES];
 	qboolean	allStyles;
@@ -533,7 +531,7 @@ typedef struct {
 	short		*surfTex;
 	byte		*texPicked;
 	int			numTexPicked;
-	char		texNames[ME_MAX_TEXNAMES][ME_TEX_NAME_LEN];
+	char		( *texNames )[ME_TEX_NAME_LEN];
 	int			numTexNames;
 	int			texMode;				// what a click takes: 0 the surface, 1 its texture joined to it, 2 all its texture
 	char		texSearch[MAX_QPATH];
@@ -560,7 +558,7 @@ typedef struct {
 	// and sizes snap to (0 none); the panel's page (0 the shape, 1 its faces, 2 how it moves); the faces picked and
 	// whose; the texture search and the last given; the handle dragged (-1 none), from where, which
 	// way, and the brush as it was then
-	char		bShaders[ME_MAX_BSHADERS][MAX_QPATH];
+	char		( *bShaders )[MAX_QPATH];
 	int			numBShaders;
 	int			bAddShape, grid, bPage;
 	qboolean	motionPage;			// the Models and Lights tabs show how the chosen one moves
@@ -599,22 +597,56 @@ typedef struct {
 
 	// a cinematic's layout shown meanwhile, and what was shown before it, kept to put back
 	char		cineLayout[MAX_QPATH];
-	qboolean	cineKept, cineWasShared, cineWasDirty;
-	char		cineWasName[MAX_QPATH];
+	qboolean	cineKept, cineWasDirty;
+	char		cineWasName[MAX_QPATH], cineWasEditing[MAX_QPATH];
 	int			numLayouts, layoutScroll, layoutSel;
 	int			confirmTime;
 
-	// shared: ours going out, a paced hook at a time; someone's coming in
-	char		share[ME_MAX_SHARE][ME_SHARE_LEN + 64];
-	int			numShare, shareSent, nextShare;
-	int			shareId;			// ours, left alone when it comes back
-	qboolean	shared;				// what's shown is someone's, not ours
-	int			rxId, rxParts, rxGot;
-	char		rxBuf[ME_SHARE_BUF];
-	int			rxLen;
+	// the layout of ours these edits are: shared under this name it's ours to change, so its layer
+	// isn't drawn over it; "" none
+	char		editing[MAX_QPATH];
+
+	// the layers shared by everyone, asked of C1B3R
+	qboolean	layersAsk, layersDirty;
+	int			layersNext;			// not asked again before
+	int			layersShare;		// rpc_mapShare as they were last made
+	int			layerSel, layerScroll;
+	int			layerConfirm;
+	int			layersKnown;		// the last layer said in the console
 } meState_t;
 
 static meState_t me;
+
+// one of the shared layouts, as C1B3R has it
+typedef struct {
+	int			id;
+	std::string	name, owner, rank;
+	int			count;
+	qboolean	ours, mayRemove;
+	std::vector<std::string> edits;
+} meLayer_t;
+static std::vector<meLayer_t> meLayers;		// oldest first
+
+// what the layers make together, what ME_SwapSets swaps first: read, drawn and applied by the same
+// code as ours
+static struct {
+	meItem_t	*items;
+	int			numItems, maxItems;
+	short		*surfTex;
+	char		( *texNames )[ME_TEX_NAME_LEN];
+	int			numTexNames;
+	char		( *bShaders )[MAX_QPATH];
+	int			numBShaders;
+
+	qboolean	on;					// they're in the place of ours now
+	meStyle_t	styles[MAX_LIGHT_STYLES];
+	meFog_t		fogs[ME_MAX_FOGS];
+	qboolean	hidden[ME_MAX_ENTS];
+} mt;
+
+static httpRequest_t meLayersHttp, meShareHttp;
+static char meShareWhat[16];		// what's asked with it: share, remove, unshare
+static char meShareName[MAX_QPATH];
 static char meNamePool[ME_NAME_POOL];
 static char meSoundPool[ME_SOUND_POOL];
 static cvar_t *rpc_mapEdits;
@@ -662,6 +694,22 @@ static void ME_Changed( void ) {
 static qboolean ME_Shown( void ) {
 	return (qboolean)( me.open || ( rpc_mapEdits && rpc_mapEdits->integer ) );
 }
+
+// ours and the layers' change places: what reads, draws or applies a set goes for both
+static void ME_SwapSets( void ) {
+	std::swap( me.items, mt.items );
+	std::swap( me.numItems, mt.numItems );
+	std::swap( me.maxItems, mt.maxItems );
+	std::swap( me.surfTex, mt.surfTex );
+	std::swap( me.texNames, mt.texNames );
+	std::swap( me.numTexNames, mt.numTexNames );
+	std::swap( me.bShaders, mt.bShaders );
+	std::swap( me.numBShaders, mt.numBShaders );
+	mt.on = (qboolean)!mt.on;
+}
+
+// for ( ME_EACH_SET ): twice round, ours then the layers', ours back in place after
+#define ME_EACH_SET		int set = 0; set < 2; set++, ME_SwapSets()
 
 static meItem_t *ME_SelectedItem( void ) {
 	if ( me.selKind != ME_SEL_ITEM || me.sel < 0 || me.sel >= me.numItems )
@@ -1108,7 +1156,7 @@ static qboolean ME_EntMatches( const meEnt_t *e ) {
 static void ME_RebuildHidden( void ) {
 	me.numHidden = 0;
 	for ( int i = 0; i < me.numEnts && me.numHidden < ME_MAX_HIDDEN; i++ ) {
-		if ( me.ents[i].hidden && me.ents[i].bmodel )
+		if ( ( me.ents[i].hidden || mt.hidden[i] ) && me.ents[i].bmodel )
 			me.hidden[me.numHidden++] = re->RegisterModel( va( "*%i", me.ents[i].bmodel ) );
 	}
 }
@@ -1126,7 +1174,7 @@ static void ME_FreeTris( void ) {
 		(void **)&me.triStamp, (void **)&me.triTaken, (void **)&me.compTris, (void **)&me.brushPlanes, (void **)&me.brushFirst,
 		(void **)&me.brushNum, (void **)&me.brushMins, (void **)&me.brushMaxs, (void **)&me.surfShader, (void **)&me.bspShaders,
 		(void **)&me.texVerts, (void **)&me.surfFirstVert, (void **)&me.surfNumVert, (void **)&me.surfGrid, (void **)&me.surfKeys,
-		(void **)&me.patchTris, (void **)&me.surfTex, (void **)&me.texPicked, (void **)&me.texHoverSet, (void **)&me.brushSideShader };
+		(void **)&me.patchTris, (void **)&me.surfTex, (void **)&mt.surfTex, (void **)&me.texPicked, (void **)&me.texHoverSet, (void **)&me.brushSideShader };
 
 	for ( int i = 0; i < (int)ARRAY_LEN( mem ); i++ ) {
 		if ( *mem[i] )
@@ -1344,6 +1392,7 @@ static void ME_BuildSurfData( const byte *buf, int len ) {
 	me.surfNumVert = (int *)Z_Malloc( numSurfs * sizeof( int ), TAG_GENERAL, qtrue );
 	me.surfGrid = (short ( * )[2])Z_Malloc( numSurfs * sizeof( me.surfGrid[0] ), TAG_GENERAL, qtrue );
 	me.surfTex = (short *)Z_Malloc( numSurfs * sizeof( short ), TAG_GENERAL, qtrue );
+	mt.surfTex = (short *)Z_Malloc( numSurfs * sizeof( short ), TAG_GENERAL, qtrue );
 	me.texPicked = (byte *)Z_Malloc( numSurfs, TAG_GENERAL, qtrue );
 	me.bspShaders = (char ( * )[MAX_QPATH])Z_Malloc( Q_max( 1, me.numBspShaders ) * MAX_QPATH, TAG_GENERAL, qtrue );
 	for ( int i = 0; i < me.numBspShaders; i++ )
@@ -1591,6 +1640,19 @@ static void ME_ApplyProps( void ) {
 			for ( int j = 0; j < me.numCompTris; j++ )
 				me.triTaken[me.compTris[j]] = 1;
 		}
+		// the layers', the last shared first: a prop already moved, by us or a later one, isn't twice
+		for ( int i = mt.numItems - 1; i >= 0; i-- ) {
+			meItem_t *it = &mt.items[i];
+			vec3_t mins, maxs;
+
+			it->covered = qfalse;
+			if ( it->kind != ME_ITEM_PROP || !ME_CollectSeeds( it->seeds, it->numSeeds, qfalse, mins, maxs ) )
+				continue;
+			for ( int j = 0; j < me.numCompTris && !it->covered; j++ )
+				it->covered = (qboolean)( me.triTaken[me.compTris[j]] != 0 );
+			for ( int j = 0; j < me.numCompTris && !it->covered; j++ )
+				me.triTaken[me.compTris[j]] = 1;
+		}
 	}
 	if ( !re->ext.HideWorldTriangles )
 		return;
@@ -1764,6 +1826,8 @@ static void ME_ApplyTextures( void ) {
 			name = ME_TexFor( me.texPreview, i );
 		else if ( me.surfTex[i] > 0 && me.surfTex[i] <= me.numTexNames )
 			name = me.texNames[me.surfTex[i] - 1];
+		else if ( mt.surfTex[i] > 0 && mt.surfTex[i] <= mt.numTexNames )
+			name = mt.texNames[mt.surfTex[i] - 1];
 		if ( !name )
 			continue;
 		// the same few over and over: each made once
@@ -2124,6 +2188,8 @@ int CL_MapEditor_LightStyle( int style, int color ) {
 		return ME_PackColor( v, v, v );
 	}
 	s = &me.styles[style];
+	if ( !s->override )
+		s = &mt.styles[style];
 	if ( !ME_Shown() || !s->override )
 		return color;
 	v = ME_PatternValue( s->pattern );
@@ -2168,6 +2234,7 @@ static void ME_ReadFogs( void ) {
 static unsigned ME_FogItemsSum( void ) {
 	unsigned sum = 0;
 
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		const meItem_t *it = &me.items[i];
 		const float v[10] = { it->org[0], it->org[1], it->org[2], it->size[0], it->size[1], it->size[2], it->color[0], it->color[1], it->color[2], it->fogDepth };
@@ -2198,7 +2265,7 @@ static void ME_ApplyFogs( void ) {
 	me.fogItemsSum = ME_FogItemsSum();
 	if ( re->ext.SetFog ) {
 		for ( int i = 1; i < me.numFogs; i++ ) {
-			const meFog_t *f = &me.fogs[i];
+			const meFog_t *f = me.fogs[i].override ? &me.fogs[i] : &mt.fogs[i];
 
 			re->ext.SetFog( i, me.fogsShown && f->override ? f->color : NULL, f->depth );
 		}
@@ -2217,6 +2284,7 @@ static void ME_ApplyFogs( void ) {
 	}
 	if ( !me.fogsShown )
 		return;
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		const meItem_t *it = &me.items[i];
 		vec3_t mins, maxs;
@@ -2251,6 +2319,7 @@ static void ME_RegisterItem( meItem_t *it ) {
 }
 
 static void ME_ForgetHandles( void ) {
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		ME_FreeBrush( &me.items[i] );
 		me.items[i].registered = qfalse;
@@ -2305,6 +2374,8 @@ static void ME_Clear( void ) {
 	me.sel = -1;
 	me.grabbing = qfalse;
 	me.dirty = qfalse;
+	me.editing[0] = '\0';
+	me.layersDirty = qtrue;		// one of ours may show as a layer again
 	me.propsDirty = qtrue;
 	meLead.index = -1;
 }
@@ -2530,8 +2601,8 @@ static void ME_GroupSelected( void ) {
 static meItem_t *ME_NewItem( int kind ) {
 	meItem_t *it;
 
-	if ( me.numItems >= ME_MAX_ITEMS ) {
-		ME_Message( S_COLOR_YELLOW "That's as many as there can be" );
+	if ( me.numItems >= me.maxItems ) {
+		ME_Message( mt.on ? S_COLOR_YELLOW "More is shared here than can be shown" : S_COLOR_YELLOW "That's as many as there can be" );
 		return NULL;
 	}
 	it = &me.items[me.numItems];
@@ -3908,9 +3979,11 @@ static void ME_LoadEntity( const meKv_t *kv, int num ) {
 
 		if ( style < 0 || style >= MAX_LIGHT_STYLES )
 			return;
-		me.styles[style].override = qtrue;
-		Q_strncpyz( me.styles[style].pattern, ME_Value( kv, num, "value", "z" ), sizeof( me.styles[style].pattern ) );
-		ME_ParseVector( ME_Value( kv, num, "_color", "1 1 1" ), me.styles[style].color );
+		meStyle_t *st = mt.on ? &mt.styles[style] : &me.styles[style];
+
+		st->override = qtrue;
+		Q_strncpyz( st->pattern, ME_Value( kv, num, "value", "z" ), sizeof( st->pattern ) );
+		ME_ParseVector( ME_Value( kv, num, "_color", "1 1 1" ), st->color );
 	} else if ( !Q_stricmp( classname, "rpm_fogvolume" ) ) {
 		if ( !( it = ME_NewItem( ME_ITEM_FOG ) ) )
 			return;
@@ -3952,9 +4025,11 @@ static void ME_LoadEntity( const meKv_t *kv, int num ) {
 
 		if ( fog <= 0 || fog >= ME_MAX_FOGS )
 			return;
-		me.fogs[fog].override = qtrue;
-		ME_ParseVector( ME_Value( kv, num, "_color", "0.5 0.5 0.5" ), me.fogs[fog].color );
-		me.fogs[fog].depth = Com_Clamp( 16.0f, ME_FOG_NONE, atof( ME_Value( kv, num, "depth", "1024" ) ) );
+		meFog_t *f = mt.on ? &mt.fogs[fog] : &me.fogs[fog];
+
+		f->override = qtrue;
+		ME_ParseVector( ME_Value( kv, num, "_color", "0.5 0.5 0.5" ), f->color );
+		f->depth = Com_Clamp( 16.0f, ME_FOG_NONE, atof( ME_Value( kv, num, "depth", "1024" ) ) );
 		me.fogsDirty = qtrue;
 	} else if ( !Q_stricmp( classname, "rpm_hide" ) ) {
 		const char *model = ME_Value( kv, num, "model", "" );
@@ -3962,7 +4037,7 @@ static void ME_LoadEntity( const meKv_t *kv, int num ) {
 
 		for ( int i = 0; i < me.numEnts; i++ ) {
 			if ( bmodel && me.ents[i].bmodel == bmodel )
-				me.ents[i].hidden = qtrue;
+				( mt.on ? mt.hidden[i] : me.ents[i].hidden ) = qtrue;
 		}
 	} else if ( !Q_stricmp( classname, "rpm_texture" ) && me.surfTex ) {
 		const int n = ME_TexName( ME_Value( kv, num, "shader", "" ) );
@@ -3983,7 +4058,6 @@ static qboolean ME_LoadFrom( const char *path ) {
 	int num;
 
 	ME_Clear();
-	me.shared = qfalse;
 	if ( FS_ReadFile( path, (void **)&buf ) <= 0 || !buf ) {
 		ME_RebuildHidden();
 		return qfalse;
@@ -4023,7 +4097,6 @@ static qboolean ME_LoadFrom( const char *path ) {
 // no edits: a map always starts without any, until a layout is loaded or someone shares theirs
 static void ME_Load( void ) {
 	ME_Clear();
-	me.shared = qfalse;
 	ME_RebuildHidden();
 }
 
@@ -4065,6 +4138,8 @@ static void ME_SaveLayout( const char *name ) {
 	count = ME_SaveTo( ME_LayoutPath( name ) );
 	if ( count < 0 )
 		return;
+	if ( name != me.layoutName )
+		Q_strncpyz( me.layoutName, name, sizeof( me.layoutName ) );
 	ME_Message( va( S_COLOR_GREEN "Saved %i edits as %s", count, name ) );
 	ME_ListLayouts();
 }
@@ -4077,6 +4152,7 @@ static void ME_LoadLayout( const char *name ) {
 	}
 	me.dirty = qfalse;
 	Q_strncpyz( me.layoutName, name, sizeof( me.layoutName ) );
+	Q_strncpyz( me.editing, name, sizeof( me.editing ) );
 	ME_Message( va( S_COLOR_GREEN "Loaded %s: Share shows it to everyone", name ) );
 }
 
@@ -4092,9 +4168,9 @@ void CL_MapEditor_CineLayout( const char *name ) {
 	if ( !me.cineLayout[0] ) {
 		// what's there now, kept aside
 		me.cineKept = (qboolean)( ME_SaveTo( ME_LayoutPath( ME_CINE_KEPT ) ) >= 0 );
-		me.cineWasShared = me.shared;
 		me.cineWasDirty = me.dirty;
 		Q_strncpyz( me.cineWasName, me.layoutName, sizeof( me.cineWasName ) );
+		Q_strncpyz( me.cineWasEditing, me.editing, sizeof( me.cineWasEditing ) );
 	}
 	Q_strncpyz( me.cineLayout, name, sizeof( me.cineLayout ) );
 	if ( name[0] ) {
@@ -4108,7 +4184,7 @@ void CL_MapEditor_CineLayout( const char *name ) {
 	else
 		ME_Load();
 	me.cineKept = qfalse;
-	me.shared = me.cineWasShared;
+	Q_strncpyz( me.editing, me.cineWasEditing, sizeof( me.editing ) );
 	me.dirty = me.cineWasDirty;
 	Q_strncpyz( me.layoutName, me.cineWasName, sizeof( me.layoutName ) );
 }
@@ -4136,26 +4212,12 @@ static void ME_DeleteLayout( const char *name ) {
 /*
 ===============================================================================
 
-Sharing: our edits to everyone on the map with this client, theirs to us
+Sharing: edits as words, and words as edits
 
 ===============================================================================
 */
 
 static void ME_CheckMap( void );
-
-// what the server lets through: one command a second, unless it says otherwise
-static int ME_CommandGap( void ) {
-	const char *info = cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO];
-	const char *flood = Info_ValueForKey( info, "sv_floodProtect" );
-	int value;
-
-	if ( !flood[0] )
-		return 1100;
-	value = atoi( flood );
-	if ( value <= 0 )
-		return 0;
-	return ( value == 1 ? 1000 : value ) + 100;
-}
 
 // a word, a space put in after each / and every ME_SHARE_WORD characters
 static void ME_AppendSplit( char *out, int size, const char *word ) {
@@ -4170,11 +4232,6 @@ static void ME_AppendSplit( char *out, int size, const char *word ) {
 		}
 	}
 	out[len] = '\0';
-}
-
-static void ME_QueueShare( const char *hook ) {
-	if ( me.numShare < ME_MAX_SHARE )
-		Q_strncpyz( me.share[me.numShare++], hook, sizeof( me.share[0] ) );
 }
 
 // one edit for a hook; "" if it isn't shared
@@ -4225,9 +4282,36 @@ static const char *ME_ShareFace( const meFace_t *fc ) {
 	return out;
 }
 
-// everything shown, to everyone: begin, the edits a hook at a time, end
+/*
+===============================================================================
+
+In layers: what's shared, everyone's, on C1B3R
+
+===============================================================================
+*/
+
+static qboolean ME_ShareAsk( const char *what, const char *path, const std::string &fields ) {
+	const char *session = CL_Presence_Session();
+	std::string body = "{\"session\":";
+
+	if ( !session ) {
+		ME_Message( S_COLOR_YELLOW "Not connected to C1B3R: /c1b3r says why" );
+		return qfalse;
+	}
+	if ( meShareHttp.state == HTTP_BUSY ) {
+		ME_Message( S_COLOR_YELLOW "Wait, the last one is still going" );
+		return qfalse;
+	}
+	CL_Presence_Json( body, session );
+	body += fields + "}";
+	if ( !CL_Presence_Post( &meShareHttp, path, body ) )
+		return qfalse;
+	Q_strncpyz( meShareWhat, what, sizeof( meShareWhat ) );
+	return qtrue;
+}
+
+// our edits to everyone, as a layer: a new one, or the one of ours with this name swapped
 static void ME_Share( void ) {
-	char part[ME_SHARE_LEN + 1] = "";
 	static const char *edits[ME_MAX_ITEMS + MAX_LIGHT_STYLES + ME_MAX_HIDDEN + ME_MAX_FOGS + ME_MAX_TEXEDITS + ME_MAX_SHAREFACES + ME_MAX_ITEMS * 2];
 	static char motionText[ME_MAX_ITEMS][128], groupText[ME_MAX_ITEMS][16];
 	static char faceText[ME_MAX_SHAREFACES][160];
@@ -4239,12 +4323,15 @@ static void ME_Share( void ) {
 	static char itemText[ME_MAX_ITEMS][ME_SHARE_LEN];
 	static char hideText[ME_MAX_HIDDEN][16];
 	int numHide = 0;
-	int numEdits = 0, numParts = 0, first;
+	int numEdits = 0;
 
 	if ( cls.state != CA_ACTIVE || !me.map[0] )
 		return;
-	if ( me.shareSent < me.numShare ) {
-		ME_Message( S_COLOR_YELLOW "Still sending the last share" );
+	if ( !ME_LayoutNameOk( me.layoutName ) ) {
+		me.showLayouts = qtrue;
+		if ( me.open )
+			me.field = ME_FIELD_LAYOUT;
+		ME_Message( S_COLOR_YELLOW "Name the layout first: it's shared under its name" );
 		return;
 	}
 
@@ -4309,48 +4396,33 @@ static void ME_Share( void ) {
 		}
 	}
 
-	me.numShare = me.shareSent = 0;
-	me.shareId = 1 + ( ( cls.realtime ^ ( rand() << 8 ) ) & 0xffff );
-	first = me.numShare;
-	ME_QueueShare( "" );		// the begin, once the parts are counted
-	for ( int i = 0; i < numEdits; i++ ) {
-		if ( part[0] && strlen( part ) + strlen( edits[i] ) + 3 > ME_SHARE_LEN ) {
-			ME_QueueShare( va( "cmd:" ME_SHARE_HOOK "/add/%i/%i: %s", me.shareId, ++numParts, part ) );
-			part[0] = '\0';
-		}
-		Q_strcat( part, sizeof( part ), va( "%s%s", part[0] ? " | " : "", edits[i] ) );
-	}
-	if ( part[0] )
-		ME_QueueShare( va( "cmd:" ME_SHARE_HOOK "/add/%i/%i: %s", me.shareId, ++numParts, part ) );
-	ME_QueueShare( va( "cmd:" ME_SHARE_HOOK "/end/%i/%i", me.shareId, numParts ) );
-	Com_sprintf( me.share[first], sizeof( me.share[0] ), "cmd:" ME_SHARE_HOOK "/begin/%i/%i: %s", me.shareId, numParts, me.map );
-	if ( me.numShare == ME_MAX_SHARE ) {
-		me.numShare = 0;
-		ME_Message( S_COLOR_RED "Too many edits to share at once" );
+	if ( !numEdits ) {
+		ME_Message( S_COLOR_YELLOW "No edits to share: Remove takes a shared layout away" );
 		return;
 	}
-	me.nextShare = 0;
-	ME_Message( va( S_COLOR_GREEN "Sharing %i edits in %i hooks", numEdits, me.numShare ) );
+	std::string fields = ",\"name\":";
+
+	CL_Presence_Json( fields, me.layoutName );
+	CL_Presence_MapFields( fields );
+	fields += ",\"edits\":[";
+	for ( int i = 0; i < numEdits; i++ ) {
+		if ( i )
+			fields += ",";
+		CL_Presence_Json( fields, edits[i] );
+	}
+	fields += "]";
+	if ( !ME_ShareAsk( "share", "/v2/map/share", fields ) )
+		return;
+	Q_strncpyz( meShareName, me.layoutName, sizeof( meShareName ) );
+	ME_Message( va( "Sharing %s", meShareName ) );
 }
 
-// everyone back to their own edits
-static void ME_Unshare( void ) {
+// a layer away from everyone, C1B3R willing; 0 all of ours
+static void ME_RemoveLayer( int id ) {
 	if ( cls.state != CA_ACTIVE || !me.map[0] )
 		return;
-	// what's still going isn't wanted now
-	me.numShare = me.shareSent = 0;
-	ME_QueueShare( va( "cmd:" ME_SHARE_HOOK "/clear: %s", me.map ) );
-	me.nextShare = 0;
-	ME_Message( "Taking the shared edits away from everyone" );
-}
-
-static void ME_RunShare( void ) {
-	if ( me.shareSent >= me.numShare || cls.realtime < me.nextShare )
-		return;
-	CL_AddReliableCommand( va( "c1b3rhook all %s", me.share[me.shareSent++] ), qfalse );
-	me.nextShare = cls.realtime + ME_CommandGap();
-	if ( me.shareSent == me.numShare )
-		ME_Message( S_COLOR_GREEN "Shared with everyone on the map with this client" );
+	if ( ME_ShareAsk( id ? "remove" : "unshare", "/v2/map/remove", id ? va( ",\"id\":%i", id ) : ",\"mine\":1" ) )
+		ME_Message( id ? "Taking it away from everyone" : "Taking yours away from everyone" );
 }
 
 static int meRxItem = -1;		// what the last edit in put here, -1 nothing
@@ -4479,7 +4551,7 @@ static void ME_ApplyShared( const char *edit ) {
 	}
 	case 'B': {
 		// a face of the brush before it
-		meItem_t *it = me.numItems ? &me.items[me.numItems - 1] : NULL;
+		meItem_t *it = meRxItem >= 0 && meRxItem < me.numItems ? &me.items[meRxItem] : NULL;
 		char words[ME_TEX_NAME_LEN];
 		float g[10];
 		int part;
@@ -4514,13 +4586,13 @@ static void ME_ApplyShared( const char *edit ) {
 		break;
 	}
 	case 'M':
-		// how the one before it moves; with a part lost that may be another
-		if ( meRxItem >= 0 && meRxItem < me.numItems && me.rxGot >= me.rxParts )
+		// how the one before it moves
+		if ( meRxItem >= 0 && meRxItem < me.numItems )
 			ME_ParseMotion( &me.items[meRxItem], edit + 1 );
 		return;
 	case 'G':
 		// and its group
-		if ( meRxItem >= 0 && meRxItem < me.numItems && me.rxGot >= me.rxParts )
+		if ( meRxItem >= 0 && meRxItem < me.numItems )
 			me.items[meRxItem].group = Com_Clampi( 0, ME_MAX_GROUP, atoi( edit + 1 ) );
 		return;
 	default:
@@ -4530,100 +4602,204 @@ static void ME_ApplyShared( const char *edit ) {
 	ME_LoadEntity( kv, n );
 }
 
-// the batch in, in place of what's shown
-static void ME_ApplyBatch( void ) {
-	char *p = me.rxBuf, *end;
-	int before;
-
-	// ours aren't lost under theirs
-	if ( me.dirty && !me.shared && ( me.numItems || me.numTexNames ) ) {
-		const char *name = ME_LayoutNameOk( me.layoutName ) ? me.layoutName : "before-shared";
-
-		ME_SaveLayout( name );
-		Com_Printf( "Map editor: your edits were kept as the layout %s before the shared ones came in\n", name );
-	}
-	ME_Clear();
-	for ( ; *p; p = end ) {
-		end = strchr( p, '|' );
-		if ( end )
-			*end++ = '\0';
-		else
-			end = p + strlen( p );
-		while ( *p == ' ' )
-			p++;
+// a layer's edits into the set that's in place
+static void ME_ApplyLayer( const meLayer_t &layer ) {
+	meRxItem = -1;
+	for ( size_t i = 0; i < layer.edits.size(); i++ ) {
+		const char *edit = layer.edits[i].c_str();
 		const int items = me.numItems;
 
-		ME_ApplyShared( p );
-		if ( *p != 'M' && *p != 'G' && *p != 'B' )
+		ME_ApplyShared( edit );
+		if ( *edit != 'M' && *edit != 'G' && *edit != 'B' )
 			meRxItem = me.numItems > items ? items : -1;
 	}
-	ME_RebuildHidden();
-	me.shared = qtrue;
-	me.dirty = qfalse;
-	before = me.rxParts - me.rxGot;
-	ME_Message( va( S_COLOR_GREEN "Map edits shared with you: %i%s", me.numItems, before > 0 ? va( S_COLOR_YELLOW ", %i parts missing", before ) : "" ) );
-	Com_Printf( "%s\n", me.message );
-	me.rxId = 0;
 }
 
-// cmd:map/<verb>/<id>/<n>: <text>
-void CL_MapEditor_Hook( char **argv, int argc, const char *message ) {
-	const char *verb = argc >= 1 ? argv[0] : "";
-	const int id = argc >= 2 ? atoi( argv[1] ) : 0;
+// the layout edited here is this layer: drawn from the editor, as it is now
+static qboolean ME_LayerEdited( const meLayer_t &layer ) {
+	return (qboolean)( layer.ours && me.editing[0] && !Q_stricmp( layer.name.c_str(), me.editing ) );
+}
 
-	if ( !rpc_mapShare->integer || cls.state != CA_ACTIVE )
-		return;
-	ME_CheckMap();
-	if ( !me.map[0] )
-		return;
+// the layers' set made again: oldest first, so the last shared has a style, fog or texture two change.
+// None while a cinematic shows a layout of its own
+static void ME_BuildLayers( void ) {
+	me.layersDirty = qfalse;
+	me.layersShare = rpc_mapShare->integer;
+	ME_SwapSets();
+	for ( int i = 0; i < me.numItems; i++ )
+		ME_FreeBrush( &me.items[i] );
+	me.numItems = me.numBShaders = me.numTexNames = 0;
+	if ( me.surfTex )
+		memset( me.surfTex, 0, me.numTexSurfs * sizeof( me.surfTex[0] ) );
+	memset( mt.styles, 0, sizeof( mt.styles ) );
+	memset( mt.fogs, 0, sizeof( mt.fogs ) );
+	memset( mt.hidden, 0, sizeof( mt.hidden ) );
+	if ( me.layersShare && !me.cineLayout[0] ) {
+		for ( size_t i = 0; i < meLayers.size(); i++ ) {
+			if ( !ME_LayerEdited( meLayers[i] ) )
+				ME_ApplyLayer( meLayers[i] );
+		}
+	}
+	ME_SwapSets();
+	ME_RebuildHidden();
+	me.propsDirty = me.texDirty = me.fogsDirty = qtrue;
+}
 
-	if ( !Q_stricmp( verb, "clear" ) ) {
-		if ( me.shared && !Q_stricmp( message, me.map ) ) {
-			ME_Load();
-			ME_Message( "The shared map edits were taken away" );
+// a layer's edits into ours: one of ours to change it, someone else's as a copy
+static void ME_EditLayer( int index ) {
+	if ( index < 0 || index >= (int)meLayers.size() )
+		return;
+	const meLayer_t layer = meLayers[index];
+
+	if ( layer.ours ) {
+		if ( me.dirty && ( me.numItems || me.numTexNames ) ) {
+			ME_Message( S_COLOR_YELLOW "Save or Clear the edits here first" );
+			return;
+		}
+		ME_Clear();
+		ME_ApplyLayer( layer );
+		Q_strncpyz( me.layoutName, layer.name.c_str(), sizeof( me.layoutName ) );
+		Q_strncpyz( me.editing, layer.name.c_str(), sizeof( me.editing ) );
+		ME_Message( va( S_COLOR_GREEN "Editing %s: Share shows everyone the changes", me.layoutName ) );
+	} else {
+		const int first = me.numItems;
+		int group = 0;
+
+		for ( int i = 0; i < first; i++ )
+			group = Q_max( group, me.items[i].group );
+		ME_ApplyLayer( layer );
+		// its groups aren't ours
+		for ( int i = first; i < me.numItems; i++ ) {
+			if ( me.items[i].group )
+				me.items[i].group = Q_min( ME_MAX_GROUP, me.items[i].group + group );
+		}
+		ME_Changed();
+		ME_Message( va( S_COLOR_GREEN "Copied %s to your edits. " S_COLOR_WHITE "Theirs still shows too, until it's removed", layer.name.c_str() ) );
+	}
+	ME_RebuildHidden();
+	me.propsDirty = me.texDirty = me.fogsDirty = me.layersDirty = qtrue;
+}
+
+// ok <version>, layer <id> <name> <owner> <rank> <count> <time> <ours> <may remove>, edit <text>...
+static void ME_ReadLayers( const char *answer ) {
+	const int wasSel = me.layerSel >= 0 && me.layerSel < (int)meLayers.size() ? meLayers[me.layerSel].id : 0;
+	int newest = me.layersKnown;
+
+	meLayers.clear();
+	while ( *answer ) {
+		const char *end = strchr( answer, '\n' );
+		std::string line( answer, end ? (size_t)( end - answer ) : strlen( answer ) );
+		std::vector<std::string> field;
+
+		answer = end ? end + 1 : answer + line.size();
+		if ( !line.empty() && line[line.size() - 1] == '\r' )
+			line.erase( line.size() - 1 );
+		for ( size_t at = 0; at != std::string::npos; ) {
+			const size_t tab = line.find( '\t', at );
+
+			field.push_back( CL_Presence_Unfield( line.substr( at, tab == std::string::npos ? tab : tab - at ).c_str() ) );
+			at = tab == std::string::npos ? tab : tab + 1;
+		}
+		if ( field[0] == "layer" && field.size() >= 9 ) {
+			meLayer_t layer;
+
+			layer.id = atoi( field[1].c_str() );
+			layer.name = field[2];
+			layer.owner = field[3];
+			layer.rank = field[4];
+			layer.count = atoi( field[5].c_str() );
+			layer.ours = (qboolean)( field[7] == "1" );
+			layer.mayRemove = (qboolean)( field[8] == "1" );
+			if ( layer.id > me.layersKnown && !layer.ours && rpc_mapShare->integer )
+				Com_Printf( "Map edits shared by %s" S_COLOR_WHITE ": %s\n", layer.owner.c_str(), layer.name.c_str() );
+			newest = Q_max( newest, layer.id );
+			meLayers.push_back( layer );
+		} else if ( field[0] == "edit" && field.size() >= 2 && !meLayers.empty() ) {
+			meLayers.back().edits.push_back( field[1] );
+		}
+	}
+	me.layersKnown = newest;
+	me.layerSel = -1;
+	for ( size_t i = 0; i < meLayers.size(); i++ ) {
+		if ( meLayers[i].id == wasSel )
+			me.layerSel = (int)i;
+	}
+	me.layersDirty = qtrue;
+}
+
+// asked for as they change, and with a new load of the map; what was asked of C1B3R, answered
+static void ME_RunLayers( void ) {
+	if ( HTTP_Poll( &meLayersHttp ) ) {
+		if ( meLayersHttp.status == 200 && meLayersHttp.big ) {
+			if ( !me.layersAsk )		// else it's from before a change: the next one
+				ME_ReadLayers( meLayersHttp.big );
+		} else {
+			if ( meLayersHttp.status != 404 )
+				me.layersAsk = qtrue;
+			me.layersNext = cls.realtime + ME_LAYERS_RETRY_MS;
+		}
+	}
+	if ( HTTP_Poll( &meShareHttp ) ) {
+		if ( meShareHttp.status == 200 ) {
+			me.layersAsk = qtrue;
+			if ( !strcmp( meShareWhat, "share" ) ) {
+				Q_strncpyz( me.editing, meShareName, sizeof( me.editing ) );
+				me.layersDirty = qtrue;
+				ME_Message( va( S_COLOR_GREEN "%s is shared with everyone on the map with this client", meShareName ) );
+			} else {
+				ME_Message( S_COLOR_GREEN "Taken away from everyone" );
+			}
+		} else {
+			char *end = strpbrk( meShareHttp.answer, "\r\n" );
+
+			if ( end )
+				*end = '\0';
+			ME_Message( meShareHttp.status && meShareHttp.answer[0] ? va( S_COLOR_YELLOW "%s", meShareHttp.answer ) : S_COLOR_YELLOW "C1B3R didn't answer" );
+		}
+		if ( !me.open )
 			Com_Printf( "%s\n", me.message );
-		}
-		return;
 	}
-	// ours, back from the server
-	if ( !id || id == me.shareId )
-		return;
-	if ( !Q_stricmp( verb, "begin" ) ) {
-		me.rxId = Q_stricmp( message, me.map ) ? 0 : id;
-		me.rxParts = argc >= 3 ? atoi( argv[2] ) : 0;
-		me.rxGot = 0;
-		me.rxLen = 0;
-		me.rxBuf[0] = '\0';
-	} else if ( !Q_stricmp( verb, "add" ) && id == me.rxId ) {
-		const int len = strlen( message );
+	if ( me.layersAsk && meLayersHttp.state != HTTP_BUSY && cls.realtime >= me.layersNext && CL_Presence_Session() ) {
+		std::string body = "{\"session\":";
 
-		if ( me.rxLen + len + 2 < (int)sizeof( me.rxBuf ) ) {
-			memcpy( me.rxBuf + me.rxLen, message, len );
-			me.rxLen += len;
-			me.rxBuf[me.rxLen++] = '|';
-			me.rxBuf[me.rxLen] = '\0';
-		}
-		me.rxGot++;
-	} else if ( !Q_stricmp( verb, "end" ) && id == me.rxId ) {
-		ME_ApplyBatch();
+		CL_Presence_Json( body, CL_Presence_Session() );
+		body += ",\"map\":";
+		CL_Presence_Json( body, me.map );
+		body += "}";
+		meLayersHttp.maxAnswer = HTTP_MAX_BIG;
+		if ( CL_Presence_Post( &meLayersHttp, "/v2/map/layers", body ) )
+			me.layersAsk = qfalse;
+		else
+			me.layersNext = cls.realtime + ME_LAYERS_RETRY_MS;
 	}
+	if ( me.layersDirty || me.layersShare != rpc_mapShare->integer )
+		ME_BuildLayers();
+}
+
+// cmd:layers/<version>: <map>: they changed. Kept for when the map's up
+void CL_MapEditor_LayersHook( void ) {
+	me.layersAsk = qtrue;
+	me.layersNext = 0;
+}
+
+static void ME_ForgetLayers( void ) {
+	meLayers.clear();
+	me.layersAsk = me.layersDirty = qtrue;
+	me.layersNext = 0;
+	me.layerSel = -1;
+}
+
+// a new load of the map, the same one too: the layers asked for again; your own edits stay
+void CL_MapEditor_NewLoad( void ) {
+	static int load;
+
+	if ( cl.serverId == load )
+		return;
+	load = cl.serverId;
+	ME_ForgetLayers();
 }
 
 // a new map: its entities, its styles, and the edits made for it
-static int meLoad;		// the load of the map (cl.serverId) the shared edits came in
-
-// a new load of the map, the same one too: the edits shared for the last are gone with it (C1B3R
-// replays what's kept for this load); your own stay
-void CL_MapEditor_NewLoad( void ) {
-	if ( cl.serverId == meLoad )
-		return;
-	meLoad = cl.serverId;
-	if ( me.shared ) {
-		ME_Load();
-		me.rxId = 0;
-	}
-}
-
 static void ME_CheckMap( void ) {
 	if ( !cl.mapname[0] )
 		return;
@@ -4649,9 +4825,9 @@ static void ME_CheckMap( void ) {
 	Q_strncpyz( me.map, cl.mapname, sizeof( me.map ) );
 	me.weatherSum = 0;
 	me.weatherApplied = qfalse;
-	me.numShare = me.shareSent = 0;
-	me.rxId = 0;
 	me.layoutSel = -1;
+	ME_ForgetLayers();
+	me.layersKnown = 0;
 	ME_ParseEnts();
 	ME_ScanStyles();
 	ME_Load();
@@ -5667,6 +5843,7 @@ static unsigned ME_WeatherSum( void ) {
 
 	if ( !ME_Shown() )
 		return 0;
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		if ( me.items[i].kind != ME_ITEM_WEATHER )
 			continue;
@@ -5689,6 +5866,7 @@ static void ME_ApplyWeather( void ) {
 	for ( size_t i = 0; i < meMapWeather.size(); i++ )
 		re->WorldEffectCommand( meMapWeather[i].c_str() );
 	if ( sum ) {
+		for ( ME_EACH_SET )
 		for ( int i = 0; i < me.numItems; i++ ) {
 			if ( me.items[i].kind == ME_ITEM_WEATHER )
 				re->WorldEffectCommand( ME_WeatherCommand( &me.items[i] ) );
@@ -5708,9 +5886,10 @@ void CL_MapEditor_Frame( void ) {
 	if ( cls.state != CA_ACTIVE || !cls.cgameStarted )
 		return;
 	ME_CheckMap();
+	ME_RunLayers();
 	if ( me.numHidden == 0 ) {
 		for ( int i = 0; i < me.numEnts; i++ ) {
-			if ( me.ents[i].hidden ) {
+			if ( me.ents[i].hidden || mt.hidden[i] ) {
 				ME_RebuildHidden();
 				break;
 			}
@@ -5730,7 +5909,6 @@ void CL_MapEditor_Frame( void ) {
 	if ( me.fogsDirty || me.fogsShown != ME_Shown() || me.fogItemsSum != ME_FogItemsSum() || me.cineFogKey != ME_CineFogKey() )
 		ME_ApplyFogs();
 	ME_ApplyWeather();
-	ME_RunShare();
 	ME_RunLocks();
 	if ( me.open )
 		ME_EditorFrame();
@@ -5850,6 +6028,7 @@ static sfxHandle_t ME_SpeakerSound( meItem_t *it ) {
 void CL_MapEditor_Sounds( const vec3_t ear ) {
 	if ( cls.state != CA_ACTIVE || !ME_Shown() || !me.map[0] || Q_stricmp( me.map, cl.mapname ) )
 		return;
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		meItem_t *it = &me.items[i];
 		sfxHandle_t sfx;
@@ -5914,19 +6093,20 @@ static void ME_SpinNow( const meItem_t *it, int time, matrix3_t axis, vec3_t org
 // the models and lights, in every main view. In the editor they stand at their own place, to be
 // picked and put, but on the page of how they move
 static void ME_AddItems( int time ) {
-	const qboolean still = (qboolean)( me.open && !ME_OnMotionPage() );
 	int copiesLeft = ME_MAX_ALLCOPIES;
 
+	for ( ME_EACH_SET )
 	for ( int i = 0; i < me.numItems; i++ ) {
 		meItem_t *it = &me.items[i];
-		const qboolean moves = (qboolean)( !still && ME_ItemMoves( it ) && !( me.grabbing && ME_IsPicked( i ) ) );
+		const qboolean still = (qboolean)( me.open && !mt.on && !ME_OnMotionPage() );
+		const qboolean moves = (qboolean)( !still && ME_ItemMoves( it ) && !( me.grabbing && !mt.on && ME_IsPicked( i ) ) );
 		vec3_t color, base;
 		refEntity_t ent;
 		int copies = 1;
 
 		if ( it->kind == ME_ITEM_MODEL || it->kind == ME_ITEM_PROP ) {
 			ME_RegisterItem( it );
-			if ( !it->h || ( it->kind == ME_ITEM_PROP && it->removed ) )
+			if ( !it->h || ( it->kind == ME_ITEM_PROP && ( it->removed || it->covered ) ) )
 				continue;
 		} else if ( it->kind == ME_ITEM_BRUSH ) {
 			ME_BrushUpToDate( it );
@@ -8435,8 +8615,8 @@ static void ME_DrawLabels( void ) {
 static void ME_DrawLayouts( float x, float y, float w ) {
 	const float half = ( w - 4 ) * 0.5f;
 	const qboolean armed = (qboolean)( me.confirmTime && cls.realtime - me.confirmTime < 3000 );
-	const qboolean sending = (qboolean)( me.shareSent < me.numShare );
-	const int rows = 10;
+	const qboolean sending = (qboolean)( meShareHttp.state == HTTP_BUSY );
+	const int rows = 7, layerRows = 6;
 	int clicked;
 
 	ME_Text( x, y, "Layouts, kept by name", meWhite );
@@ -8471,27 +8651,51 @@ static void ME_DrawLayouts( float x, float y, float w ) {
 		}
 	}
 	y += ME_CTRL_H + ME_GAP;
-	if ( ME_Button( x, y, w, "Clear: no edits", qfalse, qtrue ) ) {
+	if ( ME_Button( x, y, w, "Clear: none of your edits", qfalse, qtrue ) ) {
 		ME_Load();
-		ME_Message( "No edits now; a layout loads them again" );
+		ME_Message( "No edits of yours here now; a layout loads them again. What's shared stays" );
 	}
 	y += ME_CTRL_H + ME_GAP + 10;
 
-	ME_Text( x, y, "Everyone on the map with this client", meWhite );
+	ME_Text( x, y, "Shared with everyone on the map", meWhite );
 	y += ME_ROW_H + 2;
-	if ( ME_Button( x, y, half, sending ? va( "Sending %i/%i", me.shareSent, me.numShare ) : "Share", sending, (qboolean)!sending ) )
+	if ( ME_Button( x, y, w, sending ? "Wait..." : ME_LayoutNameOk( me.layoutName ) ? va( "Share %s", me.layoutName ) : "Share", sending, (qboolean)!sending ) )
 		ME_Share();
-	if ( ME_Button( x + half + 4, y, half, "Unshare", qfalse, qtrue ) )
-		ME_Unshare();
 	y += ME_CTRL_H + ME_GAP;
-	if ( me.shared ) {
-		ME_TextClipped( x, y, w, S_COLOR_CYAN "Showing edits shared with you", meWhite );
-		y += ME_ROW_H + 2;
+	clicked = ME_ListRows( x, y, w, layerRows, (int)meLayers.size(), &me.layerScroll, &rowW );
+	if ( clicked >= 0 ) {
+		me.layerSel = clicked;
+		me.layerConfirm = 0;
 	}
-	ME_Text( x, y, S_COLOR_GREY "Models, props, lights, styles, fog and hidden", meWhite );
-	ME_Text( x, y + ME_ROW_H, S_COLOR_GREY "brushes go (triggers: the world editor's).", meWhite );
-	ME_Text( x, y + ME_ROW_H * 2, S_COLOR_GREY "Only the look changes: no collision.", meWhite );
-	ME_Text( x, y + ME_ROW_H * 3, S_COLOR_GREY "Who joins later needs it shared again.", meWhite );
+	if ( me.layerSel >= 0 )
+		ME_RowHighlight( x, y, rowW, me.layerSel, me.layerScroll, layerRows );
+	for ( int r = 0; r < layerRows && me.layerScroll + r < (int)meLayers.size(); r++ ) {
+		const meLayer_t &l = meLayers[me.layerScroll + r];
+
+		ME_TextClipped( x + 4, y + 1 + r * ME_ROW_H, rowW - 8, va( "%s%s  " S_COLOR_GREY "%s", l.ours ? S_COLOR_CYAN : S_COLOR_WHITE, l.name.c_str(),
+			l.ours ? ME_LayerEdited( l ) ? "yours, edited here" : "yours" : va( S_COLOR_WHITE "%s", l.owner.c_str() ) ), meWhite );
+	}
+	if ( meLayers.empty() )
+		ME_Text( x + 4, y + 1, S_COLOR_GREY "Nothing", meWhite );
+	y += layerRows * ME_ROW_H + 6;
+	{
+		const meLayer_t *l = me.layerSel >= 0 && me.layerSel < (int)meLayers.size() ? &meLayers[me.layerSel] : NULL;
+		const qboolean sure = (qboolean)( me.layerConfirm && cls.realtime - me.layerConfirm < 3000 );
+
+		if ( ME_Button( x, y, half, l && l->ours ? "Edit" : "Copy to my edits", qfalse, (qboolean)( l && !ME_LayerEdited( *l ) ) ) )
+			ME_EditLayer( me.layerSel );
+		else if ( ME_Button( x + half + 4, y, half, sure ? "Click again" : "Remove", sure, (qboolean)( l && l->mayRemove && !sending ) ) ) {
+			if ( sure )
+				ME_RemoveLayer( l->id );
+			me.layerConfirm = sure ? 0 : cls.realtime;
+		}
+		y += ME_CTRL_H + ME_GAP;
+		if ( l )
+			ME_TextClipped( x, y, w, va( S_COLOR_GREY "%i edit%s, by %s" S_COLOR_GREY "%s", l->count, l->count == 1 ? "" : "s", l->owner.c_str(),
+				l->rank.empty() ? "" : va( " (%s)", l->rank.c_str() ) ), meWhite );
+		if ( l && !l->mayRemove )
+			ME_Text( x, y + ME_ROW_H, S_COLOR_GREY "Only its owner, or their rank or above, removes it", meWhite );
+	}
 }
 
 static void ME_DrawEditor( void ) {
@@ -8559,12 +8763,13 @@ static void ME_DrawEditor( void ) {
 	}
 
 	ME_Fill( ME_PANEL_X, 0, ME_PANEL_W, SCREEN_HEIGHT, mePanel );
-	ME_Text( x, y, va( "Edits%s", me.shared ? S_COLOR_CYAN " (shared with you)" : me.dirty ? S_COLOR_YELLOW " (not saved)" : "" ), meWhite );
+	ME_Text( x, y, va( "Edits%s", me.dirty ? S_COLOR_YELLOW " (not saved)" : "" ), meWhite );
 	y += ME_ROW_H + 2;
 	if ( ME_Button( x, y, third, "Save", qfalse, qtrue ) )
 		ME_Save();
 	if ( ME_Button( x + third + 4, y, third, "Layouts", me.showLayouts, qtrue ) ) {
 		me.showLayouts = (qboolean)!me.showLayouts;
+		me.layersAsk = qtrue;		// what may be removed can have changed
 		me.field = ME_FIELD_NONE;
 		if ( me.showLayouts )
 			ME_ListLayouts();
@@ -8670,7 +8875,31 @@ void CL_MapEditor_f( void ) {
 		ME_Share();
 		Com_Printf( "%s\n", me.message );
 	} else if ( !Q_stricmp( arg, "unshare" ) ) {
-		ME_Unshare();
+		ME_RemoveLayer( 0 );
+		Com_Printf( "%s\n", me.message );
+	} else if ( !Q_stricmp( arg, "shared" ) ) {
+		for ( size_t i = 0; i < meLayers.size(); i++ ) {
+			const meLayer_t &l = meLayers[i];
+
+			Com_Printf( "%5i  %s, by %s" S_COLOR_WHITE "%s: %i edit%s%s\n", l.id, l.name.c_str(), l.owner.c_str(), l.rank.empty() ? "" : va( " (%s)", l.rank.c_str() ),
+				l.count, l.count == 1 ? "" : "s", l.mayRemove ? "" : S_COLOR_GREY " (above your rank to remove)" );
+		}
+		if ( meLayers.empty() )
+			Com_Printf( "No map edits are shared on %s\n", me.map );
+	} else if ( !Q_stricmp( arg, "edit" ) && atoi( Cmd_Argv( 2 ) ) > 0 ) {
+		size_t i = 0;
+
+		while ( i < meLayers.size() && meLayers[i].id != atoi( Cmd_Argv( 2 ) ) )
+			i++;
+		if ( i == meLayers.size() ) {
+			Com_Printf( "No such layer: mapedit shared lists them\n" );
+			return;
+		}
+		me.layerSel = (int)i;
+		ME_EditLayer( (int)i );
+		Com_Printf( "%s\n", me.message );
+	} else if ( !Q_stricmp( arg, "remove" ) && atoi( Cmd_Argv( 2 ) ) > 0 ) {
+		ME_RemoveLayer( atoi( Cmd_Argv( 2 ) ) );
 		Com_Printf( "%s\n", me.message );
 	} else if ( !Q_stricmp( arg, "brush" ) && !Q_stricmp( Cmd_Argv( 2 ), "add" ) ) {
 		const int shape = ME_ShapeByWord( Cmd_Argv( 3 )[0] ? Cmd_Argv( 3 ) : "box" );
@@ -8716,8 +8945,11 @@ void CL_MapEditor_f( void ) {
 			"mapedit load <name> : a layout in place of the edits shown\n"
 			"mapedit layouts : the layouts kept for this map, in %s\n"
 			"mapedit clear : no edits; a map always starts without any\n"
-			"mapedit share : the edits to everyone on the map with this client\n"
-			"mapedit unshare : everyone back to their own\n"
+			"mapedit share : the edits to everyone on the map with this client, under the layout's name\n"
+			"mapedit unshare : all of yours away from everyone\n"
+			"mapedit shared : what everyone's sharing here, with numbers\n"
+			"mapedit edit <number> : one of them into your edits: yours to change it, someone's as a copy\n"
+			"mapedit remove <number> : one of them away from everyone: yours, or someone's of your admin rank or lower\n"
 			"mapedit brush add <box|wedge|cylinder|stairs> : a brush of ours at the crosshair\n"
 			"mapedit brush edit : the map's brush at the crosshair made into one of ours, to reshape and retexture\n"
 			"mapedit grid <8|16|32|off> : what brushes move and size by\n"
@@ -8726,7 +8958,20 @@ void CL_MapEditor_f( void ) {
 }
 
 void CL_MapEditor_Init( void ) {
+	static meItem_t items[ME_MAX_ITEMS], theirs[ME_MAX_THEIRS];
+	static char texNames[2][ME_MAX_TEXNAMES][ME_TEX_NAME_LEN], bShaders[2][ME_MAX_BSHADERS][MAX_QPATH];
+
 	memset( &me, 0, sizeof( me ) );
+	memset( &mt, 0, sizeof( mt ) );
+	me.items = items;
+	me.maxItems = ME_MAX_ITEMS;
+	me.texNames = texNames[0];
+	me.bShaders = bShaders[0];
+	mt.items = theirs;
+	mt.maxItems = ME_MAX_THEIRS;
+	mt.texNames = texNames[1];
+	mt.bShaders = bShaders[1];
+	me.layerSel = -1;
 	me.sel = -1;
 	me.camFov = 90.0f;
 	me.growWidth = 24;
@@ -8739,7 +8984,7 @@ void CL_MapEditor_Init( void ) {
 	for ( int i = 0; i < MAX_LIGHT_STYLES; i++ )
 		VectorSet( me.styles[i].color, 1, 1, 1 );
 	rpc_mapEdits = Cvar_Get( "rpc_mapEdits", "1", CVAR_ARCHIVE_ND, "Show the map edits made with /mapedit outside the editor too" );
-	rpc_mapShare = Cvar_Get( "rpc_mapShare", "1", CVAR_ARCHIVE_ND, "Show the map edits an admin shares with everyone" );
+	rpc_mapShare = Cvar_Get( "rpc_mapShare", "1", CVAR_ARCHIVE_ND, "Show the map edits admins share with everyone" );
 	me.layoutSel = -1;
 	me.candBrush = -1;
 	me.gizmoAxis = me.dragAxis = -1;

@@ -154,6 +154,7 @@ typedef struct {
 typedef struct {
 	qboolean	known;			// answered
 	qboolean	none;			// no character: their game isn't linked
+	qboolean	tester;			// a tester character (what it carries is for testing)
 	qboolean	off;			// the character played keeps itself from Inspect (C1B3R's "off")
 	int			version;
 	char		fields[IF_NUM][INS_FIELD_LEN];
@@ -343,6 +344,8 @@ static void INS_ReadView( const char *answer, insChar_t *ch ) {
 		}
 		if ( !strcmp( f[0], "off" ) ) {
 			ch->off = qtrue;
+		} else if ( !strcmp( f[0], "tester" ) ) {
+			ch->tester = qtrue;
 		} else if ( !strcmp( f[0], "field" ) && n >= 3 ) {
 			INS_ReadField( ch, f[1], f[2] );
 		} else if ( !strcmp( f[0], "item" ) && n >= 5 && ch->numItems < INS_ITEMS ) {
@@ -795,6 +798,8 @@ static void INS_DrawPanel( void ) {
 		INS_Line( x, &y, w, S_COLOR_YELLOW "(Inspect is off)" S_COLOR_GREY "  others can't see this: " INS_CMD " on", isDim, ins.font, IS_SMALL, 14, top, bottom );
 	INS_Line( x, &y, w, ch->fields[IF_NAME][0] ? va( "%s%s", ch->fields[IF_NAME], INS_HidTag( IF_NAME ) ) : "No name given",
 		ch->fields[IF_NAME][0] ? isOrange : isDim, ins.titleFont, IS_ITEM + 0.15f, 24, top, bottom );
+	if ( ch->tester )
+		INS_Line( x, &y, w, "Tester character", isDim, ins.font, IS_SMALL, 14, top, bottom );
 	if ( ch->fields[IF_TITLE][0] || ch->fields[IF_FACTION][0] ) {
 		Com_sprintf( line, sizeof( line ), "%s%s%s%s%s", ch->fields[IF_TITLE], ch->fields[IF_TITLE][0] ? INS_HidTag( IF_TITLE ) : "",
 			ch->fields[IF_TITLE][0] && ch->fields[IF_FACTION][0] ? S_COLOR_WHITE ", " : "", ch->fields[IF_FACTION],

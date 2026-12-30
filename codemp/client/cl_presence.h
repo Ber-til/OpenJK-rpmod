@@ -35,5 +35,6 @@ qboolean	CL_Presence_Linked( int client );	// a player here whose game is linked
 void		CL_Presence_WhereHook( int seconds );	// cmd:where/<seconds>: C1B3R asks where we are, for so long
 void		CL_Presence_Relist( void );		// someone's game is on C1B3R now: who has the client asked again soon
 qboolean	CL_Presence_Post( httpRequest_t *req, const char *path, const std::string &body );
+void		CL_Presence_MapFields( std::string &body );		// which map, and which load of it, this game is in
 void		CL_Presence_Json( std::string &out, const char *s );	// a quoted JSON string
 std::string	CL_Presence_Unfield( const char *in );				// an answer's field as it was sent

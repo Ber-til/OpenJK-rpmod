@@ -546,9 +546,14 @@ Edit the map on your own screen: move or hide any part of it, place models, ligh
 ![](https://i.ibb.co/ynBqhHTB/openjk-x86-2026-10-14-20-18-38-976.png)
 
 - Keep several sets of edits per map, by name, and load the one you want; Save keeps them in the one loaded. Edits saved before this show as the *old-saved-edits* layout
-- `Clear` takes away the edits shown
-- **Share** sends your edits to everyone on the map who uses this client; **Unshare** takes them back
-- Shared edits show in place of the receiver's own without touching their files, until they're unshared; `rpc_mapShare 0` opts out. C1B3R keeps them for the server and that map: a server restart, or another map and back, shows them again, until someone unshares them, clears the server's shared state or loads an `rpdump` without any
+- `Clear` takes away your own edits on your screen; what's shared stays
+- **Share** shows your edits to everyone on the map who uses this client, under the layout's name. Several layouts can be shared at once, by the same admin or by different ones, and everyone sees them all together. Sharing again under the same name swaps your own; it never touches anyone else's
+- **Shared with everyone on the map** lists them, with their owners. Pick one for its owner's rank and how many edits it has:
+  - **Edit** puts one of yours back in the editor, to change it and **Share** it again
+  - **Copy to my edits** adds a copy of someone else's to yours; theirs still shows until it's removed
+  - **Remove** takes it away from everyone: your own, or one whose owner has your admin rank or a lower one, by RPMod's own word. A Council member can remove a Department Head's, not the other way round
+- Where two change the same thing (a prop, a light style, a fog, a texture), the one shared last shows, and the other comes back once it's removed. On your own screen, the edits in your editor come first
+- Shared edits never mix with your own or touch your files; `rpc_mapShare 0` hides them. C1B3R keeps them for the server and that map: a server restart, or another map and back, shows them again, until they're removed. Clearing the server's shared state, or loading an `rpdump`, only takes away those you could remove yourself; the dump's own come back with their owners
 - Only the look of the map changes for the server: hidden walls still block and moved props have no collision, since it knows nothing of them. Triggers are the world editor's now (`/world`: zones used or walked into, kept by C1B3R)
 - Players who join later get what's shared too (C1B3R keeps it)
 
@@ -1202,6 +1207,7 @@ The tools share what they do with everyone with this client ("hooks": NPC walks 
 - A player's own things (their music, player shaders, effect swaps, custom emotes, head turns) go for any approved link. The tools' (cinematics, stories, NPCs, the sky, objectives, map edits, NPC names) need an RPMod admin rank, by RPMod's own word: on JEDI Temple Department Head, Council or God
 - Not linked, waiting for approval, or logged in to another account, your hooks show on your screen only, and the console says why. Staff can revoke a link with the button under it; `/unlink` in Discord or `/c1b3r unlink` in game ends it too. C1B3R keeps only the token's fingerprint, and the token works only with your game's own private key; it never shows your account to other players
 - Hooks don't go through `rpnotify` any more: a client from before, still using it, neither reaches this one nor hears from it
+- **Tester characters:** while a Maintainer has testing turned on, Testers (their role on Discord) can make one more kind of character in `/characters`, tagged **Tester**, one an account. Playing it, **Get items** in the Inventory gives it any item and takes them away (the web pages do too). Its items stay with it, and it takes none from the world or from others. With testing off it's kept but can't be played: you're back on your main. Inspect says it's a tester character
 - `/c1b3r` shows your link (connected, linked, approved, the RPMod account you're on); `/clientusers` shows who on the server has the client: linked, and who sends
 - `cl_c1b3rUrl` is C1B3R's address (it was cl_presenceUrl and cl_feedbackUrl); empty, nothing is shared and hooks show on your screen only. On a server of your own (`/devmap`) hooks show on your screen only
 
@@ -1283,5 +1289,5 @@ Some features reach other players through C1B3R, so only those with this client,
   - Client required: sharing an effect's **Size**, **Shared** in the Mine tab (Effect Replacer)
   - Not required (everyone): placing, bolting, moving and removing effects, sent with RPMod's own `rpeffect`; your own effects swapped on your screen
 - **Map Editor**
-  - Client required: **Share** and **Unshare** (`/mapedit share`, `/mapedit unshare`)
+  - Client required: seeing what's shared, **Share** and **Remove** (`/mapedit share`, `/mapedit unshare`, `/mapedit remove`)
   - Not required (everyone): editing and layouts on your own screen

@@ -1127,7 +1127,7 @@ int CL_RpHooks_TextWidth( const char *text, int font, float scale );
 void CL_RpHooks_DrawText( float x, float y, const char *text, const float *color, int font, float scale );
 qboolean CL_RpHooks_ChatRange( float distance, float *alpha );	// RPMod's rpc_chatRange_*: qfalse left out, else how solid
 void CL_RpHooks_ChatSubtitle( void );
-void CL_MapEditor_Hook( char **argv, int argc, const char *message );
+void CL_MapEditor_LayersHook( void );
 void CL_RpHooks_Unescape( char *s );
 const char *CL_RpHooks_NpcTalkCommand( const char *npc, const char *name, const char *color, const char *emote, const char *text );
 
@@ -1331,7 +1331,7 @@ void CL_WorldItems_Drop( int item, const char *name );	// an item of yours put d
 void CL_WorldItems_PickUp( int world );
 void CL_RpHooks_NewLoad( void );		// a new load of the map: the objectives go
 void CL_RpHooks_DrawPlaying( void );	// the objectives while playing, when held or turned on
-void CL_MapEditor_NewLoad( void );		// a new load of the map: the shared edits go
+void CL_MapEditor_NewLoad( void );		// a new load of the map: the shared edits asked for again
 void CL_WorldItems_DumpCommand( void );		// rpdump save|load|delete on its way: the world things go with it
 qboolean CL_WorldItems_Admin( void );
 const char *CL_WorldItems_AimedStory( qboolean walk );	// the story name of the thing looked at (walk: the walk-in zone stood in): "" none, NULL nothing there
@@ -1397,6 +1397,7 @@ void CL_Characters_OfferHook( char **argv, int argc );	// cmd:charoffer/<client>
 int CL_Characters_ActiveId( void );		// the character played (C1B3R's id), 0 none known
 qboolean CL_Characters_NeedSetup( const char *tool );	// linked with no character yet: said, and the setup opened
 const char *CL_Characters_ActiveName( void );	// its name, "" none known
+qboolean CL_Characters_PlaysTester( void );		// it's your tester character, and testing is on: it may be given any item
 qboolean CL_Characters_ActiveIsMain( void );		// the character played is your main (or not known)
 int CL_Presets_Keys( const char ***keys );
 int CL_Presets_Count( void );

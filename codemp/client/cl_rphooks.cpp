@@ -49,7 +49,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //   cmd:cin/<verb>/...
 //     a cinematic camera for everyone with this client; see cl_rpcinematic.cpp.
 //
-//   cmd:map/<verb>/...
+//   cmd:layers/<version>: <map>
 //     an admin's map edits, shown to everyone on the map; see cl_mapeditor.cpp.
 //
 //   cmd:mine/<client number>/<part>/<parts>: <shader>><shader>|...
@@ -484,8 +484,8 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_RpCinematic_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
-	if ( !Q_stricmp( argv[0], "map" ) ) {
-		CL_MapEditor_Hook( argv + 1, argc - 1, message );
+	if ( !Q_stricmp( argv[0], "layers" ) ) {
+		CL_MapEditor_LayersHook();
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "mine" ) ) {

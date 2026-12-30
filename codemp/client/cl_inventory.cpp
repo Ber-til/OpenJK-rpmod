@@ -253,20 +253,31 @@ static void INV_AskList( void ) {
 		inv.known = qtrue;
 }
 
-// for whom, on the staff page: "client":n or "account":"..."
+// the staff page is only for the character played: a Tester's (no admin) tester character
+static qboolean INV_OnlyMine( void ) {
+	const char *rank = CL_RpAdmin_Rank();
+
+	return (qboolean)( !( rank && rank[0] ) && CL_Characters_PlaysTester() );
+}
+
+// for whom, on the staff page: "client":n or "account":"..."; a Tester names nobody (their own)
 static std::string INV_Whom( void ) {
+	if ( INV_OnlyMine() )
+		return "";
 	if ( inv.account[0] )
 		return INV_Str( "account", inv.account );
 	return va( ",\"client\":%i", inv.target );
 }
 
 static void INV_AskTheirs( void ) {
-	if ( !inv.account[0] && inv.target < 0 ) {
+	const qboolean mine = INV_OnlyMine();
+
+	if ( !mine && !inv.account[0] && inv.target < 0 ) {
 		INV_Message( "Pick a player, or type an account", qtrue );
 		return;
 	}
 	if ( INV_Post( &invTheirsHttp, "/v2/inv/staff", ",\"action\":\"list\"" + INV_Whom() ) )
-		Q_strncpyz( inv.theirsOf, inv.account[0] ? inv.account : CL_PlayerSlotName( inv.target ), sizeof( inv.theirsOf ) );
+		Q_strncpyz( inv.theirsOf, mine ? CL_Characters_ActiveName() : inv.account[0] ? inv.account : CL_PlayerSlotName( inv.target ), sizeof( inv.theirsOf ) );
 }
 
 // a line's tab-separated fields: how many
@@ -1972,11 +1983,14 @@ static const char *INV_PlayerAt( int i, void *ctx ) {
 static void INV_DrawStaff( void ) {
 	const float x = IV_LIST_X, w = 250, label = 76, fx = x + label, fw = w - label;
 	const float rx = x + w + 14, rw = IV_X + IV_W - 12 - rx;
+	const qboolean mine = INV_OnlyMine();
 	float y = IV_TOP;
 
-	// whom it's for: a player here (aimed at first), or an account by its name
-	INV_Text( x, y + 2, label, "Player", ivOrange, inv.font, IV_TEXT, qfalse );
-	{
+	// whom it's for: a player here (aimed at first), or an account by its name; a Tester's, only theirs
+	INV_Text( x, y + 2, label, mine ? "For" : "Player", ivOrange, inv.font, IV_TEXT, qfalse );
+	if ( mine ) {
+		INV_Text( fx, y + 2, fw, CL_Characters_ActiveName(), ivWhite, inv.font, IV_TEXT, qfalse );
+	} else {
 		// the players here (aimed at first), picked from a list; kept by client number
 		static int pick;
 		wgStyle_t style;
@@ -2000,9 +2014,12 @@ static void INV_DrawStaff( void ) {
 			INV_Text( fx + IV_CTRL_H, y + 2, fw - IV_CTRL_H * 2, "Pick one", ivDim, inv.font, IV_TEXT, qtrue );
 	}
 	y += IV_CTRL_H + 4;
-	INV_Text( x, y + 2, label, "or account", ivOrange, inv.font, IV_TEXT, qfalse );
-	INV_Field( fx, y, fw, IV_CTRL_H, inv.account, 1, "an RPMod account", qfalse );
-	y += IV_CTRL_H + 14;
+	if ( !mine ) {
+		INV_Text( x, y + 2, label, "or account", ivOrange, inv.font, IV_TEXT, qfalse );
+		INV_Field( fx, y, fw, IV_CTRL_H, inv.account, 1, "an RPMod account", qfalse );
+		y += IV_CTRL_H + 4;
+	}
+	y += 10;
 
 	INV_Text( x, y + 2, label, "Kind", ivOrange, inv.font, IV_TEXT, qfalse );
 	{
@@ -2057,7 +2074,7 @@ static void INV_DrawStaff( void ) {
 
 	if ( INV_Button( fx, y, fw, "Grant", qfalse, qtrue ) ) {
 		inv.focus = 0;
-		if ( !inv.account[0] && inv.target < 0 )
+		if ( !mine && !inv.account[0] && inv.target < 0 )
 			INV_Message( "Pick a player, or type an account", qtrue );
 		else if ( !inv.name[0] && Q_stricmp( invKinds[inv.kind], "component" ) )
 			INV_Message( "Give it a name", qtrue );
@@ -2073,17 +2090,18 @@ static void INV_DrawStaff( void ) {
 				+ ( inv.kind == INV_KIND_GEAR ? INV_GearFields() : std::string() ) );
 	}
 	y += IV_CTRL_H + 14;
-	INV_Para( x, y, w, 60, "Whom it's for: a player on this server, or any account by its name. "
+	INV_Para( x, y, w, 60, mine ? "For your tester character only: whatever you want to try. Its items stay with it: "
+		"they can't be given, dropped or put in the world." : "Whom it's for: a player on this server, or any account by its name. "
 		"Grants and takes are logged. Staff can also use /item in Discord.", ivDim );
 
 	// on the right: what they carry, to take back
 	INV_Box( rx - 6, IV_TOP - 4, rw + 12, IV_LIST_H + 8, ivItem );
-	if ( INV_Button( rx, IV_TOP, rw, inv.theirsOf[0] ? va( "%s's items (%i): ask again", inv.theirsOf, inv.numTheirs ) : "Their items", qfalse, qtrue ) ) {
+	if ( INV_Button( rx, IV_TOP, rw, inv.theirsOf[0] ? va( "%s's items (%i): ask again", inv.theirsOf, inv.numTheirs ) : mine ? "Its items" : "Their items", qfalse, qtrue ) ) {
 		inv.focus = 0;
 		INV_AskTheirs();
 	}
 	if ( inv.theirsOf[0] && !inv.numTheirs ) {
-		INV_Text( rx, IV_TOP + 30, rw, "They carry nothing", ivDim, inv.font, IV_TEXT, qtrue );
+		INV_Text( rx, IV_TOP + 30, rw, mine ? "It carries nothing" : "They carry nothing", ivDim, inv.font, IV_TEXT, qtrue );
 	} else if ( inv.numTheirs ) {
 		const float ly = IV_TOP + IV_CTRL_H + 8, lh = IV_LIST_H - IV_CTRL_H - 8;
 		const int visible = (int)( lh / IV_ROW_H );
@@ -2169,7 +2187,7 @@ static void INV_Open( void ) {
 
 void CL_Inventory_Draw( void ) {
 	const char *rank = CL_RpAdmin_Rank();
-	const qboolean staff = (qboolean)( rank && rank[0] );
+	const qboolean admin = (qboolean)( rank && rank[0] ), staff = (qboolean)( admin || CL_Characters_PlaysTester() );
 
 	if ( !inv.open )
 		return;
@@ -2184,14 +2202,14 @@ void CL_Inventory_Draw( void ) {
 	if ( inv.page == INV_STAFF && !staff )
 		inv.page = INV_MINE;
 	INV_Box( IV_X, IV_Y, IV_W, IV_H, ivPanel );
-	INV_Text( IV_LIST_X, IV_Y + 8, 300, inv.page == INV_STAFF ? "INVENTORY: STAFF" : "INVENTORY", ivOrange, inv.titleFont, IV_ITEM + 0.2f, qfalse );
+	INV_Text( IV_LIST_X, IV_Y + 8, 300, inv.page != INV_STAFF ? "INVENTORY" : admin ? "INVENTORY: STAFF" : "INVENTORY: TESTER", ivOrange, inv.titleFont, IV_ITEM + 0.2f, qfalse );
 	if ( inv.page == INV_MINE && inv.num )
 		INV_Text( IV_LIST_X + 200, IV_Y + 13, 120, va( "%i item%s", inv.num, inv.num == 1 ? "" : "s" ), ivDim, inv.font, IV_TEXT, qfalse );
 	if ( INV_Button( IV_X + IV_W - 12 - 56, IV_Y + 10, 56, "Close", qfalse, qtrue ) ) {
 		INV_Close();
 		return;
 	}
-	if ( staff && INV_Button( IV_X + IV_W - 12 - 56 - 6 - 90, IV_Y + 10, 90, inv.page == INV_STAFF ? "Your items" : "Staff", (qboolean)( inv.page == INV_STAFF ), qtrue ) ) {
+	if ( staff && INV_Button( IV_X + IV_W - 12 - 56 - 6 - 90, IV_Y + 10, 90, inv.page == INV_STAFF ? "Your items" : admin ? "Staff" : "Get items", (qboolean)( inv.page == INV_STAFF ), qtrue ) ) {
 		inv.page = inv.page == INV_STAFF ? INV_MINE : INV_STAFF;
 		inv.focus = 0;
 	}

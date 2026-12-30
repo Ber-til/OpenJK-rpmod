@@ -150,7 +150,8 @@ static struct {
 
 	int			typing;			// CH_TYPE_*
 	char		field[CH_NAME_LEN];
-	qboolean	newExtra;		// a new one: tagged extra (shared, for missions), else secondary
+	const char	*newTag;		// a new one's tag: secondary, extra (shared, for missions) or tester; NULL secondary
+	qboolean	testing;		// C1B3R lets this account make and play a tester character now
 	qboolean	setupGo;		// Enter on the setup page: set up as the button does
 	char		setupTold[64];	// the session told once that it has no character yet
 
@@ -565,7 +566,10 @@ void CL_Characters_Frame( void ) {
 			ch.num = 0;
 			ch.activeId = 0;
 			ch.refusal[0] = '\0';
+			ch.testing = qfalse;
 			CH_Lines( chListHttp.answer, [&]( const std::vector<std::string> &f ) {
+				if ( f[0] == "tester" && f.size() >= 2 && f[1] == "1" )
+					ch.testing = qtrue;
 				if ( f[0] != "char" || f.size() < 4 || ch.num >= CH_MAX )
 					return;
 				chChar_t *c = &ch.chars[ch.num++];
@@ -594,6 +598,7 @@ void CL_Characters_Frame( void ) {
 		} else {
 			ch.known = qfalse;
 			ch.num = ch.activeId = 0;
+			ch.testing = qfalse;
 			Q_strncpyz( ch.refusal, chListHttp.answer[0] ? chListHttp.answer : "C1B3R didn't answer", sizeof( ch.refusal ) );
 			for ( char *nl = strchr( ch.refusal, '\n' ); nl; nl = NULL )
 				*nl = '\0';
@@ -853,9 +858,19 @@ static qboolean CH_IsExtra( const chChar_t *c ) {
 	return (qboolean)( c && !Q_stricmp( c->tag, "extra" ) );
 }
 
+// for testing: made and played by Testers, while a Maintainer has testing on
+static qboolean CH_IsTester( const chChar_t *c ) {
+	return (qboolean)( c && !Q_stricmp( c->tag, "tester" ) );
+}
+
+// the character played is your tester one: it may be given any item (the inventory)
+qboolean CL_Characters_PlaysTester( void ) {
+	return (qboolean)( ch.known && ch.testing && CH_IsTester( CH_Find( ch.activeId ) ) );
+}
+
 // a tag as shown
 static const char *CH_TagLabel( const char *tag ) {
-	return !Q_stricmp( tag, "main" ) ? "Main" : !Q_stricmp( tag, "extra" ) ? "Extra" : !Q_stricmp( tag, "secondary" ) ? "Secondary" : "";
+	return !Q_stricmp( tag, "main" ) ? "Main" : !Q_stricmp( tag, "extra" ) ? "Extra" : !Q_stricmp( tag, "tester" ) ? "Tester" : !Q_stricmp( tag, "secondary" ) ? "Secondary" : "";
 }
 
 static void CH_Check( float x, float y, float w, const char *label, qboolean on, qboolean enabled ) {
@@ -922,24 +937,36 @@ static void CH_DrawList( void ) {
 		CH_DrawField( x, y + 12, w, "its name" );
 		y += 12 + CH_CTRL_H + 4;
 		{
-			const float bw = ( w - 4 ) * 0.5f;
+			// a tester one: for Testers, one an account
+			qboolean tester = ch.testing;
+			float bw;
 
-			if ( CH_Button( x, y, bw, "Secondary", (qboolean)!ch.newExtra, qtrue ) )
-				ch.newExtra = qfalse;
-			if ( CH_Button( x + bw + 4, y, bw, "Extra", ch.newExtra, qtrue ) )
-				ch.newExtra = qtrue;
+			for ( int i = 0; i < ch.num; i++ ) {
+				if ( CH_IsTester( &ch.chars[i] ) )
+					tester = qfalse;
+			}
+			if ( !ch.newTag || ( !tester && !strcmp( ch.newTag, "tester" ) ) )
+				ch.newTag = "secondary";
+			bw = tester ? ( w - 8 ) / 3.0f : ( w - 4 ) * 0.5f;
+			if ( CH_Button( x, y, bw, "Secondary", (qboolean)!strcmp( ch.newTag, "secondary" ), qtrue ) )
+				ch.newTag = "secondary";
+			if ( CH_Button( x + bw + 4, y, bw, "Extra", (qboolean)!strcmp( ch.newTag, "extra" ), qtrue ) )
+				ch.newTag = "extra";
+			if ( tester && CH_Button( x + 2 * ( bw + 4 ), y, bw, "Tester", (qboolean)!strcmp( ch.newTag, "tester" ), qtrue ) )
+				ch.newTag = "tester";
 			y += CH_CTRL_H + 1;
-			CH_Text( x, y, w, ch.newExtra ? "For missions: can be shared, items too" : "Yours alone: never shared", chDim, CH_SMALL, qfalse );
+			CH_Text( x, y, w, !strcmp( ch.newTag, "extra" ) ? "For missions: can be shared, items too"
+				: !strcmp( ch.newTag, "tester" ) ? "For testing: gives itself items" : "Yours alone: never shared", chDim, CH_SMALL, qfalse );
 			y += 13;
 		}
 		if ( CH_Button( x, y, w, "From what I wear and use now", qfalse, (qboolean)( ch.field[0] != 0 ) ) ) {
-			CH_Act( "create", 0, "/v2/chars/create", CH_Str( "name", ch.field ) + CH_Str( "tag", ch.newExtra ? "extra" : "secondary" )
+			CH_Act( "create", 0, "/v2/chars/create", CH_Str( "name", ch.field ) + CH_Str( "tag", ch.newTag )
 				+ ",\"data\":" + CH_Snapshot( -1 ) );
 			ch.typing = CH_TYPE_NONE;
 		}
 		y += CH_CTRL_H + 3;
 		if ( CH_Button( x, y, w, "Only my look", qfalse, (qboolean)( ch.field[0] != 0 ) ) ) {
-			CH_Act( "create", 0, "/v2/chars/create", CH_Str( "name", ch.field ) + CH_Str( "tag", ch.newExtra ? "extra" : "secondary" )
+			CH_Act( "create", 0, "/v2/chars/create", CH_Str( "name", ch.field ) + CH_Str( "tag", ch.newTag )
 				+ ",\"data\":" + CH_LookOnly() );
 			ch.typing = CH_TYPE_NONE;
 		}
@@ -997,7 +1024,7 @@ static void CH_DrawList( void ) {
 
 		if ( CH_Button( x, y, bw, "New", qfalse, (qboolean)( ch.num < CH_MAX ) ) ) {
 			CH_Type( CH_TYPE_NEW, "" );
-			ch.newExtra = qfalse;
+			ch.newTag = "secondary";
 		}
 		if ( CH_Button( x + bw + 4, y, bw, "Rename", qfalse, (qboolean)( sel != NULL ) ) )
 			CH_Type( CH_TYPE_RENAME, sel->name );
@@ -1066,6 +1093,8 @@ static void CH_DrawPicked( void ) {
 				CH_Message( va( "%s" S_COLOR_GREEN "'s settings are on you now", sel->name ), qfalse );
 			}
 		}
+	} else if ( CH_IsTester( sel ) && !ch.testing ) {
+		CH_Text( x, y + 2, w, "Can't be played: testing is off", chDim, CH_SMALL, qtrue );
 	} else if ( CH_Button( x, y, w, "Play as this character", qfalse, (qboolean)( chActHttp.state != HTTP_BUSY ) ) ) {
 		// what's changed on the one played kept first
 		if ( CH_Held( ch.activeId ) && chSyncHttp.state != HTTP_BUSY )
@@ -1079,6 +1108,8 @@ static void CH_DrawPicked( void ) {
 	if ( CH_IsMain( sel ) || !sel->tag[0] ) {
 		CH_Text( x, y + 2, w, sel->tag[0] ? "Tag: " S_COLOR_WHITE "Main" S_COLOR_GREY "  your first, never shared" : "Tag: " S_COLOR_GREY "unknown",
 			chOrange, CH_SMALL, qfalse );
+	} else if ( CH_IsTester( sel ) ) {
+		CH_Text( x, y + 2, w, "Tag: " S_COLOR_WHITE "Tester" S_COLOR_GREY "  its items stay with it", chOrange, CH_SMALL, qfalse );
 	} else {
 		const float bw = ( w - 34 - 4 ) * 0.5f;
 		const qboolean extra = CH_IsExtra( sel ), busy = (qboolean)( chActHttp.state == HTTP_BUSY );
