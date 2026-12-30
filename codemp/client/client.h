@@ -1283,6 +1283,8 @@ void CL_PhotoMode_Draw( void );
 qboolean CL_PhotoMode_RenderScene( const refdef_t *fd );
 qboolean CL_PhotoMode_Camera( vec3_t origin, vec3_t angles );
 qboolean CL_PhotoMode_Hide2D( void );
+qboolean CL_PhotoMode_CleanShot( void );	// a /screenshot without the HUD under way (cl_screenshotClean)
+xcommand_t CL_PhotoMode_ShotCommand( const char *name, xcommand_t function );	// the renderer's screenshot commands go through photo mode
 void CL_PhotoMode_KeyEvent( int key, qboolean down );
 void CL_PhotoMode_MouseEvent( int dx, int dy );
 void CL_PhotoMode_Escape( void );

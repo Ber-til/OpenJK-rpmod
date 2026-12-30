@@ -284,6 +284,8 @@ The console commands, keys and settings this client adds. What each feature does
 ## Photo Mode
 
 - `/photomode` opens or closes photo mode (a free camera for pictures); `/photomode snap` takes one, `/photomode frame <Screen|16:9|21:9|4:3|1:1|9:16>` sets the frame, `/photomode filter <name>` a filter (as the panel names it, e.g. Noir), `/photomode focus <units>` the depth of field's focus (0 off)
+- `cl_photoKeyForward`, `Back`, `Left`, `Right`, `Up`, `Down`, `Fast`, `Slow`, `Look`, `RollLeft`, `RollRight`, `Hide`, `Snap` (all `cl_photoKey...`): its keys, also on its **Options** page; empty follows the game's binds, `none` no key
+- `cl_photoNoBubbles 1` takes its pictures without chat bubbles; `cl_screenshotClean 1` takes `/screenshot` without the HUD, chat and bubbles
 - Keys: right mouse looks, `WASD`, `Space`, `C` fly (Shift fast, Ctrl slow), `Q`/`E` roll, wheel zooms, left click on the scene focuses, `Enter` snaps, `H` hides the panel, `Esc` closes
 
 ## Other tools

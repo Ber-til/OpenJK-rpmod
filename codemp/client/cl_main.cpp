@@ -2710,6 +2710,11 @@ static void CL_RenderScene( const refdef_t *fd ) {
 	clRendererRenderScene( fd );
 }
 
+// the screenshot commands go through photo mode, which can take them without the HUD
+static void CL_RefAddCommand( const char *name, xcommand_t function, const char *desc ) {
+	Cmd_AddCommand( name, CL_PhotoMode_ShotCommand( name, function ), desc );
+}
+
 void CL_InitRef( void ) {
 	static refimport_t ri;
 	refexport_t	*ret;
@@ -2759,7 +2764,7 @@ void CL_InitRef( void ) {
 	ri.Cmd_Argc = Cmd_Argc;
 	ri.Cmd_Argv = Cmd_Argv;
 	ri.Cmd_ArgsBuffer = Cmd_ArgsBuffer;
-	ri.Cmd_AddCommand = Cmd_AddCommand;
+	ri.Cmd_AddCommand = CL_RefAddCommand;
 	ri.Cmd_RemoveCommand = Cmd_RemoveCommand;
 	ri.Cvar_Set = Cvar_Set;
 	ri.Cvar_Get = Cvar_Get;

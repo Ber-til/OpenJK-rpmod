@@ -721,10 +721,13 @@ A menu drawn by this client, with room for everything, in two looks: **Modern** 
 
 A free camera to take pictures: `/photomode`, or **Photo Mode** under the Esc menu's Tools.
 
-- The view leaves you: hold the right mouse button to look around, **WASD** to fly (**Space** up, **C** down, **Shift** fast, **Ctrl** slow), **Q** and **E** to roll, the wheel to zoom. The HUD, chat and crosshair are hidden and your own character is in the picture; the game goes on round you. The camera stays within reach of you (the server only sends what's near)
+- The view leaves you: hold the right mouse button to look around, **WASD** (the keys you walk with) to fly (**Space** up, **C** down, **Shift** fast, **Ctrl** slow), **Q** and **E** to roll, the wheel to zoom. The HUD, chat and crosshair are hidden and your own character is in the picture; the game goes on round you. The camera stays within reach of you (the server only sends what's near)
 - **Camera** page: zoom (field of view), roll, **Back to my view**; **Depth of field**: click the scene to focus on what's there (a person, before the wall behind them), with how much stays sharp and how blurred the rest is; a **Frame** to shoot in (Screen, 16:9, 21:9, 4:3, 1:1, 9:16), the rest darkened, with the rule of thirds' lines if wanted
 - **Look** page: the cinematic camera's filters (Noir, Sepia, Old film, Night vision...) and their strength (the filter's alone); colour: saturation, contrast, brightness, warmth; lens: grain, vignette, colour fringes, scanlines; **Reset**
 - **Snap** (or **Enter**) saves a PNG at your window's full size, cut to the frame, without the panel, in `screenshots/photo_<date>_<time>.png`. **H** hides the panel; **Esc** closes
+- **Options** page: every key, to change with a click and then the key wanted (**Del** for none); each kept in a `cl_photoKey...` setting. Left as they are, the moving keys are the ones you walk with in the game, whatever your keyboard's layout, and a letter those use gives way (roll right on `]` if you walk with E). **Defaults** goes back to that
+  - **Snap without chat bubbles** (`cl_photoNoBubbles`, on): RPMod's chat bubbles (`rpc_disableChatBubble`) are turned off for the picture, and back as they were after it
+  - **/screenshot without the HUD too** (`cl_screenshotClean`, off): `/screenshot`, `/screenshot_png` and `/screenshot_tga`, outside photo mode, are taken without the HUD, chat, console and chat bubbles, a few frames after the key. With a window or menu open, or while flying in space, they show the screen as it is
 - Depth of field and the Look need the Vulkan renderer; the camera, frame and Snap work with either
 - An idea from a player's report
 

@@ -2347,6 +2347,10 @@ void Con_DrawConsole( void ) {
 	// check for console width changes from a vid mode change
 	Con_CheckResize ();
 
+	// a screenshot without the HUD: nothing over it
+	if ( CL_PhotoMode_CleanShot() )
+		return;
+
 	// if disconnected, render console full screen
 	if ( cls.state == CA_DISCONNECTED ) {
 		if ( !( Key_GetCatcher( ) & (KEYCATCH_UI | KEYCATCH_CGAME)) ) {

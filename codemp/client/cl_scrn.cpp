@@ -489,7 +489,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 			CL_PhotoMode_Frame();
 			CL_CGameRendering( stereoFrame );
 			// photo mode: the picture alone, with its own panel
-			if ( CL_PhotoMode_Active() ) {
+			if ( CL_PhotoMode_Active() || CL_PhotoMode_CleanShot() ) {
 				CL_PhotoMode_Draw();
 				break;
 			}
