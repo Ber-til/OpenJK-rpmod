@@ -102,6 +102,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // Hooks only ever show things: nothing a server sends here runs a command.
 
 #include "client.h"
+#include "cl_presence.h"
+#include "cl_outfit.h"
 #include "cl_space_local.h"
 
 #define RH_PREFIX		"cmd:"
@@ -438,6 +440,10 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_HeadLook_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
+	if ( !Q_stricmp( argv[0], "outfit" ) ) {
+		CL_Outfit_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
 	if ( !Q_stricmp( argv[0], "camshake" ) ) {
 		CL_CamShake_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
@@ -508,6 +514,11 @@ static rhResult_t RH_Run( const char *text ) {
 	}
 	if ( !Q_stricmp( argv[0], "space" ) ) {
 		CL_SpaceLife_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "where" ) ) {
+		if ( argc >= 2 )
+			CL_Presence_WhereHook( atoi( argv[1] ) );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "mind" ) ) {

@@ -102,6 +102,7 @@ static const emEntry_t emBase[] = {
 	{ "Profile",			"Your name, model, sabers and colours (the game's own page)", NULL,	EA_PROFILE,	MC_CHARACTER,	KT_CHARACTER },
 	{ "Presets",			"Characters saved, swapped to in a click",			"presets",			EA_CMD,		MC_CHARACTER,	KT_CHARACTER },
 	{ "Skin Select",		"Every skin of your model, worn in a click",		"skinselect",		EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
+	{ "Outfits",			"The presets /hood, /cloak and /mask change between",	"outfits",			EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
 	{ "Languages",			"Your characters' languages",						"languages",		EA_CMD,		MC_CHARACTER,	KT_CHARACTER },
 	{ "Effect Replacer",	"Your own powers' and saber's effects as others",	"effectreplacer",	EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
 	{ "Inventory",			"What you carry: shown on Inspect, given to others", "inventory",		EA_CMD,		MC_CHARACTER,	KT_INVENTORY },

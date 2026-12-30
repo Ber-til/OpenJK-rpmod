@@ -64,6 +64,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/matcomp.h"
 #include "cl_widgets.h"
 #include "cl_gizmo.h"
+#include "cl_outfit.h"
 
 #define AM_CMD				"animationmanager"
 #define AM_DIR				"emotes"
@@ -205,6 +206,7 @@ typedef struct {
 	qboolean	own;				// ours, played here: moving ends it, and the end is sent
 	qboolean	shared;
 	qboolean	wantShare;			// ours, to be shared once the admin rank's known (asked as it started)
+	qboolean	gesture;			// no emote: /hood and the like, posed by cl_outfit.cpp, which ends it
 	int			num;
 	int			start, stopTime;
 	amCustom_t	def;
@@ -1090,7 +1092,7 @@ static void AM_BodiesFrame( void ) {
 // place (twice, as with a shell around it, both the copy) and asked where its bolts are. NULL if
 // it can't be
 static CGhoul2Info_v *AM_CopyFor( amPlay_t *pick, CGhoul2Info_v &g2, int skel ) {
-	if ( !AM_FindAnim( skel, pick->def.anim ) )
+	if ( !pick->gesture && !AM_FindAnim( skel, pick->def.anim ) )
 		return NULL;
 	if ( !pick->copy || pick->copyFrame != amFrameNum ) {
 		AM_FreeCopy( pick );
@@ -1101,7 +1103,13 @@ static CGhoul2Info_v *AM_CopyFor( amPlay_t *pick, CGhoul2Info_v &g2, int skel ) 
 		}
 		pick->copyFrame = amFrameNum;
 		pick->posed++;
-		AM_ApplyCustom( *pick->copy, skel, &pick->def, (float)( cls.realtime - pick->start ) );
+		if ( pick->gesture ) {
+			const amAnim_t *stand = AM_FindAnim( skel, "BOTH_STAND1" );
+
+			CL_Outfit_PoseBody( pick->num, *pick->copy, stand ? stand->first : -1 );
+		} else {
+			AM_ApplyCustom( *pick->copy, skel, &pick->def, (float)( cls.realtime - pick->start ) );
+		}
 	}
 	return pick->copy;
 }
@@ -1459,6 +1467,34 @@ static void AM_PlayOwn( const amCustom_t *c, qboolean share ) {
 		Cbuf_AddText( c->under );
 		Cbuf_AddText( "\n" );
 	}
+}
+
+// a gesture (/hood, /cloak, /mask) on a player's body, in place of an emote playing on it; qfalse when
+// it can't be drawn, or too many play
+qboolean CL_AnimManager_GestureStart( int client ) {
+	const amCustom_t none = {};
+	amPlay_t *p;
+
+	if ( client == clc.clientNum )
+		AM_StopOwn( qfalse );
+	p = AM_StartOn( client, &none );
+	if ( !p )
+		return qfalse;
+	p->gesture = qtrue;
+	return qtrue;
+}
+
+void CL_AnimManager_GestureStop( int client ) {
+	const amPlay_t *p = AM_PlayingOn( client );
+
+	if ( p && p->gesture )
+		AM_StopOn( client );
+}
+
+qboolean CL_AnimManager_GesturePlaying( int client ) {
+	const amPlay_t *p = AM_PlayingOn( client );
+
+	return (qboolean)( p && p->gesture );
 }
 
 // moving, or its time over, ends your own

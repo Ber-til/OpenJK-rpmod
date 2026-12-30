@@ -674,6 +674,21 @@ Characters saved, and swapped to in one click: for missions, or anyone you play.
 - Up to 256, eight a page: **<<**, **<**, **>**, **>>**, the wheel, the arrows, Home and End go through the pages
 - Kept in `presets.txt`
 
+## Outfits
+
+Your hood, cloak and mask on and off with a gesture, each look one of your character's presets.
+
+- `/outfits`, or the **Outfits** tab of the presets' window, has a page for each outfit of the character you play, with a card for each look: **Regular**, **Hood up**, **Cloak**, **Cloak, hood up**, and the same four with the **Mask**. Set the ones you have; the others stay empty
+- **Pick** on a card shows the character's presets to choose from; **As worn** takes who you are now, saved as a preset if it isn't one; **Clear** empties it. A click on the card wears it at once
+- **Cloak** and **Mask** at the top say how it comes off: a robe with sleeves, a cloak, one with a clasp at the neck or held at the shoulders; a mask, a helmet, a scarf or a blindfold
+- `/hood`, `/cloak` (or `/robe`) and `/mask` (or `/helmet`) change between them, best on a key. The outfit is the one with the preset you wear; its colours, sabers and holster come with it. A name you changed by hand stays, unless the two presets have different names
+- Taking the cloak off takes its hood down with it. Without a look for the hood alone, `/hood` asks you to put the cloak on first
+- Stand still, with your weapon away. If you walk off halfway, the gesture ends and you change all the same
+- Everyone sees you change. The gesture is seen by those with this client, when your game is linked (`/c1b3r link`); if not, only by you
+- Asked for again while a gesture plays, the next one follows it: `cloak; hood` on one key puts on both
+- A player without the gesture, and with **Defer Player Models** on, sees your new look once they open the scoreboard, as with any skin change
+- Kept in `outfits.txt`, on this computer
+
 ## Skin Select
 
 Every skin of your model worn in one click.

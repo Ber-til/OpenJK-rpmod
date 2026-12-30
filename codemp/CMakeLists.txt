@@ -554,6 +554,8 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_characters.cpp"
 		"${MPDir}/client/cl_aim.cpp"
 		"${MPDir}/client/cl_headlook.cpp"
+		"${MPDir}/client/cl_outfit.cpp"
+		"${MPDir}/client/cl_outfit.h"
 		"${MPDir}/client/cl_lookaround.cpp"
 		"${MPDir}/client/cl_sabers.cpp"
 		"${MPDir}/client/cl_html.cpp"

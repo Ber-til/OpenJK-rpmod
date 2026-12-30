@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "cl_outfit.h"
 #include "cl_assets.h"
 #include "cl_film.h"
 
@@ -889,6 +890,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_Aura_Disconnect();
 	CL_Aim_Disconnect();
 	CL_HeadLook_Disconnect();
+	CL_Outfit_Disconnect();
 	CL_LookAround_Disconnect();
 	CL_AdminFlags_Reset();
 	CL_RpCinematic_Reset();
@@ -2474,6 +2476,7 @@ void CL_Frame ( int msec ) {
 	CL_Presets_Frame();			// previews let go of last frame freed, before this one draws
 	CL_Characters_Frame();
 	CL_HeadLook_Frame();
+	CL_Outfit_Frame();
 	CL_LookAround_Frame();
 	CL_DatapadWeb_Frame();
 	CL_AssetManager_Frame();
@@ -3118,6 +3121,7 @@ void CL_Init( void ) {
 	CL_WorldItems_Init();
 	CL_Characters_Init();
 	CL_HeadLook_Init();
+	CL_Outfit_Init();
 	CL_LookAround_Init();
 	CL_Rail_Init();
 	CL_Datapad_Init ();
