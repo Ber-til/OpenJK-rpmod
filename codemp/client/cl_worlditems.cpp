@@ -1254,15 +1254,21 @@ static void WT_DumpDone( void ) {
 	char why[160];
 
 	if ( wtDumpHttp.status == 200 && !strncmp( wtDumpHttp.answer, "ok", 2 ) ) {
-		// ok <count> <map edits 0|1>
+		// ok <count> <map edits 0|1> [<aura rules>]
 		const char *tab = strchr( wtDumpHttp.answer + 3, '\t' );
 		const qboolean edits = (qboolean)( tab && tab[1] == '1' );
+		const char *tab2 = tab ? strchr( tab + 1, '\t' ) : NULL;
+		const int auras = tab2 ? atoi( tab2 + 1 ) : 0;		// NPCs' aura rules (/aura model)
+		char aura[64] = "";
+
+		if ( auras )
+			Com_sprintf( aura, sizeof( aura ), " and %i aura rule%s", auras, auras == 1 ? "" : "s" );
 
 		if ( !strcmp( wtDumpWhat, "save" ) )
-			Com_Printf( "World: %i world thing%s%s kept with the dump %s, for any server\n", count, count == 1 ? "" : "s",
-				edits ? " and the shared map edits" : "", wtDumpName );
+			Com_Printf( "World: %i world thing%s%s%s kept with the dump %s, for any server\n", count, count == 1 ? "" : "s",
+				edits ? ", the shared map edits" : "", aura, wtDumpName );
 		else if ( !strcmp( wtDumpWhat, "load" ) )
-			Com_Printf( "World: the map's world things swapped for the %i kept with %s; %s\n", count, wtDumpName,
+			Com_Printf( "World: the map's world things swapped for the %i kept with %s%s; %s\n", count, wtDumpName, aura,
 				edits ? "its map edits shown to everyone" : "no map edits with it, the shared ones taken away" );
 		return;
 	}

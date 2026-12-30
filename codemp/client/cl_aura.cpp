@@ -37,6 +37,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // Dark Side, allies (green) the Light Side, those of no team (yellow) Neutral; level 1. Droids (R2
 // units, protocol droids) and vehicles have none, but an animal ridden (VH_ANIMAL).
 //
+// An admin can say, for a mission, how the NPCs of a model are sensed: not at all, or in another colour
+// (/aura model; cmd:aura/model/<model>: <rule>, kept by C1B3R till the map's loaded again).
+//
 // The outline is a shader of the client's own (re.ext.MakeShader), a body pushed out a little and
 // drawn from behind; renderers without it (rend2) tint the old shell instead. cl_senseAura 0 keeps
 // the game's shell. /aura self shows your own on you (third person), as others sense it.
@@ -120,6 +123,16 @@ typedef struct {
 	int			renderfx;				// RF_MINLIGHT, RF_RGB_TINT as they were
 } auTint_t;
 static auTint_t auTints[MAX_GENTITIES];
+
+// the admins' word on NPCs' auras, by model folder (a * at its end: every model starting so), for this load of the map
+#define AU_MAX_RULES	64
+typedef struct {
+	auColor_t	color;
+	auAlign_t	align;
+	byte		rgb[3];
+} auRule_t;
+static std::map<std::string, auRule_t> auRules;
+static int auRulesLoad;					// the load of the map (cl.serverId) they came in
 
 static httpRequest_t auHttp;
 static cvar_t *cl_senseAura;
@@ -476,11 +489,8 @@ static qboolean AU_RiddenAnimal( const entityState_t *es ) {
 // model.glm*main"): these of the JEDI pack, singleplayer's two whose class multiplayer hasn't, and any more
 // cl_senseDroids names. The same for things made NPCs to be thrown about with the Force (CLASS_JEDI): crates,
 // barrels, tables (toss_*), a ball
-static qboolean AU_DroidModel( const entityState_t *es ) {
-	static const char *const known[] = { "du5t", "csd", "s7-4r", "cd364", "f1ly", "f3-rn", "traindroid", "traindroid2",
-		"saber_droid", "assassin_droid", "duneball" };
-	char folder[MAX_QPATH];
-	const char *model, *extra;
+static qboolean AU_ModelFolder( const entityState_t *es, char *folder, int size ) {
+	const char *model;
 	char *c;
 
 	if ( es->modelindex <= 0 || es->modelindex >= MAX_MODELS )
@@ -488,9 +498,20 @@ static qboolean AU_DroidModel( const entityState_t *es ) {
 	model = cl.gameState.stringData + cl.gameState.stringOffsets[CS_MODELS + es->modelindex];
 	if ( Q_stricmpn( model, "models/players/", 15 ) )
 		return qfalse;
-	Q_strncpyz( folder, model + 15, sizeof( folder ) );
+	Q_strncpyz( folder, model + 15, size );
 	if ( ( c = strchr( folder, '/' ) ) != NULL )
 		*c = 0;
+	return (qboolean)( folder[0] != 0 );
+}
+
+static qboolean AU_DroidModel( const entityState_t *es ) {
+	static const char *const known[] = { "du5t", "csd", "s7-4r", "cd364", "f1ly", "f3-rn", "traindroid", "traindroid2",
+		"saber_droid", "assassin_droid", "duneball" };
+	char folder[MAX_QPATH];
+	const char *extra;
+
+	if ( !AU_ModelFolder( es, folder, sizeof( folder ) ) )
+		return qfalse;
 	if ( !Q_stricmpn( folder, "toss_", 5 ) )
 		return qtrue;
 	for ( size_t i = 0; i < ARRAY_LEN( known ); i++ ) {
@@ -535,6 +556,28 @@ static qboolean AU_DroidClass( int npcClass ) {
 	}
 }
 
+// what the admins said of this model, NULL nothing: its own rule, else the longest of those with a * it fits
+static const auRule_t *AU_RuleOf( const char *folder ) {
+	char lower[MAX_QPATH];
+	const auRule_t *best = NULL;
+	size_t bestLen = 0;
+
+	Q_strncpyz( lower, folder, sizeof( lower ) );
+	Q_strlwr( lower );
+	std::map<std::string, auRule_t>::const_iterator it = auRules.find( lower );
+	if ( it != auRules.end() )
+		return &it->second;
+	for ( const auto &r : auRules ) {
+		const size_t len = r.first.size() - 1;
+
+		if ( r.first[len] == '*' && ( !best || len > bestLen ) && !strncmp( lower, r.first.c_str(), len ) ) {
+			best = &r.second;
+			bestLen = len;
+		}
+	}
+	return best;
+}
+
 static auBeing_t AU_NpcBeing( int num ) {
 	auBeing_t b = { qtrue, AU_NEUTRAL, 1 };
 
@@ -550,6 +593,16 @@ static auBeing_t AU_NpcBeing( int num ) {
 			b.color = AU_COLOR_OFF;
 		else if ( es->teamowner )
 			b.align = es->teamowner == NPCTEAM_PLAYER ? AU_LIGHT : AU_DARK;
+		if ( !auRules.empty() ) {
+			char folder[MAX_QPATH];
+			const auRule_t *rule = AU_ModelFolder( es, folder, sizeof( folder ) ) ? AU_RuleOf( folder ) : NULL;
+
+			if ( rule ) {
+				b.color = rule->color;
+				b.align = rule->align;
+				VectorSet( b.rgb, rule->rgb[0] / 255.0f, rule->rgb[1] / 255.0f, rule->rgb[2] / 255.0f );
+			}
+		}
 		break;
 	}
 	return b;
@@ -907,6 +960,7 @@ void CL_Aura_View( const refdef_t *fd ) {
 
 // each frame, before the cgame draws: no aura drawn yet; C1B3R asked
 void CL_Aura_Frame( void ) {
+	CL_Aura_NewLoad();		// a map_restart sends no gamestate
 	au.numDrawn = 0;
 	au.viewDone = qfalse;
 	if ( au.debug )
@@ -1073,8 +1127,176 @@ qboolean CL_Aura_SightEntity( const refEntity_t *ent ) {
 ===============================================================================
 */
 
+/*
+===============================================================================
+
+THE ADMINS' WORD: how the NPCs of a model are sensed, for everyone, till the map's loaded again
+
+===============================================================================
+*/
+
+static qboolean AU_ReadRule( const char *text, auRule_t *r ) {
+	int c[3], n = 0;
+
+	memset( r, 0, sizeof( *r ) );
+	r->color = AU_COLOR_OWN;
+	r->align = AU_NEUTRAL;
+	if ( !Q_stricmp( text, "hide" ) ) {
+		r->color = AU_COLOR_OFF;
+		return qtrue;
+	}
+	for ( int i = 0; i < AU_NUM_ALIGNS; i++ ) {
+		if ( !Q_stricmp( text, auAligns[i].key ) ) {
+			r->align = (auAlign_t)i;
+			return qtrue;
+		}
+	}
+	if ( sscanf( text, "%i %i %i%n", &c[0], &c[1], &c[2], &n ) != 3 || text[n] )
+		return qfalse;
+	r->color = AU_COLOR_RGB;
+	for ( int i = 0; i < 3; i++ )
+		r->rgb[i] = (byte)Com_Clampi( 0, 255, c[i] );
+	return qtrue;
+}
+
+static const char *AU_RuleText( const auRule_t &r ) {
+	return r.color == AU_COLOR_OFF ? "hide" : r.color == AU_COLOR_RGB ? va( "%i %i %i", r.rgb[0], r.rgb[1], r.rgb[2] ) : auAligns[r.align].key;
+}
+
+// a model's folder, lowercased, a * only at its end; qfalse one that can't be
+static qboolean AU_RuleModel( const char *in, char *out, int size ) {
+	if ( !in[0] || (int)strlen( in ) >= size )
+		return qfalse;
+	for ( const char *p = in; *p; p++ ) {
+		if ( !( *p >= 'a' && *p <= 'z' ) && !( *p >= 'A' && *p <= 'Z' ) && !( *p >= '0' && *p <= '9' )
+			&& !strchr( "_-.+ ()", *p ) && !( *p == '*' && !p[1] ) )
+			return qfalse;
+	}
+	Q_strncpyz( out, in, size );
+	Q_strlwr( out );
+	return qtrue;
+}
+
+// cmd:aura/model/<model>: hide | light | neutral | dark | <r g b> | clear, cmd:aura/clear
+void CL_Aura_Hook( char **argv, int argc, const char *message ) {
+	char model[MAX_QPATH];
+	auRule_t rule;
+
+	CL_Aura_NewLoad();
+	if ( argc >= 1 && !Q_stricmp( argv[0], "clear" ) ) {
+		auRules.clear();
+		return;
+	}
+	if ( argc < 2 || Q_stricmp( argv[0], "model" ) || !message || !AU_RuleModel( argv[1], model, sizeof( model ) ) )
+		return;
+	if ( !Q_stricmp( message, "clear" ) )
+		auRules.erase( model );
+	else if ( AU_ReadRule( message, &rule ) && ( auRules.count( model ) || auRules.size() < AU_MAX_RULES ) )
+		auRules[model] = rule;
+}
+
+// a new load of the map, the same one too: the rules of the last are gone (C1B3R replays this one's)
+void CL_Aura_NewLoad( void ) {
+	if ( cl.serverId != auRulesLoad )
+		auRules.clear();
+	auRulesLoad = cl.serverId;
+}
+
+void CL_Aura_Disconnect( void ) {
+	auRules.clear();
+}
+
+static qboolean AU_AimNpc( const entityState_t *es, vec3_t org ) {
+	if ( es->eType != ET_NPC )
+		return qfalse;
+	if ( !RC_EntityOrigin( es->number, org ) )
+		VectorCopy( es->pos.trBase, org );
+	return qtrue;
+}
+
+static void AU_ModelUsage( void ) {
+	Com_Printf( "/aura model <model> hide|light|neutral|dark|<r g b>: how everyone senses the NPCs of that model (its folder under models/players;\n"
+		"  a * at its end for all starting so, e.g. toss_*), until the map changes; without a model, the NPC you look at\n"
+		"/aura model <model> clear: as before (aim for the NPC you look at); /aura model clear: all of them; /aura model lists them\n" );
+}
+
+// aura model ...: RPMod admins
+static void AU_Model_f( void ) {
+	const int argc = Cmd_Argc();
+	char model[MAX_QPATH], text[64];
+	const char *name = Cmd_Argv( 2 );
+	int from = 3;
+	auRule_t rule;
+
+	if ( cls.state != CA_ACTIVE ) {
+		Com_Printf( "Not connected to a server.\n" );
+		return;
+	}
+	if ( !CL_RpAdmin_Allow( "aura model", "aura" ) )
+		return;
+	if ( argc < 3 ) {
+		for ( const auto &r : auRules )
+			Com_Printf( "  %-24s %s\n", r.first.c_str(), AU_RuleText( r.second ) );
+		if ( auRules.empty() )
+			Com_Printf( "No model's aura is changed on this map.\n" );
+		AU_ModelUsage();
+		return;
+	}
+	if ( argc == 3 && !Q_stricmp( name, "clear" ) ) {
+		if ( CL_Presence_Hook( -1, "cmd:aura/clear" ) )
+			Com_Printf( "Every NPC's aura is as before.\n" );
+		return;
+	}
+	// no model said: the rule comes first
+	if ( ( argc == 3 || argc == 5 ) && AU_ReadRule( Cmd_ArgsFrom( 2 ), &rule ) ) {
+		name = "aim";
+		from = 2;
+	}
+	if ( !Q_stricmp( name, "aim" ) ) {
+		const int num = CL_Aim_Pick( AU_AimNpc, 4096.0f );
+		const entityState_t *es = num >= 0 ? AU_State( num ) : NULL;
+
+		if ( !es || !AU_ModelFolder( es, model, sizeof( model ) ) ) {
+			Com_Printf( "Look at an NPC, or say its model: /aura model <model> ...\n" );
+			return;
+		}
+		Q_strlwr( model );
+	} else if ( !AU_RuleModel( name, model, sizeof( model ) ) ) {
+		Com_Printf( "That can't be a model's folder: %s\n", name );
+		return;
+	}
+	Q_strncpyz( text, Cmd_ArgsFrom( from ), sizeof( text ) );
+	if ( !Q_stricmp( text, "clear" ) ) {
+		if ( !auRules.count( model ) )
+			Com_Printf( "%s has no rule; /aura model lists them\n", model );
+		else if ( CL_Presence_Hook( -1, va( "cmd:aura/model/%s: clear", model ) ) )
+			Com_Printf( "%s: its aura is as before.\n", model );
+		return;
+	}
+	if ( !AU_ReadRule( text, &rule ) ) {
+		AU_ModelUsage();
+		return;
+	}
+	if ( !auRules.count( model ) && auRules.size() >= AU_MAX_RULES ) {
+		Com_Printf( "No more than %i models at once; /aura model clear\n", AU_MAX_RULES );
+		return;
+	}
+	Q_strncpyz( text, AU_RuleText( rule ), sizeof( text ) );
+	if ( !CL_Presence_Hook( -1, va( "cmd:aura/model/%s: %s", model, text ) ) )
+		return;
+	Com_Printf( "%s: %s, for everyone with this client, until the map changes\n", model,
+		rule.color == AU_COLOR_OFF ? "not sensed" : va( "its aura is %s", text ) );
+	if ( model[strlen( model ) - 1] != '*' && FS_ReadFile( va( "models/players/%s/model.glm", model ), NULL ) <= 0 )
+		Com_Printf( S_COLOR_YELLOW "You have no model by that name: check its spelling\n" );
+}
+
 static void AU_Aura_f( void ) {
 	const char *what = Cmd_Argv( 1 );
+
+	if ( !Q_stricmp( what, "model" ) ) {
+		AU_Model_f();
+		return;
+	}
 
 	if ( !Q_stricmp( what, "self" ) ) {
 		au.self = qtrue;
@@ -1115,7 +1337,7 @@ static void AU_Aura_f( void ) {
 				AU_SenseOn(), AU_Hidden( es ) ? "hidden" : "sensed" );
 		}
 	}
-	Com_Printf( "/aura self [sense] [level] [light|neutral|dark]: your own on you, as others sense it (or as you try it); /aura off; /aura debug lists what the game draws on bodies\n" );
+	Com_Printf( "/aura self [sense] [level] [light|neutral|dark]: your own on you, as others sense it (or as you try it); /aura off; /aura debug lists what the game draws on bodies; /aura model: how NPCs are sensed, by model (admins)\n" );
 }
 
 void CL_Aura_Init( void ) {
@@ -1123,7 +1345,7 @@ void CL_Aura_Init( void ) {
 		"as their level) in place of the game's shell; 0 keeps the shell" );
 	cl_senseDroids = Cvar_Get( "cl_senseDroids", "", CVAR_ARCHIVE_ND, "More NPC models (their folder under models/players, "
 		"space-separated) that are droids, with no aura for Force Sense, besides the game's own droids and the JEDI pack's" );
-	Cmd_AddCommand( "aura", AU_Aura_f, "Force Sense's auras: /aura self shows yours on you, /aura off hides it" );
+	Cmd_AddCommand( "aura", AU_Aura_f, "Force Sense's auras: /aura self shows yours on you, /aura off hides it; /aura model (admins): how NPCs of a model are sensed" );
 	au.selfAlign = -1;
 }
 
@@ -1137,6 +1359,9 @@ qboolean CL_Aura_Senses( const entityState_t *es ) {
 	const int sense = AU_SenseOn();
 
 	if ( sense < 1 || !es )
+		return qfalse;
+	// one with no aura (a droid, a crate, one an admin hides): nothing to sense
+	if ( es->eType == ET_NPC && AU_NpcBeing( es->number ).color == AU_COLOR_OFF )
 		return qfalse;
 	return (qboolean)( AU_TricksMe( es ) ? !AU_Hidden( es ) : sense >= 2 );
 }

@@ -96,6 +96,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //     the NPCs' targetnames, from an admin's npc list, shown when the crosshair is on one; see
 //     cl_npcnames.cpp. Part 1 starts the list over.
 //
+//   cmd:aura/model/<model>: hide | light | neutral | dark | <r g b> | clear, cmd:aura/clear
+//     how Force Sense shows the NPCs of a model, from an admin's /aura model; see cl_aura.cpp.
+//
 // Hooks only ever show things: nothing a server sends here runs a command.
 
 #include "client.h"
@@ -537,6 +540,10 @@ static rhResult_t RH_Run( const char *text ) {
 	}
 	if ( !Q_stricmp( argv[0], "npcnames" ) ) {
 		CL_NpcNames_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "aura" ) ) {
+		CL_Aura_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "sky" ) ) {

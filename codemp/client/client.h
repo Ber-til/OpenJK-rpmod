@@ -866,6 +866,9 @@ void CL_Aura_Frame( void );						// before the cgame draws: C1B3R asked, no aura
 const refEntity_t *CL_Aura_Entity( const refEntity_t *ent );	// a model drawn: a body's aura, Sense's shell and yellow undone; NULL dropped
 void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
+void CL_Aura_Hook( char **argv, int argc, const char *message );	// cmd:aura: an admin's word on a model's aura
+void CL_Aura_NewLoad( void );
+void CL_Aura_Disconnect( void );
 void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
 qboolean CL_Sight_Body( const vec3_t eye, const vec3_t origin );	// any part of someone standing there in view (cl_minimap.cpp)
 qboolean CL_Sight_Seen( const vec3_t origin );	// and from your eyes or the camera

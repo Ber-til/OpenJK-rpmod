@@ -885,6 +885,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_Characters_Disconnect();
 	CL_Feedback_Disconnect();
 	CL_NpcNames_Disconnect();
+	CL_Aura_Disconnect();
 	CL_Aim_Disconnect();
 	CL_HeadLook_Disconnect();
 	CL_LookAround_Disconnect();
