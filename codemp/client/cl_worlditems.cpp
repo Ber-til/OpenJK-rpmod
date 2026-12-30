@@ -1911,21 +1911,12 @@ static void WE_GizmoFrame( void ) {
 }
 
 // a line in the world, drawn over the screen (a zone's edges)
-static void WE_Line( const vec3_t a, const vec3_t b, const float *color ) {
-	float x0, y0, x1, y1, len;
-	int steps;
+static void WE_Line( const vec3_t a, const vec3_t b ) {
+	float x0, y0, x1, y1;
 
 	if ( !GZ_Project( &we.view, a, &x0, &y0 ) || !GZ_Project( &we.view, b, &x1, &y1 ) )
 		return;
-	len = sqrtf( ( x1 - x0 ) * ( x1 - x0 ) + ( y1 - y0 ) * ( y1 - y0 ) );
-	steps = Com_Clampi( 1, 400, (int)( len / 1.5f ) );
-	re->SetColor( color );
-	for ( int i = 0; i <= steps; i++ ) {
-		const float f = (float)i / steps;
-
-		re->DrawStretchPic( x0 + ( x1 - x0 ) * f - 0.75f, y0 + ( y1 - y0 ) * f - 0.75f, 1.5f, 1.5f, 0, 0, 0, 0, cls.whiteShader );
-	}
-	re->SetColor( NULL );
+	GZ_ScreenLine( x0, y0, x1, y1, 1.5f );
 }
 
 static void WE_DrawZone( const wtThing_t *t, const float *color ) {
@@ -1934,14 +1925,16 @@ static void WE_DrawZone( const wtThing_t *t, const float *color ) {
 	WT_Box( t, mins, maxs );
 	for ( int i = 0; i < 8; i++ )
 		VectorSet( c[i], ( i & 1 ) ? maxs[0] : mins[0], ( i & 2 ) ? maxs[1] : mins[1], ( i & 4 ) ? maxs[2] : mins[2] );
+	re->SetColor( color );
 	for ( int i = 0; i < 8; i++ ) {
 		for ( int k = 0; k < 3; k++ ) {
 			const int j = i | ( 1 << k );
 
 			if ( j != i )
-				WE_Line( c[i], c[j], color );
+				WE_Line( c[i], c[j] );
 		}
 	}
+	re->SetColor( NULL );
 }
 
 // the zones on the map (they can't be seen otherwise), the one edited lit
