@@ -366,6 +366,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `+vehboost` fires a fighter's boost on its own key
 - `cl_crouch 1` keeps you crouched while on foot
 - `s_backgroundAudio 1` the sound keeps playing with the game minimized or another window in front (Setup > Sound > Background Audio); during a cinematic it always does
+- `s_UseOpenAL 1` 3D sound through OpenAL Soft, with the maps' own echo and reverb (**EAX** in the sound settings; off by default, after a restart of the game); `s_eaxNearEdge 0` stops bending sounds around the nearest edge of walls; `s_externalEaxMan 1` uses Creative's `EaxMan.dll` from the game folder
 - `cl_ratioFix 1` turns the widescreen text fix on
 - `cl_saberStyles` holds the styles set with `/saberstyles`
 - `rpc_cinematics 0` keeps cinematics sent through RPMod from taking your camera

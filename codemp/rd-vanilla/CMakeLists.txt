@@ -175,3 +175,7 @@ if(NOT WIN32)
 	find_package(Threads REQUIRED)
 	target_link_libraries(${MPVanillaRenderer} ${CMAKE_THREAD_LIBS_INIT})
 endif()
+
+if(UseTurboJPEG)
+	add_dependencies(${MPVanillaRenderer} libjpeg-turbo)
+endif()

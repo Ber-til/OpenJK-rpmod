@@ -46,6 +46,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Fighter Takeoff Guard](#fighter-takeoff-guard)
 - [Toggle Crouch](#toggle-crouch)
 - [Wall Stick](#wall-stick)
+- [3D Sound](#3d-sound)
 - [Background Audio](#background-audio)
 - [Console Settings](#console-settings)
 - [Model Safeguards](#model-safeguards)
@@ -1037,6 +1038,10 @@ Stay on a wall you grabbed while you chat.
 
 - `/cl_wallstick` turns it on or off; grab a wall holding jump as usual and you stay on it
 - Chatting, typing in the console or opening a menu no longer drops you; press jump again to push off
+
+## 3D Sound
+
+**EAX** in the sound settings (`s_UseOpenAL 1`, then restart the game) plays sound through OpenAL Soft, which comes with the client: 3D sound with each map's own echo and reverb, on any sound card, on your own maps and on servers. Off by default. Without `OpenALSoft.x86.dll` beside the game, or a sound device for it, the game's own mixer plays instead. Recording a video with sound needs it off.
 
 ## Background Audio
 

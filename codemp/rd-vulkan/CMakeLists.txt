@@ -171,9 +171,6 @@ set(MPVulkanRendererFiles ${MPVulkanRendererFiles} ${MPVulkanRendererCommonSafeF
 
 # Transparently use either bundled or system libjpeg.
 list(APPEND MPVulkanRendererIncludeDirectories ${JPEG_INCLUDE_DIR})
-if(UseInternalJPEG AND UseTurboJPEG)
-	list(APPEND MPVulkanRendererIncludeDirectories ${JPEG_CONFIG_DIR})
-endif()
 list(APPEND MPVulkanRendererLibraries          ${JPEG_LIBRARIES})
 
 # Transparently use either bundled or system libpng.  Order is important --
@@ -228,6 +225,9 @@ set_property(TARGET ${MPVulkanRenderer} APPEND PROPERTY COMPILE_OPTIONS ${OPENJK
 set_target_properties(${MPVulkanRenderer} PROPERTIES INCLUDE_DIRECTORIES "${MPVulkanRendererIncludeDirectories}")
 set_target_properties(${MPVulkanRenderer} PROPERTIES PROJECT_LABEL "MP Vulkan Renderer")
 target_link_libraries(${MPVulkanRenderer} ${MPVulkanRendererLibraries})
+if(UseTurboJPEG)
+	add_dependencies(${MPVulkanRenderer} libjpeg-turbo)
+endif()
 
 # OpenJK-rpmod: model textures load on a worker thread (rd-common/tr_image_async.cpp)
 if(NOT WIN32)
