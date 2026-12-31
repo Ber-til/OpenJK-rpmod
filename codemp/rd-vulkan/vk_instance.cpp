@@ -199,6 +199,10 @@ static qboolean vk_used_instance_extension( const char *ext )
 	if ( Q_stricmp( ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME ) == 0 )
 		return qtrue;
 
+	// OpenJK-rpmod: what VK_EXT_full_screen_exclusive needs
+	if ( Q_stricmp( ext, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME ) == 0 )
+		return qtrue;
+
     return qfalse;
 
 }
@@ -586,7 +590,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 	// create VkDevice
 	{
 		char *str;
-		const char *device_extension_list[9];
+		const char *device_extension_list[10];
 		uint32_t device_extension_count;
 		const char *ext, *end;
 		const float priority = 1.0;
@@ -601,6 +605,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		qboolean memoryRequirements2 = qfalse;
 		qboolean debugMarker = qfalse;
 		qboolean toolingInfo = qfalse;
+		qboolean fullScreenExclusive = qfalse;
 #ifdef _DEBUG
 		qboolean timelineSemaphore = qfalse;
 		qboolean memoryModel = qfalse;
@@ -632,6 +637,9 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			}
 			else if (strcmp( ext, VK_EXT_DEBUG_MARKER_EXTENSION_NAME ) == 0 ) {
 				debugMarker = qtrue; 
+			}
+			else if ( strcmp( ext, "VK_EXT_full_screen_exclusive" ) == 0 ) {
+				fullScreenExclusive = qtrue;
 			}
 			else if ( strcmp( ext, VK_EXT_TOOLING_INFO_EXTENSION_NAME ) == 0 ) {
 				toolingInfo = qtrue;
@@ -691,6 +699,13 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 
 		if ( toolingInfo )
 			device_extension_list[device_extension_count++] = VK_EXT_TOOLING_INFO_EXTENSION_NAME;
+
+		// OpenJK-rpmod: borderless stays a window (vk_create_swapchain)
+		vk.keepWindow = (qboolean)( fullScreenExclusive && ri.Cvar_VariableIntegerValue( "r_fullscreen" ) == 2
+			&& strstr( vk.instance_extensions_string, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME )
+			&& strstr( vk.instance_extensions_string, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME ) );
+		if ( vk.keepWindow )
+			device_extension_list[device_extension_count++] = "VK_EXT_full_screen_exclusive";
 
 #ifdef _DEBUG
 		if ( timelineSemaphore ) {

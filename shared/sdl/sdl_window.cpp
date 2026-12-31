@@ -347,6 +347,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	SDL_DisplayMode desktopMode;
 	int display = lastDisplay < SDL_GetNumVideoDisplays() ? lastDisplay : 0;
 	int x, y;
+	int extraRow = 0;
 
 	if ( borderless )
 	{
@@ -454,6 +455,13 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 		{
 			x = bounds.x;
 			y = bounds.y;
+			// OpenGL drivers make a window of just the monitor's size full screen by themselves: a
+			// black screen at each Alt+Tab, and nothing goes over it. One row more, above the
+			// monitor, and it stays a window. The picture is drawn from the bottom up, so it's
+			// where it was. Vulkan is told instead (vk_create_swapchain)
+			if ( windowDesc->api == GRAPHICS_API_OPENGL )
+				extraRow = 1;
+			y -= extraRow;
 		}
 	}
 #endif
@@ -646,7 +654,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 			}
 
 			if( ( screen = SDL_CreateWindow( windowTitle, x, y,
-					glConfig->vidWidth, glConfig->vidHeight, flags ) ) == NULL )
+					glConfig->vidWidth, glConfig->vidHeight + extraRow, flags ) ) == NULL )
 			{
 				Com_DPrintf( "SDL_CreateWindow failed: %s\n", SDL_GetError( ) );
 				continue;
@@ -710,7 +718,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	{
 		// Just create a regular window
 		if( ( screen = SDL_CreateWindow( windowTitle, x, y,
-				glConfig->vidWidth, glConfig->vidHeight, flags ) ) == NULL )
+				glConfig->vidWidth, glConfig->vidHeight + extraRow, flags ) ) == NULL )
 		{
 			Com_DPrintf( "SDL_CreateWindow failed: %s\n", SDL_GetError( ) );
 		}
@@ -735,6 +743,10 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	{
 		// what the window really got is what's drawn
 		SDL_GetWindowSize( screen, &glConfig->vidWidth, &glConfig->vidHeight );
+		glConfig->vidHeight -= extraRow;
+		// the modes are found by the window's size, and none has the row more
+		if ( extraRow )
+			SDL_SetWindowDisplayMode( screen, &desktopMode );
 		Com_Printf( "Borderless on monitor %d: %d x %d\n", SDL_GetWindowDisplayIndex( screen ) + 1, glConfig->vidWidth, glConfig->vidHeight );
 	}
 

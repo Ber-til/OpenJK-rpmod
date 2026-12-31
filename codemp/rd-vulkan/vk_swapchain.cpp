@@ -206,6 +206,20 @@ void vk_create_swapchain( VkPhysicalDevice physical_device, VkDevice device,
     desc.clipped = VK_TRUE;
     desc.oldSwapchain = VK_NULL_HANDLE;
 
+    // OpenJK-rpmod: borderless covers the monitor, and the driver makes such a window full screen by
+    // itself: a black screen at each Alt+Tab, and nothing goes over it. Told not to. (Its own struct:
+    // vulkan_win32.h, which has it, isn't used here)
+    struct {
+        VkStructureType sType;
+        void            *pNext;
+        int32_t         fullScreenExclusive;
+    } keepWindow = { VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT, NULL, 2 /* VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT */ };
+
+    if ( vk.keepWindow ) {
+        desc.pNext = &keepWindow;
+        ri.Printf( PRINT_ALL, "borderless: kept a window\n" );
+    }
+
     VK_CHECK( qvkCreateSwapchainKHR( device, &desc, NULL, swapchain ) );
 
     VK_CHECK( qvkGetSwapchainImagesKHR( vk.device, vk.swapchain, &vk.swapchain_image_count, NULL ) );
