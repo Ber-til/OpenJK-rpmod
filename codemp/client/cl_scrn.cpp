@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_scrn.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
 #include "cl_space_local.h"
@@ -489,7 +490,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 			CL_PhotoMode_Frame();
 			CL_CGameRendering( stereoFrame );
 			// photo mode: the picture alone, with its own panel
-			if ( CL_PhotoMode_Active() ) {
+			if ( CL_PhotoMode_Active() || CL_PhotoMode_CleanShot() ) {
 				CL_PhotoMode_Draw();
 				break;
 			}
@@ -543,7 +544,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 	if ( Key_GetCatcher( ) & KEYCATCH_UI && cls.uiStarted ) {
 		UIVM_Refresh( cls.realtime );
 		CL_RpHooks_Draw();
-		CL_Update_Draw();
+		CL_AssetPanel_DrawNotice( CL_Update_Draw() );
 		CL_EmotePreview_Draw();
 	}
 
@@ -552,6 +553,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 
 	// /feedback, over the game and the menus alike
 	CL_Feedback_Draw();
+	CL_AssetPanel_Draw();
 
 	// console draws next
 	Con_DrawConsole ();

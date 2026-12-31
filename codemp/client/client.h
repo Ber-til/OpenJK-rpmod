@@ -432,6 +432,8 @@ extern	cvar_t	*m_filter;
 
 extern	cvar_t	*cl_timedemo;
 extern	cvar_t	*cl_aviFrameRate;
+extern	cvar_t	*cl_videoFormat;
+extern	cvar_t	*cl_videoFps;
 extern	cvar_t	*cl_aviMotionJpeg;
 extern	cvar_t	*cl_avi2GBLimit;
 
@@ -498,6 +500,7 @@ qboolean CL_CheckPaused(void);
 
 void CL_DrawEngineMenus( void );
 void CL_UpdateCursorPosition( int dx, int dy );
+void CL_MenuCursor( float *x, float *y, float dx, float dy );
 void CL_CursorButton( int key );
 
 //
@@ -694,7 +697,7 @@ void CL_ModelManager_Draw( void );
 #define KEYCATCH_CONSETTINGS	0x4000	// engine only, the console settings window owns keyboard and mouse
 #define KEYCATCH_ANIMMANAGER	0x8000	// engine only, the animation manager owns keyboard and mouse
 #define KEYCATCH_PRESETS		0x10000	// engine only, the presets own keyboard and mouse
-#define KEYCATCH_FEEDBACK		0x20000	// engine only, the feedback window owns keyboard and mouse
+#define KEYCATCH_FEEDBACK		0x20000	// engine only, the feedback window owns keyboard and mouse, or the asset updates' (CL_AssetPanel_Owns)
 #define KEYCATCH_ASSETMANAGER	0x40000	// engine only, the asset manager owns keyboard and mouse
 #define KEYCATCH_SPECIALMOVES	0x80000	// engine only, the special moves menu owns keyboard and mouse
 #define KEYCATCH_CHATLOG		0x100000	// engine only, the chat log window owns keyboard and mouse
@@ -794,6 +797,7 @@ void CL_Extras_Show( int num, qboolean shown );
 qboolean CL_Extras_Origin( int num, vec3_t out );
 qboolean CL_Extras_Yaw( int num, float *yaw );
 int CL_Extras_Bodies( int *nums, vec3_t *orgs, int max );
+int CL_Extras_OwnerOf( const void *ghoul2 );		// the extra whose model that is, -1 none
 void CL_Extras_AddToScene( const refdef_t *fd );
 // a body only this client draws, posed and held on a pose's last frame (the world's bodies)
 typedef struct {
@@ -863,6 +867,9 @@ void CL_Aura_Frame( void );						// before the cgame draws: C1B3R asked, no aura
 const refEntity_t *CL_Aura_Entity( const refEntity_t *ent );	// a model drawn: a body's aura, Sense's shell and yellow undone; NULL dropped
 void CL_Aura_CharHook( char **argv, int argc );	// cmd:char: a character changed
 void CL_Aura_RendererRestart( void );
+void CL_Aura_Hook( char **argv, int argc, const char *message );	// cmd:aura: an admin's word on a model's aura
+void CL_Aura_NewLoad( void );
+void CL_Aura_Disconnect( void );
 void CL_Aura_View( const refdef_t *fd );			// the main view rendered: the auras of bodies not drawn
 qboolean CL_Sight_Body( const vec3_t eye, const vec3_t origin );	// any part of someone standing there in view (cl_minimap.cpp)
 qboolean CL_Sight_Seen( const vec3_t origin );	// and from your eyes or the camera
@@ -1015,6 +1022,21 @@ void CL_HeadLook_Entity( const refEntity_t *ent, void *bodyGhoul2 );
 qboolean CL_HeadLook_Bone( void *g2, const char *bone, const vec3_t in, vec3_t out );
 void CL_HeadLook_Disconnect( void );
 void CL_HeadLook_Init( void );
+
+// cl_rail.cpp: scenery that flies past, on the maps made for it (t1_rail)
+void CL_Rail_AddToScene( const refdef_t *fd );
+void CL_Rail_Shutdown( void );
+void CL_Rail_Init( void );
+
+// cl_lookaround.cpp: +lookaround, the camera turned round your character while it's held
+qboolean CL_LookAround_Held( void );
+void CL_LookAround_Turn( float yaw, float pitch );
+void CL_LookAround_Frame( void );
+void CL_LookAround_CvarRegister( vmCvar_t *vmCvar, const char *varName, const char *defaultValue, uint32_t flags );
+void CL_LookAround_CvarUpdate( vmCvar_t *vmCvar );
+qboolean CL_LookAround_View( const refdef_t *fd, refdef_t *out );
+void CL_LookAround_Disconnect( void );
+void CL_LookAround_Init( void );
 qboolean CL_EffectManager_Active( void );
 void CL_EffectManager_Close( void );
 void CL_EffectManager_OpenForStory( void );
@@ -1053,6 +1075,7 @@ void CL_MapEditor_OpenForStory( void );
 qboolean CL_Storyteller_ChatLine( void );
 qboolean CL_Storyteller_ServerPrint( const char *text );
 void CL_Storyteller_Hook( char **argv, int argc, const char *message );
+void CL_Storyteller_OfferHook( char **argv, int argc );
 void CL_Storyteller_TriggerUsed( const char *name );
 int CL_Storyteller_UseLock( const char *name, const char **text );
 void CL_MapEditor_PickForStory( int kind );
@@ -1105,7 +1128,7 @@ int CL_RpHooks_TextWidth( const char *text, int font, float scale );
 void CL_RpHooks_DrawText( float x, float y, const char *text, const float *color, int font, float scale );
 qboolean CL_RpHooks_ChatRange( float distance, float *alpha );	// RPMod's rpc_chatRange_*: qfalse left out, else how solid
 void CL_RpHooks_ChatSubtitle( void );
-void CL_MapEditor_Hook( char **argv, int argc, const char *message );
+void CL_MapEditor_LayersHook( void );
 void CL_RpHooks_Unescape( char *s );
 const char *CL_RpHooks_NpcTalkCommand( const char *npc, const char *name, const char *color, const char *emote, const char *text );
 
@@ -1266,6 +1289,8 @@ void CL_PhotoMode_Draw( void );
 qboolean CL_PhotoMode_RenderScene( const refdef_t *fd );
 qboolean CL_PhotoMode_Camera( vec3_t origin, vec3_t angles );
 qboolean CL_PhotoMode_Hide2D( void );
+qboolean CL_PhotoMode_CleanShot( void );	// a /screenshot without the HUD under way (cl_screenshotClean)
+xcommand_t CL_PhotoMode_ShotCommand( const char *name, xcommand_t function );	// the renderer's screenshot commands go through photo mode
 void CL_PhotoMode_KeyEvent( int key, qboolean down );
 void CL_PhotoMode_MouseEvent( int dx, int dy );
 void CL_PhotoMode_Escape( void );
@@ -1307,7 +1332,7 @@ void CL_WorldItems_Drop( int item, const char *name );	// an item of yours put d
 void CL_WorldItems_PickUp( int world );
 void CL_RpHooks_NewLoad( void );		// a new load of the map: the objectives go
 void CL_RpHooks_DrawPlaying( void );	// the objectives while playing, when held or turned on
-void CL_MapEditor_NewLoad( void );		// a new load of the map: the shared edits go
+void CL_MapEditor_NewLoad( void );		// a new load of the map: the shared edits asked for again
 void CL_WorldItems_DumpCommand( void );		// rpdump save|load|delete on its way: the world things go with it
 qboolean CL_WorldItems_Admin( void );
 const char *CL_WorldItems_AimedStory( qboolean walk );	// the story name of the thing looked at (walk: the walk-in zone stood in): "" none, NULL nothing there
@@ -1373,6 +1398,7 @@ void CL_Characters_OfferHook( char **argv, int argc );	// cmd:charoffer/<client>
 int CL_Characters_ActiveId( void );		// the character played (C1B3R's id), 0 none known
 qboolean CL_Characters_NeedSetup( const char *tool );	// linked with no character yet: said, and the setup opened
 const char *CL_Characters_ActiveName( void );	// its name, "" none known
+qboolean CL_Characters_PlaysTester( void );		// it's your tester character, and testing is on: it may be given any item
 qboolean CL_Characters_ActiveIsMain( void );		// the character played is your main (or not known)
 int CL_Presets_Keys( const char ***keys );
 int CL_Presets_Count( void );
@@ -1555,6 +1581,10 @@ const char *CL_Languages_Filter( const char *text );
 
 // cl_saberstyle.cpp
 void CL_SaberStyle_Init( void );
+
+// cl_deflect.cpp
+void CL_Deflect_Init( void );
+void CL_Deflect_SnapPlayer( playerState_t *ps, int snapshotNum, int serverTime );
 qboolean CL_SaberStyle_Cycle( void );
 void CL_SaberStyle_Frame( void );
 
@@ -1635,7 +1665,7 @@ void CL_G2_FreeLaterNow( void );
 void CL_Presets_RendererRestarted( void );
 void CL_RenderMenu_Shutdown( void );
 void CL_Update_Frame( void );
-void CL_Update_Draw( void );
+qboolean CL_Update_Draw( void );
 
 void CL_Storyteller_Init( void );
 void CL_Storyteller_Shutdown( void );
@@ -1689,9 +1719,12 @@ void CL_ResetCgameCommands( void );
 //
 void CL_LoadPk3_Init( void );
 void CL_LoadPk3_Frame( void );
+void CL_LoadPk3_New( void );		// the new and changed pk3s, without what needs a pause
+qboolean CL_LoadPk3_Newer( int *seen );	// pk3s came or changed since: a list of files is to be made again
 void CL_LoadPk3_Attached( void *ghoul2, int entityNum );
 void CL_EmotePreview_PlayerAnims( void *ghoul2, int legsAnim, int torsoAnim );
 int S_ForgetMissing( void );
+qboolean S_ForgetSound( const char *name );
 void CL_ChatRange_CgamePrint( const char *text );
 
 //
@@ -1705,3 +1738,7 @@ qboolean CL_CloseAVI( void );
 void CL_CloseAVILater( void );
 qboolean CL_CloseAVIDue( void );
 qboolean CL_VideoRecording( void );
+int CL_VideoFps( void );				// of the one being made, or the next
+const char *CL_VideoExtension( void );	// "mp4", or "avi" (cl_videoFormat)
+qboolean CL_VideoLive( void );			// made on a server, by the game's clock
+qboolean CL_VideoDue( void );			// live: another picture now

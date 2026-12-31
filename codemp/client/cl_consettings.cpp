@@ -648,8 +648,7 @@ void CL_ConSettings_CharEvent( int ch ) {
 }
 
 void CL_ConSettings_MouseEvent( int dx, int dy ) {
-	cs.cursorX = Com_Clamp( 0, SCREEN_WIDTH, cs.cursorX + dx );
-	cs.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, cs.cursorY + dy );
+	CL_MenuCursor( &cs.cursorX, &cs.cursorY, dx, dy );
 }
 
 void CL_ConSettings_Escape( void ) {

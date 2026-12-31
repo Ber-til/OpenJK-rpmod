@@ -1254,15 +1254,25 @@ static void WT_DumpDone( void ) {
 	char why[160];
 
 	if ( wtDumpHttp.status == 200 && !strncmp( wtDumpHttp.answer, "ok", 2 ) ) {
-		// ok <count> <map edits 0|1>
+		// ok <count> <map edits 0|1> [<aura rules> [<effect sizes>]]
 		const char *tab = strchr( wtDumpHttp.answer + 3, '\t' );
 		const qboolean edits = (qboolean)( tab && tab[1] == '1' );
+		const char *tab2 = tab ? strchr( tab + 1, '\t' ) : NULL;
+		const int auras = tab2 ? atoi( tab2 + 1 ) : 0;		// NPCs' aura rules (/aura model)
+		const char *tab3 = tab2 ? strchr( tab2 + 1, '\t' ) : NULL;
+		const int sizes = tab3 ? atoi( tab3 + 1 ) : 0;		// effects drawn bigger or smaller
+		char aura[96] = "";
+
+		if ( auras )
+			Com_sprintf( aura, sizeof( aura ), " and %i aura rule%s", auras, auras == 1 ? "" : "s" );
+		if ( sizes )
+			Q_strcat( aura, sizeof( aura ), va( " and %i effect size%s", sizes, sizes == 1 ? "" : "s" ) );
 
 		if ( !strcmp( wtDumpWhat, "save" ) )
-			Com_Printf( "World: %i world thing%s%s kept with the dump %s, for any server\n", count, count == 1 ? "" : "s",
-				edits ? " and the shared map edits" : "", wtDumpName );
+			Com_Printf( "World: %i world thing%s%s%s kept with the dump %s, for any server\n", count, count == 1 ? "" : "s",
+				edits ? ", the shared map edits" : "", aura, wtDumpName );
 		else if ( !strcmp( wtDumpWhat, "load" ) )
-			Com_Printf( "World: the map's world things swapped for the %i kept with %s; %s\n", count, wtDumpName,
+			Com_Printf( "World: the map's world things swapped for the %i kept with %s%s; %s\n", count, wtDumpName, aura,
 				edits ? "its map edits shown to everyone" : "no map edits with it, the shared ones taken away" );
 		return;
 	}
@@ -1911,21 +1921,12 @@ static void WE_GizmoFrame( void ) {
 }
 
 // a line in the world, drawn over the screen (a zone's edges)
-static void WE_Line( const vec3_t a, const vec3_t b, const float *color ) {
-	float x0, y0, x1, y1, len;
-	int steps;
+static void WE_Line( const vec3_t a, const vec3_t b ) {
+	float x0, y0, x1, y1;
 
 	if ( !GZ_Project( &we.view, a, &x0, &y0 ) || !GZ_Project( &we.view, b, &x1, &y1 ) )
 		return;
-	len = sqrtf( ( x1 - x0 ) * ( x1 - x0 ) + ( y1 - y0 ) * ( y1 - y0 ) );
-	steps = Com_Clampi( 1, 400, (int)( len / 1.5f ) );
-	re->SetColor( color );
-	for ( int i = 0; i <= steps; i++ ) {
-		const float f = (float)i / steps;
-
-		re->DrawStretchPic( x0 + ( x1 - x0 ) * f - 0.75f, y0 + ( y1 - y0 ) * f - 0.75f, 1.5f, 1.5f, 0, 0, 0, 0, cls.whiteShader );
-	}
-	re->SetColor( NULL );
+	GZ_ScreenLine( x0, y0, x1, y1, 1.5f );
 }
 
 static void WE_DrawZone( const wtThing_t *t, const float *color ) {
@@ -1934,14 +1935,16 @@ static void WE_DrawZone( const wtThing_t *t, const float *color ) {
 	WT_Box( t, mins, maxs );
 	for ( int i = 0; i < 8; i++ )
 		VectorSet( c[i], ( i & 1 ) ? maxs[0] : mins[0], ( i & 2 ) ? maxs[1] : mins[1], ( i & 4 ) ? maxs[2] : mins[2] );
+	re->SetColor( color );
 	for ( int i = 0; i < 8; i++ ) {
 		for ( int k = 0; k < 3; k++ ) {
 			const int j = i | ( 1 << k );
 
 			if ( j != i )
-				WE_Line( c[i], c[j], color );
+				WE_Line( c[i], c[j] );
 		}
 	}
+	re->SetColor( NULL );
 }
 
 // the zones on the map (they can't be seen otherwise), the one edited lit
@@ -3108,8 +3111,7 @@ void CL_WorldItems_MouseEvent( int dx, int dy ) {
 		we.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, we.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	we.cursorX = Com_Clamp( 0, SCREEN_WIDTH, we.cursorX + dx );
-	we.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, we.cursorY + dy );
+	CL_MenuCursor( &we.cursorX, &we.cursorY, dx, dy );
 }
 
 // typing stopped first, then a thing let go, then closed

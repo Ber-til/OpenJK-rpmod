@@ -731,8 +731,8 @@ void vk_init_descriptors( void ) {
 		VK_CHECK( qvkAllocateDescriptorSets( vk.device, &alloc, &vk.screenMap.color_descriptor ) ); // screenmap
 
 		vk_update_attachment_descriptors();
-		vk_rpmod_init_descriptors(); // OpenJK-rpmod
 	}
+	vk_rpmod_init_descriptors(); // OpenJK-rpmod: without r_fbo too, for the relief's light grid
 }
 
 void vk_create_indirect_buffer( VkDeviceSize size )
@@ -2275,6 +2275,48 @@ void vk_lighting_pass( void )
 	vk_bind_lighting(tess.shader->lightingStage, tess.shader->lightingBundle);
 	vk_draw_geometry(tess.depthRange, qtrue);
 }
+
+/*
+===============
+OpenJK-rpmod: r_relief 2: a batch of the map's lit surfaces once more, its relief multiplied into what's
+there (relief.frag); vk_rpmod_relief_surfs gathers them
+===============
+*/
+static_assert( offsetof( vkUniform_t, relief ) == 192, "relief.frag has it there" );
+
+static void vk_relief_pass( void )
+{
+	int fog_stage;
+	const shaderStage_t *pStage;
+
+	if ( tess.shader->lightingStage < 0 || !vk_rpmod_relief_uniform( &uniform, tess.shader ) )
+		return;
+	pStage = tess.xstages[tess.shader->lightingStage];
+
+	VectorCopy( backEnd.ori.viewOrigin, uniform.eyePos );
+	uniform.eyePos[3] = 0.0f;
+	vk_set_fog_params( &uniform, &fog_stage );
+	if ( vk_push_uniform( &uniform ) == ~0U )
+		return;		// no space left
+	if ( vk.hw_fog ) {
+		vk_update_descriptor_offset( VK_DESC_UNIFORM_CAMERA_BINDING, vk.cmd->camera_ubo_offset );
+		vk_update_descriptor_offset( VK_DESC_UNIFORM_FOGS_BINDING, vk.cmd->fogs_ubo_offset );
+	}
+	vk_update_descriptor( VK_DESC_TEXTURE1, fog_stage ? tr.fogImage->descriptor_set : tr.whiteImage->descriptor_set );
+	vk_update_descriptor( VK_DESC_TEXTURE2, vk_rpmod_relief_set() );
+
+	vk_select_texture( 0 );
+	R_BindAnimatedImage( &pStage->bundle[tess.shader->lightingBundle] );
+#ifdef USE_VBO
+	if ( tess.vbo_world_index == 0 )
+#endif
+		ComputeTexCoords( tess.shader->lightingBundle, &pStage->bundle[tess.shader->lightingBundle] );
+
+	vk_bind_pipeline( vk.std_pipeline.relief_pipelines[tess.shader->cullType][fog_stage] );
+	vk_bind_index();
+	vk_bind_lighting( tess.shader->lightingStage, tess.shader->lightingBundle );
+	vk_draw_geometry( tess.depthRange, qtrue );
+}
 #endif // USE_PMLIGHT
 
 void ForceAlpha(unsigned char *dstColors, int TR_ForceEntAlpha)
@@ -2507,6 +2549,10 @@ void RB_StageIteratorGeneric( void )
 #ifdef USE_PMLIGHT
 	if (tess.dlightPass) {
 		vk_lighting_pass();
+		return;
+	}
+	if ( tess.reliefPass ) {	// OpenJK-rpmod
+		vk_relief_pass();
 		return;
 	}
 #endif

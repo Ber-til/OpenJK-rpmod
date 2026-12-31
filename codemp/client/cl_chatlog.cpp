@@ -733,8 +733,7 @@ void CL_ChatLog_KeyEvent( int key, qboolean down ) {
 }
 
 void CL_ChatLog_MouseEvent( int dx, int dy ) {
-	cw.cursorX = Com_Clamp( 0, SCREEN_WIDTH, cw.cursorX + dx );
-	cw.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, cw.cursorY + dy );
+	CL_MenuCursor( &cw.cursorX, &cw.cursorY, dx, dy );
 }
 
 void CL_ChatLog_Escape( void ) {

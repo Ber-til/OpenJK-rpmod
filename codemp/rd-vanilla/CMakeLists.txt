@@ -92,6 +92,7 @@ set(MPVanillaRendererRdCommonFiles
 	"${MPDir}/rd-common/tr_image_tga.cpp"
 	"${MPDir}/rd-common/tr_image_png.cpp"
 	"${MPDir}/rd-common/tr_image_async.cpp"
+	"${MPDir}/rd-common/tr_garment.h"
 	"${MPDir}/rd-common/tr_image_async.h"
 	"${MPDir}/rd-common/tr_noise.cpp"
 	"${MPDir}/rd-common/tr_public.h"
@@ -174,4 +175,8 @@ target_link_libraries(${MPVanillaRenderer} ${MPVanillaRendererLibraries})
 if(NOT WIN32)
 	find_package(Threads REQUIRED)
 	target_link_libraries(${MPVanillaRenderer} ${CMAKE_THREAD_LIBS_INIT})
+endif()
+
+if(UseTurboJPEG)
+	add_dependencies(${MPVanillaRenderer} libjpeg-turbo)
 endif()

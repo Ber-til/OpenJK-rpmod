@@ -55,11 +55,15 @@ call :frag rpmod_water_frag_spv glsl\rpmod\water.frag || exit /b 1
 call :frag rpmod_wet_frag_spv glsl\rpmod\wet.frag || exit /b 1
 call :frag rpmod_haze_frag_spv glsl\rpmod\haze.frag || exit /b 1
 call :frag rpmod_sky_frag_spv glsl\rpmod\sky.frag || exit /b 1
+call :frag rpmod_clouds_frag_spv glsl\rpmod\clouds.frag || exit /b 1
 call :frag rpmod_aerial_frag_spv glsl\rpmod\aerial.frag || exit /b 1
 call :frag rpmod_light_relief_frag_spv glsl\light_frag.tmpl -DUSE_RELIEF || exit /b 1
 call :frag rpmod_light_relief_fog_frag_spv glsl\light_frag.tmpl -DUSE_RELIEF -DUSE_FOG || exit /b 1
 call :frag rpmod_light_relief_line_frag_spv glsl\light_frag.tmpl -DUSE_RELIEF -DUSE_LINE || exit /b 1
 call :frag rpmod_light_relief_line_fog_frag_spv glsl\light_frag.tmpl -DUSE_RELIEF -DUSE_LINE -DUSE_FOG || exit /b 1
+call :frag rpmod_relief_frag_spv glsl\rpmod\relief.frag || exit /b 1
+call :frag rpmod_relief_fog_frag_spv glsl\rpmod\relief.frag -DUSE_FOG || exit /b 1
+call :frag rpmod_rim_frag_spv glsl\rpmod\rim.frag || exit /b 1
 call :vert rpmod_ss_dlight_vert_spv glsl\surface_sprite_vert.tmpl -DUSE_DLIGHTS || exit /b 1
 call :vert rpmod_ss_dlight_fog_vert_spv glsl\surface_sprite_vert.tmpl -DUSE_DLIGHTS -DUSE_FOG || exit /b 1
 

@@ -25,13 +25,15 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // field). The panel: the camera (field of view, roll, depth of field, a frame of an aspect to shoot
 // in), the look (the cinematic camera's filters, colour grading, grain, vignette, colour fringes,
 // scanlines). Snap (or Enter) saves a PNG at the window's full size, cut to the frame, in
-// screenshots/. H hides the panel. Depth of field and the look need Vulkan; the camera works with
+// screenshots/. H hides the panel. The Options page has every key, and screenshots without the HUD
+// (cl_screenshotClean) or chat bubbles. The moving keys follow the game's own binds. Depth of field and the look need Vulkan; the camera works with
 // either renderer. The server only sends what's near you, so the camera keeps within reach.
 // An idea from a player's report (C1B3R #46).
 
 #include "client.h"
 #include "qcommon/cm_public.h"
 #include "cl_rpcinematic.h"
+#include "cl_space.h"		// SPK_Norm, SPK_Twin
 
 #define PM_CMD			"photomode"
 #define PM_MAX_DIST		2000.0f		// the camera from the player, at most: further, people aren't sent
@@ -50,6 +52,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define PM_CHAT_REACH	64.0f		// Chat's camera: from your eyes, at most
 #define PM_CHAT_SHOT	"zzchatshot"	// its shot, screenshots/<this>.png, read by Chat then deleted
 #define PM_FRAME_SQUARE	4			// pmFrames' 1:1
+#define PM_BUBBLE_CVAR	"rpc_disableChatBubble"	// RPMod's own setting
 
 // the frames to shoot in: width over height, 0 the screen's own
 static const struct { const char *name; float aspect; } pmFrames[] = {
@@ -89,7 +92,8 @@ static struct {
 
 	// the window
 	qboolean	hidden;					// the panel, H
-	int			page;					// 0 the camera, 1 the look
+	int			page;					// 0 the camera, 1 the look, 2 the options
+	int			setting;				// the action whose key is waited for, -1 none
 	float		cursorX, cursorY;
 	qboolean	click, mouseHeld, looking;
 	float		clickX, clickY;
@@ -100,6 +104,9 @@ static struct {
 	char		message[MAX_STRING_CHARS];
 	int			messageTime;
 	char		thirdPerson[16];		// the player's cg_thirdPerson, put back on closing
+	int			clean;					// a /screenshot without the HUD: as snap, outside photo mode; 0 none
+	char		cleanCmd[MAX_STRING_CHARS];
+	char		bubbles[16];			// the player's PM_BUBBLE_CVAR, put back after the shot; "" not changed
 	qboolean	chat;					// Chat's camera: within reach, square, a click takes it for a message
 	qboolean	chatShot;				// its shot taken: Chat told, not cancelled, on closing
 	int			chatFrame;				// the frame the panel had, put back
@@ -117,8 +124,15 @@ static const float pmBar[4]			= { 0.3f, 0.3f, 0.45f, 1.0f };
 static const float pmShade[4]		= { 0.0f, 0.0f, 0.0f, 0.6f };
 static const float pmLine[4]		= { 1.0f, 1.0f, 1.0f, 0.35f };
 
+static cvar_t *cl_photoNoBubbles, *cl_screenshotClean;
+
 qboolean CL_PhotoMode_Active( void ) {
 	return ph.open;
+}
+
+// a /screenshot without the HUD on its way: nothing over the scene is drawn
+qboolean CL_PhotoMode_CleanShot( void ) {
+	return (qboolean)( ph.clean != 0 );
 }
 
 static void PM_Message( const char *text ) {
@@ -137,6 +151,261 @@ static void PM_ResetLook( void ) {
 static qboolean PM_LookChanged( void ) {
 	return (qboolean)( ph.filter != RC_FI_NONE || ph.saturation != 1.0f || ph.contrast != 1.0f || ph.brightness != 1.0f || ph.warmth != 0.0f
 		|| ph.grain > 0.0f || ph.vignette > 0.0f || ph.aberration > 0.0f || ph.scanlines > 0.0f );
+}
+
+/*
+===============================================================================
+
+The keys: each action's own setting (cl_photoKey<Action>, a few keys with spaces between, "none" for none). One left
+empty follows the game: a moving key the bind walked with, whatever the keyboard's layout; any other
+its usual key, or the next one free
+
+===============================================================================
+*/
+
+typedef enum {
+	PK_FORWARD, PK_BACK, PK_LEFT, PK_RIGHT, PK_UP, PK_DOWN, PK_FAST, PK_SLOW, PK_LOOK, PK_ROLL_LEFT, PK_ROLL_RIGHT, PK_HIDE, PK_SNAP,
+	PK_NUM
+} pmKey_t;
+
+static const struct { const char *cvar, *label, *bind, *def; } pkDefs[PK_NUM] = {
+	{ "cl_photoKeyForward",		"Forward",				"+forward",		"w i UPARROW" },
+	{ "cl_photoKeyBack",		"Back",					"+back",		"s k DOWNARROW" },
+	{ "cl_photoKeyLeft",		"Left",					"+moveleft",	"a j LEFTARROW" },
+	{ "cl_photoKeyRight",		"Right",				"+moveright",	"d l RIGHTARROW" },
+	{ "cl_photoKeyUp",			"Up",					"+moveup",		"SPACE PGUP" },
+	{ "cl_photoKeyDown",		"Down",					"+movedown",	"c PGDN" },
+	{ "cl_photoKeyFast",		"Faster (held)",		NULL,			"SHIFT" },
+	{ "cl_photoKeySlow",		"Slower (held)",		NULL,			"CTRL" },
+	{ "cl_photoKeyLook",		"Look around (held)",	NULL,			"MOUSE2" },
+	{ "cl_photoKeyRollLeft",	"Roll left",			NULL,			"q [ 1" },
+	{ "cl_photoKeyRollRight",	"Roll right",			NULL,			"e ] 3" },
+	{ "cl_photoKeyHide",		"Hide this window",		NULL,			"h F1 F2" },
+	{ "cl_photoKeySnap",		"Snap",					NULL,			"ENTER p F3" },
+};
+
+#define PK_KEYS			4			// an action's keys, at most: binds put over the game's defaults leave those bound too
+
+static struct {
+	cvar_t	*cv[PK_NUM];
+	int		keys[PK_NUM][PK_KEYS];		// SPK_Norm's, -1 none
+} pk;
+
+// keys photo mode keeps for itself: the click, the wheel, Esc
+static qboolean PK_Reserved( int key ) {
+	return (qboolean)( key <= 0 || key >= MAX_KEYS || key == A_MOUSE1 || key == A_MWHEELUP || key == A_MWHEELDOWN || key == A_ESCAPE );
+}
+
+static int PK_Action( int key ) {
+	key = SPK_Norm( key );
+	for ( int a = 0; a < PK_NUM && key > 0; a++ ) {
+		for ( int i = 0; i < PK_KEYS; i++ ) {
+			if ( pk.keys[a][i] == key )
+				return a;
+		}
+	}
+	return -1;
+}
+
+static qboolean PK_Held( int a ) {
+	for ( int i = 0; i < PK_KEYS; i++ ) {
+		const int key = pk.keys[a][i], twin = key > 0 ? SPK_Twin( key ) : -1;
+
+		if ( key > 0 && ( ph.held[key] || ( twin > 0 && ph.held[twin] ) ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+// the free keys among those named, up to max
+static void PK_Take( int a, const char *names, int max ) {
+	char buf[MAX_CVAR_VALUE_STRING], *p = buf;
+	int n = 0;
+
+	Q_strncpyz( buf, names, sizeof( buf ) );
+	while ( n < max ) {
+		char *word;
+		int key;
+
+		while ( *p == ' ' )
+			p++;
+		if ( !*p )
+			return;
+		word = p;
+		while ( *p && *p != ' ' )
+			p++;
+		if ( *p )
+			*p++ = '\0';
+		key = SPK_Norm( Key_StringToKeynum( word ) );
+		if ( !PK_Reserved( key ) && PK_Action( key ) < 0 )
+			pk.keys[a][n++] = key;
+	}
+}
+
+static void PK_TakeBinds( int a ) {
+	const char *bind = pkDefs[a].bind;
+	const int len = strlen( bind );
+	int n = 0;
+
+	for ( int i = 1; i < MAX_KEYS && n < PK_KEYS; i++ ) {
+		const char *b = Key_GetBinding( i );
+		const int key = SPK_Norm( i );
+
+		if ( !VALIDSTRING( b ) || Q_stricmpn( b, bind, len ) || ( b[len] && b[len] != ' ' && b[len] != ';' ) )
+			continue;
+		if ( !PK_Reserved( key ) && PK_Action( key ) < 0 )
+			pk.keys[a][n++] = key;
+	}
+}
+
+// which key does what now: those set, then looking and the speeds, the moving keys, then the rest
+// with what's free, so a bind walked with wins over a letter only photo mode uses
+static void PK_Resolve( void ) {
+	static const int order[PK_NUM] = { PK_LOOK, PK_FAST, PK_SLOW, PK_FORWARD, PK_BACK, PK_LEFT, PK_RIGHT, PK_UP, PK_DOWN,
+		PK_ROLL_LEFT, PK_ROLL_RIGHT, PK_HIDE, PK_SNAP };
+
+	memset( pk.keys, -1, sizeof( pk.keys ) );
+	for ( int a = 0; a < PK_NUM; a++ ) {
+		if ( pk.cv[a]->string[0] )
+			PK_Take( a, pk.cv[a]->string, PK_KEYS );
+	}
+	for ( int i = 0; i < PK_NUM; i++ ) {
+		const int a = order[i];
+
+		// every bind before any letter stands in for a missing one
+		if ( i == 3 ) {
+			for ( int m = PK_FORWARD; m <= PK_DOWN; m++ ) {
+				if ( !pk.cv[m]->string[0] )
+					PK_TakeBinds( m );
+			}
+		}
+		if ( !pk.cv[a]->string[0] && pk.keys[a][0] < 0 )
+			PK_Take( a, pkDefs[a].def, 1 );
+	}
+	// the keypad's Enter too, unless it's something else's
+	if ( pk.keys[PK_SNAP][0] == A_ENTER && pk.keys[PK_SNAP][1] < 0 && PK_Action( A_KP_ENTER ) < 0 )
+		pk.keys[PK_SNAP][1] = A_KP_ENTER;
+}
+
+static const char *PK_KeyName( int a ) {
+	return pk.keys[a][0] > 0 ? Key_KeynumToString( pk.keys[a][0] ) : "none";
+}
+
+// for its row: both keys, a sign in quotes to be seen
+static const char *PK_RowName( int a ) {
+	static char out[64];
+
+	out[0] = '\0';
+	for ( int i = 0; i < PK_KEYS && pk.keys[a][i] > 0; i++ ) {
+		const char *name = Key_KeynumToString( pk.keys[a][i] );
+		const qboolean sign = (qboolean)( name[0] && !name[1] && !Q_isalpha( name[0] ) && !( name[0] >= '0' && name[0] <= '9' ) );
+
+		Q_strcat( out, sizeof( out ), va( "%s%s%s%s", i ? " or " : "", sign ? "' " : "", name, sign ? " '" : "" ) );
+	}
+	return out[0] ? out : "none";
+}
+
+// "WASD", or ",AOE" with another layout; "UPARROW, ..." names in full
+static const char *PK_MoveNames( void ) {
+	static const int moves[4] = { PK_FORWARD, PK_LEFT, PK_BACK, PK_RIGHT };
+	static char out[128];
+	qboolean single = qtrue;
+
+	for ( int i = 0; i < 4; i++ ) {
+		if ( strlen( PK_KeyName( moves[i] ) ) != 1 )
+			single = qfalse;
+	}
+	out[0] = '\0';
+	for ( int i = 0; i < 4; i++ )
+		Q_strcat( out, sizeof( out ), va( "%s%s", i && !single ? ", " : "", PK_KeyName( moves[i] ) ) );
+	return out;
+}
+
+// the key pressed for the action waited for; another that was set to it goes back to its own
+static void PK_Set( int a, int key ) {
+	key = SPK_Norm( key );
+
+	const int had = PK_Action( key );
+
+	if ( had >= 0 && had != a && pk.cv[had]->string[0] )
+		Cvar_Set( pkDefs[had].cvar, "" );
+	Cvar_Set( pkDefs[a].cvar, Key_KeynumToString( key ) );
+	PK_Resolve();
+	PM_Message( va( "%s: %s", pkDefs[a].label, PK_KeyName( a ) ) );
+}
+
+/*
+===============================================================================
+
+Screenshots without chat bubbles or the HUD
+
+===============================================================================
+*/
+
+static void PM_HideBubbles( void ) {
+	const char *now = Cvar_VariableString( PM_BUBBLE_CVAR );
+
+	// not RPMod's game: nothing to turn off
+	if ( ph.bubbles[0] || !now[0] || atoi( now ) )
+		return;
+	Q_strncpyz( ph.bubbles, now, sizeof( ph.bubbles ) );
+	Cvar_Set( PM_BUBBLE_CVAR, "1" );
+}
+
+static void PM_RestoreBubbles( void ) {
+	if ( ph.bubbles[0] )
+		Cvar_Set( PM_BUBBLE_CVAR, ph.bubbles );
+	ph.bubbles[0] = '\0';
+}
+
+// the renderer's screenshot commands, run through here
+static struct {
+	const char	*name;
+	xcommand_t	function;
+} pmShots[] = { { "screenshot", NULL }, { "screenshot_png", NULL }, { "screenshot_tga", NULL } };
+
+static void PM_Shot_f( void ) {
+	const char *arg = Cmd_Argv( 1 );
+
+	// a window or menu open is what's being shown: as it is
+	if ( cl_screenshotClean && cl_screenshotClean->integer && !ph.open && cls.state == CA_ACTIVE && cls.cgameStarted
+		&& !( Key_GetCatcher() & ~( KEYCATCH_CONSOLE | KEYCATCH_MESSAGE ) ) && ph.clean <= PM_SNAP_FRAMES
+		&& Q_stricmp( arg, "levelshot" ) && Q_stricmp( arg, "silent" ) ) {
+		if ( ph.clean )
+			return;		// one on its way
+		Q_strncpyz( ph.cleanCmd, Cmd_Cmd(), sizeof( ph.cleanCmd ) );
+		PM_HideBubbles();
+		ph.clean = 1;
+		return;
+	}
+	for ( size_t i = 0; i < ARRAY_LEN( pmShots ); i++ ) {
+		if ( !Q_stricmp( Cmd_Argv( 0 ), pmShots[i].name ) && pmShots[i].function )
+			pmShots[i].function();
+	}
+}
+
+// a command the renderer adds: its screenshots' kept, ours in their place
+xcommand_t CL_PhotoMode_ShotCommand( const char *name, xcommand_t function ) {
+	for ( size_t i = 0; i < ARRAY_LEN( pmShots ); i++ ) {
+		if ( function && !Q_stricmp( name, pmShots[i].name ) ) {
+			pmShots[i].function = function;
+			return PM_Shot_f;
+		}
+	}
+	return function;
+}
+
+// a few frames drawn without anything over the scene, as photo mode's own shot
+static void PM_CleanFrame( void ) {
+	if ( ph.clean < PM_SNAP_FRAMES ) {
+		ph.clean++;
+	} else if ( ph.clean == PM_SNAP_FRAMES ) {
+		ph.clean = PM_SNAP_FRAMES + 1;
+		Cbuf_ExecuteText( EXEC_NOW, va( "%s\n", ph.cleanCmd ) );
+	} else {
+		ph.clean = 0;
+		PM_RestoreBubbles();
+	}
 }
 
 /*
@@ -204,20 +473,27 @@ static void PM_Open( void ) {
 	ph.cursorY = SCREEN_HEIGHT * 0.5f;
 	ph.click = ph.mouseHeld = ph.looking = qfalse;
 	ph.drag = NULL;
-	ph.snap = 0;
+	ph.snap = ph.clean = 0;
+	PM_RestoreBubbles();
 	ph.hidden = qfalse;
+	ph.setting = -1;
+	PK_Resolve();
 	// your own character in the picture
 	Q_strncpyz( ph.thirdPerson, Cvar_VariableString( "cg_thirdPerson" ), sizeof( ph.thirdPerson ) );
 	Cvar_Set( "cg_thirdPerson", "1" );
 	ph.open = qtrue;
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_PHOTOMODE );
-	PM_Message( "Right mouse: look; WASD: fly; click the scene to focus" );
+	PM_Message( va( "%s: look; %s: fly; click the scene to focus", PK_KeyName( PK_LOOK ), PK_MoveNames() ) );
 }
 
 static void PM_Close( void ) {
+	// a shot under way too, when the game's left
+	ph.clean = 0;
+	PM_RestoreBubbles();
 	if ( !ph.open )
 		return;
 	ph.open = qfalse;
+	ph.setting = -1;
 	if ( ph.chat ) {
 		ph.chat = qfalse;
 		ph.frame = ph.chatFrame;
@@ -255,7 +531,6 @@ qboolean CL_PhotoMode_OpenForChat( void ) {
 	ph.ang[ROLL] = 0.0f;
 	ph.roll = 0.0f;
 	ph.fov = 80.0f;
-	PM_Message( "Mouse: look; WASD, Space, C: move, within reach; click: take it; Esc: back" );
 	return qtrue;
 }
 
@@ -275,22 +550,23 @@ void CL_PhotoMode_Frame( void ) {
 
 	AngleVectors( ph.ang, forward, right, NULL );
 	VectorClear( move );
-	if ( ph.held['w'] || ph.held['W'] )	VectorAdd( move, forward, move );
-	if ( ph.held['s'] || ph.held['S'] )	VectorSubtract( move, forward, move );
-	if ( ph.held['d'] || ph.held['D'] )	VectorAdd( move, right, move );
-	if ( ph.held['a'] || ph.held['A'] )	VectorSubtract( move, right, move );
-	if ( ph.held[A_SPACE] )				move[2] += 1.0f;
-	if ( ph.held['c'] || ph.held['C'] )	move[2] -= 1.0f;
+	PK_Resolve();
+	if ( PK_Held( PK_FORWARD ) )	VectorAdd( move, forward, move );
+	if ( PK_Held( PK_BACK ) )		VectorSubtract( move, forward, move );
+	if ( PK_Held( PK_RIGHT ) )		VectorAdd( move, right, move );
+	if ( PK_Held( PK_LEFT ) )		VectorSubtract( move, right, move );
+	if ( PK_Held( PK_UP ) )			move[2] += 1.0f;
+	if ( PK_Held( PK_DOWN ) )		move[2] -= 1.0f;
 	speed = PM_SPEED;
-	if ( ph.held[A_SHIFT] || ph.held[A_SHIFT2] )
+	if ( PK_Held( PK_FAST ) )
 		speed *= 3.0f;
-	if ( ph.held[A_CTRL] || ph.held[A_CTRL2] )
+	if ( PK_Held( PK_SLOW ) )
 		speed *= 0.2f;
 	if ( VectorNormalize( move ) > 0.0f )
 		VectorMA( ph.org, speed * dt, move, ph.org );
-	if ( ph.held['q'] || ph.held['Q'] )
+	if ( PK_Held( PK_ROLL_LEFT ) )
 		ph.roll = Com_Clamp( -90.0f, 90.0f, ph.roll - 45.0f * dt );
-	if ( ph.held['e'] || ph.held['E'] )
+	if ( PK_Held( PK_ROLL_RIGHT ) )
 		ph.roll = Com_Clamp( -90.0f, 90.0f, ph.roll + 45.0f * dt );
 
 	// within reach of the player: further, the server doesn't send who's there
@@ -397,7 +673,7 @@ qboolean CL_PhotoMode_Camera( vec3_t origin, vec3_t angles ) {
 
 // the cgame's 2D (the HUD, chat, the crosshair) hidden
 qboolean CL_PhotoMode_Hide2D( void ) {
-	return ph.open;
+	return (qboolean)( ph.open || ph.clean );
 }
 
 // where the cursor points into the scene
@@ -629,6 +905,8 @@ static void PM_DrawFrame( void ) {
 static void PM_Snap( void ) {
 	qtime_t t;
 
+	if ( cl_photoNoBubbles->integer )
+		PM_HideBubbles();
 	if ( ph.chat ) {
 		Q_strncpyz( ph.snapName, PM_CHAT_SHOT, sizeof( ph.snapName ) );
 		FS_HomeRemove( "screenshots/" PM_CHAT_SHOT ".png" );
@@ -667,7 +945,8 @@ static float PM_DrawCameraPage( float y ) {
 	y += PM_ROW;
 	PM_Slider( y, "Zoom (FOV)", &ph.fov, 10.0f, 130.0f, 1.0f, "%.0f", qtrue );
 	y += PM_ROW;
-	PM_Slider( y, "Roll (Q, E)", &ph.roll, -90.0f, 90.0f, 1.0f, "%.0f", qtrue );
+	PM_Slider( y, strlen( PK_KeyName( PK_ROLL_LEFT ) ) == 1 && strlen( PK_KeyName( PK_ROLL_RIGHT ) ) == 1
+		? va( "Roll (%s, %s)", PK_KeyName( PK_ROLL_LEFT ), PK_KeyName( PK_ROLL_RIGHT ) ) : "Roll", &ph.roll, -90.0f, 90.0f, 1.0f, "%.0f", qtrue );
 	y += PM_ROW;
 	if ( PM_Button( PM_IN, y, PM_IW, "Back to my view", qfalse, qtrue ) )
 		PM_FromPlayer();
@@ -755,12 +1034,48 @@ static float PM_DrawLookPage( float y ) {
 	return y + PM_ROW;
 }
 
+// the keys, a click then the key wanted; and the screenshots
+static float PM_DrawOptionsPage( float y ) {
+	const float keyW = 84.0f, row = PM_CTRL_H + 1.0f;
+
+	PM_Heading( y, "Keys: click one, then press it" );
+	y += PM_ROW;
+	for ( int a = 0; a < PK_NUM; a++ ) {
+		PM_Text( PM_IN, y + 1, PM_IW - keyW - 4, pkDefs[a].label, ph.setting == a ? pmOrange : pmDim, qfalse );
+		if ( PM_Button( PM_IN + PM_IW - keyW, y, keyW, ph.setting == a ? "press a key" : PK_RowName( a ), (qboolean)( ph.setting == a ), qtrue ) ) {
+			ph.setting = ph.setting == a ? -1 : a;
+			if ( ph.setting >= 0 )
+				PM_Message( "Del: no key; Esc: as it was" );
+		}
+		y += row;
+	}
+	if ( PM_Button( PM_IN, y + 1, PM_IW, "Defaults (moving as in the game)", qfalse, qtrue ) ) {
+		for ( int a = 0; a < PK_NUM; a++ )
+			Cvar_Set( pkDefs[a].cvar, "" );
+		ph.setting = -1;
+		PK_Resolve();
+	}
+	y += PM_ROW + 5;
+
+	PM_Heading( y, "Screenshots" );
+	y += PM_ROW;
+	if ( PM_Button( PM_IN, y, PM_IW, va( "Snap without chat bubbles: %s", cl_photoNoBubbles->integer ? "On" : "Off" ), (qboolean)( cl_photoNoBubbles->integer != 0 ), qtrue ) )
+		Cvar_SetValue( "cl_photoNoBubbles", !cl_photoNoBubbles->integer );
+	y += row;
+	if ( PM_Button( PM_IN, y, PM_IW, va( "/screenshot without the HUD too: %s", cl_screenshotClean->integer ? "On" : "Off" ), (qboolean)( cl_screenshotClean->integer != 0 ), qtrue ) )
+		Cvar_SetValue( "cl_screenshotClean", !cl_screenshotClean->integer );
+	return y + row;
+}
+
 void CL_PhotoMode_Draw( void ) {
-	const float half = ( PM_IW - 4 ) * 0.5f;
+	const float third = ( PM_IW - 8 ) / 3.0f;
 	float y;
 
-	if ( !ph.open )
+	if ( !ph.open ) {
+		if ( ph.clean )
+			PM_CleanFrame();
 		return;
+	}
 	// the shot: this frame drawn without any of ours
 	// a few frames without them: OpenGL reads the picture at once, from a buffer a frame or two old;
 	// Vulkan at the frame's end. The shot's taken on the last
@@ -774,6 +1089,7 @@ void CL_PhotoMode_Draw( void ) {
 	}
 	if ( ph.snap > PM_SNAP_FRAMES ) {
 		ph.snap = 0;
+		PM_RestoreBubbles();
 		// Chat's: handed to it (the file may be written at this frame's end), the camera closed
 		if ( ph.chat ) {
 			ph.chatShot = qtrue;
@@ -795,7 +1111,7 @@ void CL_PhotoMode_Draw( void ) {
 		PM_Fill( x0 * SCREEN_WIDTH, y0 * SCREEN_HEIGHT, 1, ( y1 - y0 ) * SCREEN_HEIGHT, pmLine );
 		PM_Fill( x1 * SCREEN_WIDTH - 1, y0 * SCREEN_HEIGHT, 1, ( y1 - y0 ) * SCREEN_HEIGHT, pmLine );
 		PM_Text( x0 * SCREEN_WIDTH, y1 * SCREEN_HEIGHT - 18, ( x1 - x0 ) * SCREEN_WIDTH,
-			"Click: take the picture   Mouse: look   WASD: move   Esc: back", pmWhite, qtrue );
+			va( "Click: take the picture   Mouse: look   %s: move   Esc: back", PK_MoveNames() ), pmWhite, qtrue );
 		ph.click = qfalse;
 		ph.wheel = 0;
 		return;
@@ -808,24 +1124,32 @@ void CL_PhotoMode_Draw( void ) {
 			return;
 		}
 		y = PM_Y + 28;
-		if ( PM_Button( PM_IN, y, half, "Camera", (qboolean)( ph.page == 0 ), qtrue ) )
-			ph.page = 0;
-		if ( PM_Button( PM_IN + half + 4, y, half, "Look", (qboolean)( ph.page == 1 ), qtrue ) )
-			ph.page = 1;
+		{
+			static const char *pages[3] = { "Camera", "Look", "Options" };
+
+			for ( int i = 0; i < 3; i++ ) {
+				if ( PM_Button( PM_IN + i * ( third + 4 ), y, third, pages[i], (qboolean)( ph.page == i ), qtrue ) ) {
+					ph.page = i;
+					ph.setting = -1;
+				}
+			}
+		}
 		y += PM_ROW + 6;
 		if ( ph.page == 0 )
 			PM_DrawCameraPage( y );
-		else
+		else if ( ph.page == 1 )
 			PM_DrawLookPage( y );
+		else
+			PM_DrawOptionsPage( y );
 
 		y = PM_Y + PM_H - 40;
-		if ( PM_Button( PM_IN, y, PM_IW, "Snap (Enter)", qfalse, (qboolean)( ph.snap == 0 ) ) )
+		if ( PM_Button( PM_IN, y, PM_IW, va( "Snap (%s)", PK_KeyName( PK_SNAP ) ), qfalse, (qboolean)( ph.snap == 0 ) ) )
 			PM_Snap();
 		y += PM_ROW + 2;
 		if ( ph.message[0] && cls.realtime - ph.messageTime < PM_MESSAGE_MS )
 			PM_Text( PM_IN, y, PM_IW, ph.message, pmWhite, qfalse );
 		else
-			PM_Text( PM_IN, y, PM_IW, "H hides this; right mouse looks, WASD flies", pmDim, qfalse );
+			PM_Text( PM_IN, y, PM_IW, va( "%s hides this; %s looks, %s flies", PK_KeyName( PK_HIDE ), PK_KeyName( PK_LOOK ), PK_MoveNames() ), pmDim, qfalse );
 	}
 
 	// a click left over is on the scene: focus there
@@ -842,13 +1166,34 @@ void CL_PhotoMode_Draw( void ) {
 }
 
 void CL_PhotoMode_KeyEvent( int key, qboolean down ) {
+	int action;
+
 	if ( key >= 0 && key < MAX_KEYS )
 		ph.held[key] = down;
 	if ( !ph.open )
 		return;
+	// the Options page's, waited for
+	if ( ph.setting >= 0 && down && key != A_MOUSE1 ) {
+		const int a = ph.setting;
+
+		ph.held[key] = qfalse;
+		if ( key == A_DELETE ) {
+			Cvar_Set( pkDefs[a].cvar, "none" );
+			PK_Resolve();
+			PM_Message( va( "%s: no key", pkDefs[a].label ) );
+		} else if ( PK_Reserved( key ) ) {
+			PM_Message( "The wheel is for zooming" );
+			return;
+		} else {
+			PK_Set( a, key );
+		}
+		ph.setting = -1;
+		return;
+	}
+	action = PK_Action( key );
 	// Chat's camera: a click or Enter takes it
 	if ( ph.chat ) {
-		if ( down && ( key == A_MOUSE1 || key == A_ENTER || key == A_KP_ENTER ) && ph.snap == 0 )
+		if ( down && ( key == A_MOUSE1 || key == A_ENTER || key == A_KP_ENTER || action == PK_SNAP ) && ph.snap == 0 )
 			PM_Snap();
 		return;
 	}
@@ -861,7 +1206,7 @@ void CL_PhotoMode_KeyEvent( int key, qboolean down ) {
 		}
 		return;
 	}
-	if ( key == A_MOUSE2 ) {
+	if ( action == PK_LOOK ) {
 		ph.looking = down;
 		return;
 	}
@@ -877,15 +1222,16 @@ void CL_PhotoMode_KeyEvent( int key, qboolean down ) {
 			ph.fov = Com_Clamp( 10.0f, 130.0f, ph.fov + step * 3.0f );
 		return;
 	}
-	if ( key == 'h' || key == 'H' ) {
+	if ( action == PK_HIDE ) {
 		ph.hidden = (qboolean)!ph.hidden;
 		return;
 	}
-	if ( ( key == A_ENTER || key == A_KP_ENTER ) && ph.snap == 0 ) {
-		PM_Snap();
+	if ( action == PK_SNAP ) {
+		if ( ph.snap == 0 )
+			PM_Snap();
 		return;
 	}
-	{
+	if ( action < 0 ) {
 		const char *binding = Key_GetBinding( key );
 
 		if ( VALIDSTRING( binding ) && !Q_stricmp( binding, PM_CMD ) )
@@ -902,11 +1248,14 @@ void CL_PhotoMode_MouseEvent( int dx, int dy ) {
 		ph.ang[PITCH] = Com_Clamp( -89.0f, 89.0f, ph.ang[PITCH] + Cvar_VariableValue( "m_pitch" ) * dy * sens );
 		return;
 	}
-	ph.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ph.cursorX + dx );
-	ph.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ph.cursorY + dy );
+	CL_MenuCursor( &ph.cursorX, &ph.cursorY, dx, dy );
 }
 
 void CL_PhotoMode_Escape( void ) {
+	if ( ph.setting >= 0 ) {
+		ph.setting = -1;
+		return;
+	}
 	PM_Close();
 }
 
@@ -954,6 +1303,12 @@ void CL_PhotoMode_Init( void ) {
 	ph.focus = 256.0f;
 	ph.range = RC_DOF_RANGE;
 	ph.blur = RC_DOF_BLUR;
+	ph.setting = -1;
+	for ( int a = 0; a < PK_NUM; a++ )
+		pk.cv[a] = Cvar_Get( pkDefs[a].cvar, "", CVAR_ARCHIVE_ND, va( "Photo mode: the key for %s, none for no key; empty: %s", pkDefs[a].label,
+			pkDefs[a].bind ? "the one the game's bound to" : "its usual one" ) );
+	cl_photoNoBubbles = Cvar_Get( "cl_photoNoBubbles", "1", CVAR_ARCHIVE_ND, "Photo mode: chat bubbles are hidden in the pictures (RPMod's " PM_BUBBLE_CVAR ", put back after)" );
+	cl_screenshotClean = Cvar_Get( "cl_screenshotClean", "0", CVAR_ARCHIVE_ND, "/screenshot, _png and _tga without the HUD, chat and chat bubbles, unless a window or menu is open" );
 	Cmd_AddCommand( PM_CMD, PM_Cmd_f, "Photo mode: a free camera to take pictures, the HUD hidden, with depth of field, filters and a frame (photomode snap takes one)" );
 }
 

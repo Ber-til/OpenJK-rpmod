@@ -1335,11 +1335,14 @@ qboolean CL_EntityDrawn( int num ) {
 }
 
 // whose body a model drawn there is: of everyone drawn (players, NPCs, the one the view is of),
-// the nearest within near; -1 no one's. Two standing close each keep their own body
+// the nearest within near; -1 no one's. Two standing close each keep their own body; one nearest a
+// cinematic's extra is no one's here (CL_Extras_OwnerOf knows whose)
 int CL_BodyOwner( const vec3_t at, float near ) {
+	int extras[CL_MAX_EXTRAS];
+	vec3_t org, extraOrgs[CL_MAX_EXTRAS];
+	const int numExtras = CL_Extras_Bodies( extras, extraOrgs, CL_MAX_EXTRAS );
 	float best = near;
 	int who = -1;
-	vec3_t org;
 
 	if ( CL_EntityDrawn( cl.snap.ps.clientNum ) && Distance( cl.snap.ps.origin, at ) < best ) {
 		best = Distance( cl.snap.ps.origin, at );
@@ -1354,6 +1357,12 @@ int CL_BodyOwner( const vec3_t at, float near ) {
 		if ( Distance( org, at ) < best ) {
 			best = Distance( org, at );
 			who = es->number;
+		}
+	}
+	for ( int i = 0; i < numExtras; i++ ) {
+		if ( Distance( extraOrgs[i], at ) < best ) {
+			best = Distance( extraOrgs[i], at );
+			who = -1;
 		}
 	}
 	return who;
@@ -1422,6 +1431,7 @@ static void RC_SetFrame( CGhoul2Info_v &g2, float frame, int last ) {
 // a model on its way to the renderer: if it's one of those playing an animation, on its frame
 static void RC_AnimateModel( const refEntity_t *ent ) {
 	CGhoul2Info_v &g2 = *(CGhoul2Info_v *)ent->ghoul2;
+	const int extra = CL_Extras_OwnerOf( ent->ghoul2 );
 	const rcPlaying_t *pick = NULL;
 	const rcAnimDef_t *def;
 	float best = RC_ANIM_NEAR, frame;
@@ -1436,6 +1446,9 @@ static void RC_AnimateModel( const refEntity_t *ent ) {
 
 		if ( !p->active || cls.realtime < p->start || !RC_EntityOrigin( p->num, org ) )
 			continue;
+		// an extra's model takes its own animations and no one else's
+		if ( extra >= 0 ? p->num != extra : (int)CL_Extras_IsNum( p->num ) )
+			continue;
 		// on the same one: the editor's first, it's what's being made, then the latest
 		if ( pick && pick->num == p->num ) {
 			if ( ( p->editor && !pick->editor ) || ( p->editor == pick->editor && p->start > pick->start ) )
@@ -1448,7 +1461,7 @@ static void RC_AnimateModel( const refEntity_t *ent ) {
 		}
 	}
 	// only on its own body: someone else standing nearer this one keeps theirs
-	if ( !pick || CL_BodyOwner( ent->origin, RC_ANIM_NEAR ) != pick->num )
+	if ( !pick || ( extra < 0 && CL_BodyOwner( ent->origin, RC_ANIM_NEAR ) != pick->num ) )
 		return;
 	gla = re->G2API_GetGLAName( g2, 0 );
 	if ( !gla || !gla[0] )

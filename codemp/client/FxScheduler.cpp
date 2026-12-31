@@ -409,6 +409,31 @@ struct primitiveType_s { const char *name; EPrimType type; } primitiveTypes[] = 
 };
 static const size_t numPrimitiveTypes = ARRAY_LEN( primitiveTypes );
 
+// OpenJK-rpmod: maps' waterfalls are often effects (their files' names have "waterfall" in them): smoke
+// puffs, pure white, added up till they glow. With Vulkan's water (r_water) their falling streaks are drawn
+// as strands of water and their puffs as mist, both see-through and lit by the place they're in
+// (rpmod_water.shader; the renderer's RB_LightSmoke). Four of the strands' textures, so that they don't
+// repeat; registered with the effect, so again on every map
+static qhandle_t FX_WaterfallShader( const char *file, EPrimType type )
+{
+	static int next = 0;
+
+	if ( !file || !Q_stristr( file, "waterfall" ) )
+		return 0;
+	if ( type == Tail )
+		return theFxHelper.RegisterShader( va( "rpmod/waterfall%d", 1 + ( next++ & 3 ) ) );
+	return type == Particle ? theFxHelper.RegisterShader( "rpmod/watermist" ) : 0;
+}
+
+static bool FX_WaterfallsOn( void )
+{
+	const char *renderer = Cvar_VariableString( "cl_renderer" );
+
+	// the OpenGL ones have no such water, though its setting may be there from Vulkan
+	return Cvar_VariableIntegerValue( "r_water" ) && Cvar_VariableIntegerValue( "r_fbo" )
+		&& Q_stricmp( renderer, "rd-vanilla" ) && Q_stricmp( renderer, "rd-rend2" );
+}
+
 int CFxScheduler::ParseEffect( const char *file, CGPGroup *base )
 {
 	CGPGroup			*primitiveGroup;
@@ -459,6 +484,7 @@ int CFxScheduler::ParseEffect( const char *file, CGPGroup *base )
 
 			prim->mType = type;
 			prim->ParsePrimitive( primitiveGroup );
+			prim->mWaterfall = FX_WaterfallShader( file, type );
 
 			// Add our primitive template to the effect list
 			AddPrimitiveToEffect( effect, prim );
@@ -1535,6 +1561,17 @@ void CFxScheduler::CreateEffect( CPrimitiveTemplate *fx, const vec3_t origin, ma
 		GetRGB_Colors( fx, sRGB, eRGB );
 	}
 
+	// OpenJK-rpmod: a waterfall's streaks and puffs as water (FX_WaterfallShader)
+	const bool waterfall = fx->mWaterfall && FX_WaterfallsOn();
+	const float waterWide = waterfall ? sc * 0.7f : sc, waterLong = waterfall ? sc * 2.2f : sc;
+
+	if ( waterfall )
+	{
+		flags |= FX_USE_ALPHA;
+		VectorSet( sRGB, 1.0f, 1.0f, 1.0f );
+		VectorSet( eRGB, 1.0f, 1.0f, 1.0f );
+	}
+
 	// Now create the appropriate effect entity
 	//------------------------
 	switch( fx->mType )
@@ -1550,7 +1587,7 @@ void CFxScheduler::CreateEffect( CPrimitiveTemplate *fx, const vec3_t origin, ma
 						fx->mRotation.GetVal(), fx->mRotationDelta.GetVal(),
 						fx->mMin, fx->mMax, fx->mElasticity.GetVal(),
 						fx->mDeathFxHandles.GetHandle(), fx->mImpactFxHandles.GetHandle(),
-						fx->mLife.GetVal(), MineMedia( fx->mMediaHandles.GetHandle() ), flags, fx->mMatImpactFX, fxParm,
+						fx->mLife.GetVal(), waterfall ? fx->mWaterfall : MineMedia( fx->mMediaHandles.GetHandle() ), flags, fx->mMatImpactFX, fxParm,
 						ghoul2, entNum, modelNum, boltNum );
 		break;
 
@@ -1571,13 +1608,13 @@ void CFxScheduler::CreateEffect( CPrimitiveTemplate *fx, const vec3_t origin, ma
 	//---------
 
 		FX_AddTail( org, vel, accel,
-						fx->mSizeStart.GetVal() * sc, fx->mSizeEnd.GetVal() * sc, fx->mSizeParm.GetVal(),
-						fx->mLengthStart.GetVal() * sc, fx->mLengthEnd.GetVal() * sc, fx->mLengthParm.GetVal(),
+						fx->mSizeStart.GetVal() * waterWide, fx->mSizeEnd.GetVal() * waterWide, fx->mSizeParm.GetVal(),
+						fx->mLengthStart.GetVal() * waterLong, fx->mLengthEnd.GetVal() * waterLong, fx->mLengthParm.GetVal(),
 						fx->mAlphaStart.GetVal(), fx->mAlphaEnd.GetVal(), fx->mAlphaParm.GetVal(),
 						sRGB, eRGB, fx->mRGBParm.GetVal(),
 						fx->mMin, fx->mMax, fx->mElasticity.GetVal(),
 						fx->mDeathFxHandles.GetHandle(), fx->mImpactFxHandles.GetHandle(),
-						fx->mLife.GetVal(), MineMedia( fx->mMediaHandles.GetHandle() ), flags, fx->mMatImpactFX, fxParm,
+						fx->mLife.GetVal(), waterfall ? fx->mWaterfall : MineMedia( fx->mMediaHandles.GetHandle() ), flags, fx->mMatImpactFX, fxParm,
 						ghoul2, entNum, modelNum, boltNum);
 		break;
 

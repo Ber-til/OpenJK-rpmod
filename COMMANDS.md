@@ -130,6 +130,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/storyteller continue` goes on past a "wait for me" step (bind it to a key)
 - `/storyteller stop` stops playing
 - `/storyteller save <name>` saves the story; `/storyteller load <name>` loads one; `/storyteller list` lists them
+- `/storyteller share <name> [player]` offers a saved story to a player here, by name or number, or without one to those you tick; `/storyteller offers` shows the stories offered to you
 - `/storyteller open <name>` opens a saved story in a tab of its own
 - `/storyteller markers [on|off]` draws where the armed stories wait, on your screen
 - `/storyteller arm <name> [again|<times>]` arms a saved story: it plays when its first step is set off, once, every time with `again`, or that many times
@@ -150,7 +151,8 @@ The console commands, keys and settings this client adds. What each feature does
 
 - `/cinematicmanager [name]` opens the manager, on that cinematic or a new one by that name
 - `/cinematicmanager send <name> [to <client>]` plays a saved one for everyone, or for that player alone (its server side driven from your game, not shown on it); `/cinematicmanager play <name>` on your screen only, to try it
-- `/cinematicmanager video <name>` plays a saved one on your screen and records it to `videos/<name>-001.avi` in the game folder, at `cl_aviFrameRate` frames a second (25 unless you set it)
+- `/cinematicmanager video <name>` plays a saved one on your screen and records it to `videos/<name>-001.mp4` in the game folder, with sound, at `cl_videoFps` pictures a second (60 unless you set it)
+- `/video [name]` records what you see, on a server or in a demo, to `videos/<name>.mp4`, until `/stopvideo`; `cl_videoFormat avi` makes AVIs as before (cinematics and demos only)
 - `/cinematicmanager stop` stops it on your screen, `/cinematicmanager stop all` for everyone
 - In the manager: **Ctrl+Z** undoes, **Ctrl+Y** (or Ctrl+Shift+Z) redoes, **Ctrl+C** copies what's picked, **Ctrl+V** pastes it at the moment picked
 - `/cincam play <shot>` plays a camera shot made before the manager
@@ -176,8 +178,11 @@ The console commands, keys and settings this client adds. What each feature does
 - `/mapedit save [name]` keeps the edits in the layout loaded, or as a layout of that name
 - `/mapedit load <name>` loads a layout in place of the edits shown
 - `/mapedit layouts` lists the layouts kept for this map
-- `/mapedit clear` takes away the edits shown
-- `/mapedit share` sends your edits to everyone on the map with this client; `/mapedit unshare` takes them back
+- `/mapedit clear` takes away your own edits on your screen
+- `/mapedit share` shows your edits to everyone on the map with this client, under the layout's name; `/mapedit unshare` takes away all of yours
+- `/mapedit shared` lists what everyone's sharing on the map, with numbers
+- `/mapedit edit <number>` puts one of yours in the editor to change it, or a copy of someone else's in your edits
+- `/mapedit remove <number>` takes one away from everyone: yours, or one whose owner has your admin rank or a lower one
 - `/mapedit on | off` shows the edits outside the editor too, or not
 - `/mapedit brush add <box|wedge|cylinder|stairs>` puts a brush of your own at the crosshair, with the texture it's on
 - `/mapedit brush edit` makes the map's brush at the crosshair one of yours, to reshape and retexture
@@ -186,7 +191,8 @@ The console commands, keys and settings this client adds. What each feature does
 ## Map Editor keys
 
 - `Hold right mouse` look and fly; `WASD, Space, C` move (Shift fast, Ctrl slow); `wheel` zooms while flying
-- `Left click` pick, a map prop too
+- `Left click` pick, a map prop too; `Shift+click` pick more, or take one off (on a brush's Faces page: its faces); `Ctrl+click` only that one of a group
+- `Ctrl+G` group what's picked, or ungroup it
 - `G` move it, `Del` delete it, `Ctrl+D` copy it
 - `Ctrl+S` save, `Esc` back
 
@@ -228,6 +234,8 @@ The console commands, keys and settings this client adds. What each feature does
 - `/presets` opens or closes them (the in-game menu's TOOLS)
 - `/presets save` saves who you are now as a preset; `/presets list` lists them, numbered (`*` a favorite); `/presets <number>` makes you that one
 - `/skinselect` the skins of your model, to wear in a click; `/skinselect <model>` another model's
+- `/outfits` links your character's presets together, for the next three to change between
+- `/hood` your hood up or down, the cloak stays on; `/cloak` (or `/robe`) your cloak on, or off with its hood; `/mask` (or `/helmet`) your mask on or off
 - `/assetmanager` what's on the map and the pk3 each is from; `/assetmanager scan` asks the server again; `/assetmanager list` prints it; `/assetmanager build [name]` packs the custom ones checked into `assetpacks/<name>.pk3`
 - `/quickconnect connect <1-4>` goes to JEDI Temple, Grounds, Region or Galaxy; `/quickconnect refresh` asks them for their map and players; `/quickconnect` lists them
 - `/adminflags` noclip, nodraw, nonsolid and notarget as known for you; `/adminflags reset` all taken as off
@@ -282,6 +290,8 @@ The console commands, keys and settings this client adds. What each feature does
 ## Photo Mode
 
 - `/photomode` opens or closes photo mode (a free camera for pictures); `/photomode snap` takes one, `/photomode frame <Screen|16:9|21:9|4:3|1:1|9:16>` sets the frame, `/photomode filter <name>` a filter (as the panel names it, e.g. Noir), `/photomode focus <units>` the depth of field's focus (0 off)
+- `cl_photoKeyForward`, `Back`, `Left`, `Right`, `Up`, `Down`, `Fast`, `Slow`, `Look`, `RollLeft`, `RollRight`, `Hide`, `Snap` (all `cl_photoKey...`): its keys, also on its **Options** page; empty follows the game's binds, `none` no key
+- `cl_photoNoBubbles 1` takes its pictures without chat bubbles; `cl_screenshotClean 1` takes `/screenshot` without the HUD, chat and bubbles
 - Keys: right mouse looks, `WASD`, `Space`, `C` fly (Shift fast, Ctrl slow), `Q`/`E` roll, wheel zooms, left click on the scene focuses, `Enter` snaps, `H` hides the panel, `Esc` closes
 
 ## Other tools
@@ -293,7 +303,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/inspect` shows the player you aim at, or yourself; `/inspect off|on` lets others Inspect your character or not; `/inspect me` your own (Edit there), `/inspect edit [traits]` your own straight to editing it (on its Traits page), `/inspect <client number|name>` a player by number or name; `cl_inspectHint 1` shows a small orange [i] under the crosshair when you aim at someone who can be inspected (off by default)
 - `/characters` opens your characters (a tool opened from it, such as the Inventory or Holster, comes back to it when closed); `/characters list` lists them; `/characters play <name>` plays one (its look, settings, inventory, panel and holster); `/characters offers` lists copies offered to you, `/characters accept|decline <n>` takes one or turns it down
 - `/holster` opens the holster editor (models worn on your character); `/holster live` opens it as a small panel, what you edit worn on you in the world (drag the arrows to move it and the rings to turn it; Tab move/turn, L tag or world axes, G step, arrows and PgUp/PgDn a step, `[ ]` size, J hides them; F a free camera: hold the right button to look, WASD, Space and C to fly); `/holster list` lists who wears something here; `/holster debug` says why someone's aren't drawn; `cl_holster 0` draws no one's. An MD3 animated in its frames plays them in a loop, at `cl_holsterAnimFps` frames a second (10; 0 its first frame only). **Your hilt** (or clicking your own saber's hilt in its list) places the hilt RPMod holsters, instead of a second one: pick a spot (hips, upper or lower back, front) and fine-tune it; RPMod's own holstered hilt is hidden, for everyone with this client, while your saber's put away
-- `/inventory` opens what your RPMod account carries, or closes it (`/inventory staff` on its staff page, for RPMod admins; `/inventory items|ships|components` on that tab); `/inventory list` prints your items as last asked, `/inventory give <item> [client]` gives one to the player you aim at (or that client number), `/inventory show|hide <item>` shows it on Inspect or not, `/inventory discard <item> [all]` throws a ship or ship component away (all: every spare component of its type too, not the fitted ones)
+- `/inventory` opens what your RPMod account carries, or closes it (`/inventory staff` on its staff page, for RPMod admins, and for Testers playing their tester character, to give it items; `/inventory items|ships|components` on that tab); `/inventory list` prints your items as last asked, `/inventory give <item> [client]` gives one to the player you aim at (or that client number), `/inventory show|hide <item>` shows it on Inspect or not, `/inventory discard <item> [all]` throws a ship or ship component away (all: every spare component of its type too, not the fitted ones)
 - `/datapad` opens your datapad in the bottom right corner, or puts it away; `/datapad open`, `/datapad close` and `/datapad settings` go straight there. Its Settings set the keys that open and close it; Esc puts it away
 - `/datapad holonet [n]` opens the HoloNet on it (the n-th article); `/datapad comport [guest|<forum number>]` the Comport (its forums, or that one)
 - `/datapad games` opens the Games folder; `/datapad wanga` and `/datapad path` open WANGA and The Path: `/wanga` and `/thepath` `create [name]`, `join <table>`, `watch <table>`, `start`, `again`, `leave`, and their moves (`/wanga play <card> [R|B|G|Y]`, `draw`, `keep`, `call`, `catch`; `/thepath move <technique 0|1> <x> <y> <x> <y>`, `swap <technique 0|1>`), for binds
@@ -307,9 +317,10 @@ The console commands, keys and settings this client adds. What each feature does
 - `/skycomposer` opens the sky composer (RPMod admins; Vulkan with `r_fbo 1`); its words, for binds: `sky classic|composed`, `time <0-24|off>`, `direction <0-360|auto>` (the side the hour's sun and its glow are on), `clouds <0-1>`, `lightning on|off`, `add <planet|gas|ringed|moon|sun|station|nebula|fleet|rainbow> [size [yaw pitch]]` (where you look, or there), `here <n> [yaw pitch]`, `size <n> <degrees>`, `color <n> <r g b>`, `rings <n> on|off` (a fleet: how many more ships), `tilt <n> <degrees>`, `seed <n> <number>`, `add model <path> [size [yaw pitch]]`, `model <n> <path>`, `heading <n> <degrees>`, `turn <n> <degrees a second>`, `remove <n>`, `clear`, `list`, `share`, `unshare`, `help`
 - `/datapad chat [account|@handle]` opens Chat (straight to the conversation with that RPMod account's main character, or a character by its handle; you write as the character you play); `/datapad chat group <id>` a group chat; `/datapad chat camera` takes a picture for the conversation open, `/datapad chat camera send` sends the one taken; `cl_chatSound`, `cl_chatRingtone` and `cl_chatNotify` are its sounds and notices
 - `/world` opens the world editor (RPMod admins): objects, zones (used, or walked into for the storyteller), bodies, containers and items (one of yours, or made there, for anyone to pick up) on this map, each with an optional story name for the storyteller; `/world read` reads what you aim at or stand in, `/world drop` drops the item picked in the Inventory, `/world near` lists what's near you, `/world edit <id>` edits one, `/world remove <id or story name>` takes one away (admins: from a bind, or a story's Run a command step once a trigger's been used); Use on a thing reads it
-- `rpdump save <what> <name>` / `rpdump load <name>` / `rpdump delete <name>` (RPMod's own) also save, swap in or forget the map's world things on C1B3R (RPMod admins)
+- `rpdump save <what> <name>` / `rpdump load <name>` / `rpdump delete <name>` (RPMod's own) also save, swap in or forget the map's world things, shared map edits, aura rules and effect sizes on C1B3R (RPMod admins)
 - `cl_datapadColor` (0-6) is its colour; `cl_datapadEmote 1` has your character hold a datapad (`/emlift`) while it's open; `cl_datapadHand 1` shows a datapad model in the hand then, seen by everyone with the client (`cl_datapadHandPos "<tag> <x y z> <pitch yaw roll> <scale>"` where it sits)
 - `/aura` says how Force Sense's auras show for you, and who's Mind Tricking you (their Mind Trick, your Sense: hidden or sensed); `/aura self [sense] [level] [light|neutral|dark]` shows your own on you (third person), as others sense it, or as you try it; `/aura off` hides it; `/aura debug` lists the models the game draws on bodies next frame (whose, shader, colour, flags), for reports. `cl_senseAura 0` keeps the game's old Sense shell. `cl_senseDroids "model model"` names more NPC models (their folder under `models/players`) that are droids, with no aura. Your alignment is a trait on `/inspect`, Edit, Traits
+- `/aura model <model> hide|light|neutral|dark|<r g b>` (RPMod admins): how everyone with this client senses the NPCs of that model: not at all, or as that alignment or colour, e.g. `/aura model reborn dark`. The model is its folder under `models/players`, a `*` at its end for all starting so (`toss_*`); left out, it's the NPC you look at. `/aura model <model> clear` (or `aim clear`, the one you look at) puts one back, `/aura model clear` all of them, `/aura model` lists them. They last until the map changes; `rpdump save` keeps them with a dump
 - `/holotable` (or `/datapad holotable`) opens the Holo Table; `/holotable create [map] [name]`, `join <table>`, `leave`, `close`, `map <map>`, `slice <z>`, `color <0-4>`, `share [0|1]`, `everyone <0|1>`, `marker|ping <x> <y>`, `label <x> <y> <text>`, `draw|arrow <x> <y> <x> <y>...`, `display [id]` (the nearest display, or that one; 0 off), `save <1-4>`, `load <1-4>`, `view <x> <y> <units a pixel>`, `frame [whole | <x> <y> <side>]` (the owner's: the board's part of the map charted sharp for everyone, or the whole map again), for binds; `cl_holotableHud 0` hides the line at the top right while you're at a table
 - `/telepathy <player> [force]` reaches their mind with Force Sense (a name, part of one, or a client number; force: in at once, if your Mind Trick is stronger than their Sense); `/telepathy accept|decline` someone reaching yours; `/telepathy say <text>` thinks it to them; `/telepathy end` closes the link; `/telepathy` alone says how far your Sense reaches
 - `/holocall <account>` calls that player (their RPMod account, as the datapad's Chat lists them) on any server; `/holocall answer|decline` a call ringing; `/holocall add <account>` adds someone to the call (6 at most); `/holocall here` moves their hologram where you aim (a group call's arc, if you place it on your server); `/holocall say <text>` says it to the call only; `/holocall speaker [on|off]` lets what's said around you through too (only when you're on different servers; `cl_holocallSpeakerRange` how near, 512); `/holocall end` hangs up
@@ -338,12 +349,15 @@ The console commands, keys and settings this client adds. What each feature does
 - `/con_keybind <key>` the key that opens the console; `/con_keybind none` takes it away; `/con_keybind` alone shows it
 - `/execlist` lists the scripts still running
 - `/execstop [file]` stops all running scripts, or only that one
-- `/loadpk3 [name]` loads pk3s added to the game's folders while it runs, without a vid_restart
+- `/loadpk3 [name]` uses the pk3s added to the game's folders, or changed there, while it runs, and the updates `/updates` downloaded
 
 ## Settings
 
-- `+headlook` (held, e.g. `/bind alt +headlook`) turns only your head with the mouse or arrow keys, seen by others with the client; `cl_headLookView 0|1|2` whether your view turns with it (never, first person, always)
+- `+headlook` (held, e.g. `/bind alt +headlook`) turns only your head with the mouse or arrow keys, seen by others with the client; tapped twice, your head stays turned until the next press; `cl_headLookView 0|1|2` whether your view turns with it (never, first person, always)
+- `+lookaround` (held, e.g. `/bind mouse3 +lookaround`) turns the camera round your character with the mouse, who goes on facing the same way; let go, it comes back behind
 - `cl_lookLean <0-4>` how far players lean back and forward with their look (2; 1 as the game does it)
+- `r_fullscreen 0|1|2` a window, full screen, or borderless: a window over the whole monitor at the desktop's resolution (then `vid_restart`)
+- `r_borderlessMonitor <n>` the monitor borderless covers: 1, 2... (0, the one the game is on; then `vid_restart`)
 - `r_spriteLights <0-4>` how much a saber's or a fire's light reaches the map's grass and bushes (surface sprites), with the Vulkan renderer (0.7; 0 none)
 - `r_maxChunks <n>` how many debris pieces (a burnt body's, a broken crate's) are drawn at once (96; 0 draws all), in both renderers
 - `r_asyncImages 0|1` textures load on other threads (1): a map's while it loads, a player's skin after without freezing the game; in both renderers
@@ -355,10 +369,14 @@ The console commands, keys and settings this client adds. What each feature does
 - `rpc_removeExtraColorsInConsole 0` shows RPMod's extra colors in the console
 - `rpc_chatRangeConsole_mode <0-3>`, `rpc_chatRangeConsole_min`, `rpc_chatRangeConsole_max`, `rpc_chatRangeConsole_alpha` set the chat range in the console
 - `cl_updateCheck 0` never asks GitHub whether there's a newer OpenJK-rpmod
+- `updates` opens the window to check RPMod's assets (maps, skins, RPMod itself) for updates and download them
+- `update_check` asks RPMod's updater service which assets (maps, skins, RPMod's own pk3s) are new or newer than yours, `update_list` lists them, `update_status` shows how far it is, `update_cancel` stops it
+- `update_download <numbers>` downloads those of `update_list`, `update_download all` every one it can; updates of what you have are used with `/loadpk3` or once you leave the server, RPMod's own at the next start; typed in the console only
+- `cl_assetUpdate 0` turns that off, `cl_assetUpdateAutoCheck 1` checks as the game starts (0), `cl_assetUpdateUnofficial 1` lists Unofficial updates too (0), `cl_assetUpdateCommunity <names>` lists these communities' assets too (`jedi`)
 - `cl_c1b3rToken` is this game's link, made by `/c1b3r link`: keep it to yourself
 - `cl_c1b3rUrl` is C1B3R's address, for everything that talks to it: the link to everyone with this client, through which the tools' hooks go, /feedback's reports and answers, and the datapad's apps; empty, nothing is shared and hooks show on your screen only. It replaces cl_presenceUrl and cl_feedbackUrl (one set to an address of its own is carried over)
 - `renderersettings sync` / `apply`: what Setup's RENDERER page uses to show the renderer settings and to set them at the next `vid_restart`
-- `cl_renderer rd-vulkan` then `vid_restart` draws the game with the Vulkan renderer *(experimental)*, `cl_renderer rd-vanilla` with the usual one; the Vulkan one's own settings (`r_fbo`, `r_bloom`, `r_ext_multisample`, `r_vbo`, `r_ext_supersample`, `r_relief`, `r_ssao`, `r_softParticles`, `r_fxaa`, `r_sharpen`, `r_sunShafts`, `r_volumetric`, `r_ssr`, `r_shadowMaps`, `r_tonemap`, `r_motionBlur` and more) are in [FEATURES.md](FEATURES.md#vulkan-renderer-experimental)
+- `cl_renderer rd-vulkan` then `vid_restart` draws the game with the Vulkan renderer *(experimental)*, `cl_renderer rd-vanilla` with the usual one; the Vulkan one's own settings (`r_fbo`, `r_bloom`, `r_ext_multisample`, `r_vbo`, `r_ext_supersample`, `r_relief`, `r_litSmoke`, `r_ssao`, `r_rimLight`, `r_softParticles`, `r_fxaa`, `r_sharpen`, `r_sunShafts`, `r_volumetric`, `r_ssr`, `r_shadowMaps`, `r_tonemap`, `r_motionBlur` and more) are in [FEATURES.md](FEATURES.md#vulkan-renderer-experimental)
 - `vkmem` *(Vulkan)* lists what the renderer holds in memory: on the graphics card and off it, by what it's for, the drawing images, and the textures by kind with the biggest; `vkmem all` lists everything
 - `cl_whisper 1` shows whispers (chat in ^k) only to those close by, `cl_whisperHear` and `cl_whisperNotice` set how close
 - `cl_shaderCrosshair 1` names the shader under your crosshair
@@ -366,11 +384,14 @@ The console commands, keys and settings this client adds. What each feature does
 - `+vehboost` fires a fighter's boost on its own key
 - `cl_crouch 1` keeps you crouched while on foot
 - `s_backgroundAudio 1` the sound keeps playing with the game minimized or another window in front (Setup > Sound > Background Audio); during a cinematic it always does
+- `s_UseOpenAL 1` 3D sound through OpenAL Soft, with the maps' own echo and reverb (**EAX** in the sound settings; off by default, after a restart of the game); `s_eaxNearEdge 0` stops bending sounds around the nearest edge of walls; `s_externalEaxMan 1` uses Creative's `EaxMan.dll` from the game folder
 - `cl_ratioFix 1` turns the widescreen text fix on
 - `cl_saberStyles` holds the styles set with `/saberstyles`
+- `cl_deflectAnims 1` your own saber's deflections of blaster bolts shown on you, which your ping hid (0 for the original game's way)
 - `rpc_cinematics 0` keeps cinematics sent through RPMod from taking your camera
 - `rpc_mapEdits 0` only shows your map edits inside the editor
-- `rpc_mapShare 0` ignores map edits other players share
+- `rpc_mapShare 0` hides the map edits admins share
+- `rpc_railScenery 0` stops the city flying past the tram on `t1_rail`
 - `cl_storyMarkers 0` hides where the armed stories wait
 - `cl_npcNames 0` hides the NPC names under the crosshair
 - `cl_customEmotes 0` hides the custom emotes admins share

@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_space_local.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
@@ -898,6 +899,7 @@ void Console_Key( int key ) {
 
 		// print executed command
 		Com_Printf( "%c%s\n", CONSOLE_PROMPT_CHAR, g_consoleField.buffer );
+		CL_Assets_Typed( g_consoleField.buffer );
 
 		// check if cgame wants to eat the command...?
 		if ( cls.cgameStarted && cl.mSharedMemory ) {
@@ -1595,7 +1597,17 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 	if ( cl_allowAltEnter->integer && kg.keys[A_ALT].down && key == A_ENTER )
 	{
-		Cvar_SetValue( "r_fullscreen", !Cvar_VariableIntegerValue( "r_fullscreen" ) );
+		static int whole = 1;	// what a window goes to: what it came from, full screen or borderless (2)
+		const int now = Cvar_VariableIntegerValue( "r_fullscreen" );
+
+		if ( now )
+			whole = now;
+		Cvar_SetValue( "r_fullscreen", now ? 0 : whole );
+		if ( whole == 2 ) {
+			// the picture's size changes too. The keys' release is lost with the window
+			Key_ClearStates();
+			Cbuf_AddText( "vid_restart\n" );
+		}
 		return;
 	}
 
@@ -1637,7 +1649,10 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 		// the feedback window, over everything
 		if ( Key_GetCatcher() & KEYCATCH_FEEDBACK ) {
-			CL_Feedback_Escape();
+			if ( CL_AssetPanel_Owns() )
+				CL_AssetPanel_Close();
+			else
+				CL_Feedback_Escape();
 			return;
 		}
 
@@ -1809,6 +1824,9 @@ void CL_KeyDownEvent( int key, unsigned time )
 	else if ( Key_GetCatcher() & KEYCATCH_CONSOLE )
 		Console_Key( key );
 	// the feedback window, over the game and the menus
+	else if ( ( Key_GetCatcher() & KEYCATCH_FEEDBACK ) && CL_AssetPanel_Owns() ) {
+		CL_AssetPanel_KeyEvent( key );
+	}
 	else if ( Key_GetCatcher() & KEYCATCH_FEEDBACK )
 		CL_Feedback_KeyEvent( key, qtrue );
 	else if ( cls.cursorActive ) {

@@ -1348,8 +1348,7 @@ void CL_Datapad_CharEvent( int ch ) {
 }
 
 void CL_Datapad_MouseEvent( int dx, int dy ) {
-	dp.cursorX = Com_Clamp( 0, SCREEN_WIDTH, dp.cursorX + dx );
-	dp.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, dp.cursorY + dy );
+	CL_MenuCursor( &dp.cursorX, &dp.cursorY, dx, dy );
 }
 
 // Esc: a key being picked is left as it was; otherwise it's put away

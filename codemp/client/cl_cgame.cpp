@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // cl_cgame.c  -- client system interaction with client game
 #include "client.h"
+#include "cl_outfit.h"
 #include "cl_cgameapi.h"
 #include "botlib/botlib.h"
 #include "FXExport.h"
@@ -228,6 +229,8 @@ qboolean CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 	Com_Memcpy( snapshot->areamask, clSnap->areamask, sizeof( snapshot->areamask ) );
 	snapshot->ps = clSnap->ps;
 	snapshot->vps = clSnap->vps; //get the vehicle ps
+	// your own deflections, held through your prediction
+	CL_Deflect_SnapPlayer( &snapshot->ps, snapshotNumber, clSnap->serverTime );
 	// a camera shot's animation let go: the cgame starts its own again
 	CL_RpCinematic_SnapPlayer( &snapshot->ps );
 	// and moved where a cinematic has them
@@ -735,9 +738,11 @@ void CL_ShutdownCGame( void ) {
 	CL_ShaderManager_Shutdown();
 	CL_EffectManager_Shutdown();
 	CL_MapEditor_Shutdown();
+	CL_Rail_Shutdown();
 	CL_Storyteller_Shutdown();
 	CL_SoundManager_Shutdown();
 	CL_AnimManager_Shutdown();
+	CL_Outfit_Shutdown();
 	CL_Presets_Shutdown();
 	CL_EscMenu_Close();
 	CL_SpecialMoves_Shutdown();
@@ -787,6 +792,8 @@ void CL_InitCGame( void ) {
 	info = cl.gameState.stringData + cl.gameState.stringOffsets[ CS_SERVERINFO ];
 	mapname = Info_ValueForKey( info, "mapname" );
 	Com_sprintf( cl.mapname, sizeof( cl.mapname ), "maps/%s.bsp", mapname );
+
+	FS_AskedAnew();		// loadpk3
 
 	// load the dll
 	CL_BindCGame();

@@ -4102,8 +4102,8 @@ static void CM_TlLetGo( void ) {
 	cm.tlDrag = CM_DRAG_NONE;
 }
 
-// a video of it: played from the start on this screen, every frame kept at cl_aviFrameRate, into
-// videos/<name>-<n>.avi in the game folder, until it ends or is stopped
+// a video of it: played from the start on this screen, as an mp4 at cl_videoFps, into
+// videos/<name>-<n>.mp4 in the game folder, until it ends or is stopped
 static qboolean cmVideo;
 static char cmVideoPath[MAX_QPATH];
 
@@ -4114,7 +4114,7 @@ static qboolean CM_VideoPlay( const cmCine_t *c, const char *name ) {
 	if ( CL_VideoRecording() || !c->numShots )
 		return qfalse;
 	for ( n = 1; n < 1000; n++ ) {
-		Com_sprintf( path, sizeof( path ), "videos/%s-%03i.avi", name[0] ? name : "cinematic", n );
+		Com_sprintf( path, sizeof( path ), "videos/%s-%03i.%s", name[0] ? name : "cinematic", n, CL_VideoExtension() );
 		if ( !FS_FileExists( path ) )
 			break;
 	}
@@ -4154,7 +4154,8 @@ static void CM_VideoDone( void ) {
 	cmVideo = qfalse;
 	// closed at the end of the frame: the renderer still has the last one to fill
 	CL_CloseAVILater();
-	Com_Printf( "Cinematic video saved: %s\n", cmVideoPath );
+	if ( !Q_stricmp( CL_VideoExtension(), "avi" ) )		// an mp4 says so when it's finished
+		Com_Printf( "Cinematic video saved: %s\n", cmVideoPath );
 	CM_Message( va( S_COLOR_GREEN "Saved %s in the game folder", cmVideoPath ) );
 }
 
@@ -4720,8 +4721,7 @@ void CL_RpCinematic_EditorMouseEvent( int dx, int dy ) {
 		cm.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		cm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, cm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 	} else {
-		cm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, cm.cursorX + dx );
-		cm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, cm.cursorY + dy );
+		CL_MenuCursor( &cm.cursorX, &cm.cursorY, dx, dy );
 	}
 }
 
@@ -7749,7 +7749,9 @@ static void CM_AddModelName( const char *name, void *ctx ) {
 }
 
 static void CM_IndexModels( void ) {
-	if ( cmModelsIndexed )
+	static int paks;
+
+	if ( !CL_LoadPk3_Newer( &paks ) && cmModelsIndexed )
 		return;
 	cmModelsIndexed = qtrue;
 	cmModels.clear();
@@ -10380,7 +10382,7 @@ static void CM_DrawEditor( void ) {
 		if ( CM_Button( x, y, third, cm.loop ? "Preview, loop" : cm.tlPinned && cm.tlMs < total ? va( "Preview %.1f s", cm.tlMs / 1000.0f ) : "Preview (P)", qfalse,
 			(qboolean)( total > 0 ) ) )
 			CM_Preview();
-		if ( CM_Button( x + third + 4, y, third, va( "Video %i fps", cl_aviFrameRate->integer ), qfalse, (qboolean)( total > 0 && !CL_VideoRecording() ) ) )
+		if ( CM_Button( x + third + 4, y, third, va( "Video %i fps", CL_VideoFps() ), qfalse, (qboolean)( total > 0 && !CL_VideoRecording() ) ) )
 			CM_RecordVideo();
 		if ( CM_Button( x + ( third + 4 ) * 2, y, third, "Picture", qfalse, (qboolean)( total > 0 ) ) )
 			CM_Picture();
@@ -12106,7 +12108,7 @@ static void CM_Cinematic_f( void ) {
 	if ( !Q_stricmp( arg, "help" ) || !Q_stricmp( arg, "?" ) ) {
 		Com_Printf( "cinematicmanager [name] : the cinematic manager, to make cinematics in\n"
 			"cinematicmanager play <name> : plays one on your screen only\n"
-			"cinematicmanager video <name> : plays one on your screen, kept as videos/<name>-<n>.avi (cl_aviFrameRate)\n"
+			"cinematicmanager video <name> : plays one on your screen, kept as videos/<name>-<n>.mp4 (cl_videoFps)\n"
 			"cinematicmanager send <name> : plays one for everyone with this client\n"
 			"cinematicmanager stop [all] : stops it on your screen, or for everyone\n" );
 		return;

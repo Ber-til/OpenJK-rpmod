@@ -220,7 +220,9 @@ static const char *AS_ShaderFile( const char *shader ) {
 	char key[MAX_QPATH];
 	std::map<std::string, std::string>::const_iterator it;
 
-	if ( !asShadersIndexed )
+	static int paks;
+
+	if ( CL_LoadPk3_Newer( &paks ) || !asShadersIndexed )
 		AS_IndexShaders();
 	AS_Clean( shader, key, sizeof( key ) );
 	COM_StripExtension( key, key, sizeof( key ) );
@@ -963,8 +965,7 @@ void CL_AssetManager_CharEvent( int ch ) {
 }
 
 void CL_AssetManager_MouseEvent( int dx, int dy ) {
-	as.cursorX = Com_Clamp( 0, SCREEN_WIDTH, as.cursorX + dx );
-	as.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, as.cursorY + dy );
+	CL_MenuCursor( &as.cursorX, &as.cursorY, dx, dy );
 }
 
 void CL_AssetManager_Escape( void ) {

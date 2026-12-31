@@ -83,15 +83,17 @@ static void GZ_Fill( float x, float y, float w, float h, const float *color ) {
 	re->DrawStretchPic( x, y, w, h, 0, 0, 0, 0, cls.whiteShader );
 }
 
+// a line on the screen, in the colour set: one thin turned picture. Not a row of dots: the renderer
+// takes some 13000 commands a frame and drops what comes after, the windows drawn over the lines too
+void GZ_ScreenLine( float x0, float y0, float x1, float y1, float thick ) {
+	const float dx = x1 - x0, dy = y1 - y0, len = sqrtf( dx * dx + dy * dy );
+
+	re->DrawRotatePic2( ( x0 + x1 ) * 0.5f, ( y0 + y1 ) * 0.5f, len + thick, thick, 0, 0, 1, 1, RAD2DEG( atan2f( dy, dx ) ), cls.whiteShader );
+}
+
 static void GZ_Line( float x0, float y0, float x1, float y1, const float *color ) {
-	const float len = sqrtf( ( x1 - x0 ) * ( x1 - x0 ) + ( y1 - y0 ) * ( y1 - y0 ) );
-	const int steps = Com_Clampi( 1, 600, (int)( len / 0.8f ) );
-
-	for ( int i = 0; i <= steps; i++ ) {
-		const float f = (float)i / steps;
-
-		GZ_Fill( x0 + ( x1 - x0 ) * f - GZ_DOT * 0.5f, y0 + ( y1 - y0 ) * f - GZ_DOT * 0.5f, GZ_DOT, GZ_DOT, color );
-	}
+	re->SetColor( color );
+	GZ_ScreenLine( x0, y0, x1, y1, GZ_DOT );
 }
 
 // the nearest the point comes to the segment, on the screen

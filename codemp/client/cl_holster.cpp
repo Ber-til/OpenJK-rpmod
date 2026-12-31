@@ -864,6 +864,10 @@ static void HS_AddFile( const char *name, const char *source, void *ctx ) {
 }
 
 static void HS_BuildFiles( void ) {
+	static int paks;
+
+	if ( CL_LoadPk3_Newer( &paks ) )
+		hsFiles.clear();
 	if ( !hsFiles.empty() )
 		return;
 	FS_ListFilesRecursiveFrom( "models", ".md3", HS_AddFile, NULL );
@@ -1359,19 +1363,21 @@ static void HE_DrawList( void ) {
 
 	HE_Text( x, y, w, va( "Worn (%i of %i)", he.num, HS_MAX ), heOrange, he.font, HE_TEXT, qfalse );
 	y += 16;
-	// four rows at a time, the rest a scroll away: the picked one's settings need the room below
+	// all eight boxes; four at a time, the rest a scroll away, with one picked: its settings need the room
+	// below. An empty one picked (he.sel == he.num: they're filled in order) is where the next model goes
 	{
-		const int visible = 4, rows = Q_min( HS_MAX, he.num + 1 );
+		const qboolean picked = (qboolean)( he.sel >= 0 && he.sel < he.num );
+		const int visible = picked ? 4 : HS_MAX, rows = HS_MAX;
 		static int lastSel = -2;
 		const float top = y;
 		float rw = w;
 
-		// the picked one kept in sight when it changes
-		if ( he.sel != lastSel && he.sel >= 0 ) {
+		// the picked one kept in sight when it changes, with the box after it
+		if ( he.sel != lastSel && picked ) {
 			if ( he.sel < he.wornScroll )
 				he.wornScroll = he.sel;
-			else if ( he.sel >= he.wornScroll + visible )
-				he.wornScroll = he.sel - visible + 1;
+			else if ( he.sel + 1 >= he.wornScroll + visible )
+				he.wornScroll = he.sel + 2 - visible;
 		}
 		lastSel = he.sel;
 		if ( WG_Scrollbar( x + w - WG_SCROLL_W, top, visible * HE_ROW_H - 2, rows, visible, &he.wornScroll, he.cursorX, he.cursorY, &he.click, he.clickX, he.clickY ) )
@@ -1386,18 +1392,21 @@ static void HE_DrawList( void ) {
 			const int i = he.wornScroll + r;
 			const qboolean on = (qboolean)( i == he.sel ), hover = HE_InRect( x, y, rw, HE_ROW_H - 2 );
 
+			HE_Box( x, y, rw, HE_ROW_H - 2, on ? heItemOn : hover ? heItemHover : i < he.num ? heItem : heField );
 			if ( i >= he.num ) {
-				HE_Box( x, y, rw, HE_ROW_H - 2, heField );
+				HE_Text( x + 4, y + 5, rw - 8, on ? "Click a model to put it here" : "Empty", on ? heWhite : heDim, he.font, HE_SMALL, qfalse );
+				if ( HE_Clicked( x, y, rw, HE_ROW_H - 2 ) )
+					he.sel = on ? -1 : he.num;
 				continue;
 			}
-			HE_Box( x, y, rw, HE_ROW_H - 2, on ? heItemOn : hover ? heItemHover : heItem );
 			HE_Text( x + 4, y + 1, rw - 8, HE_ItemName( &he.items[i] ), on || hover ? heWhite : HS_HiltOf( he.items[i].model ) ? heYellow : heOrange, he.font, HE_SMALL, qfalse );
 			if ( !he.items[i].all && !he.items[i].numPresets )
 				HE_Text( x + 4, y + 10, rw - 8, "not worn: pick its presets", heYellow, he.font, 0.55f, qfalse );
 			else
 				HE_Text( x + 4, y + 10, rw - 8, he.items[i].bolt, heDim, he.font, 0.55f, qfalse );
+			// again: let go of, every box back
 			if ( HE_Clicked( x, y, rw, HE_ROW_H - 2 ) )
-				he.sel = i;
+				he.sel = on ? -1 : i;
 		}
 	}
 	y += 4;
@@ -1408,7 +1417,7 @@ static void HE_DrawList( void ) {
 		if ( HE_Button( x, y, bw, "Remove", qfalse, (qboolean)( he.sel >= 0 && he.sel < he.num ) ) ) {
 			memmove( &he.items[he.sel], &he.items[he.sel + 1], ( he.num - he.sel - 1 ) * sizeof( hsItem_t ) );
 			he.num--;
-			he.sel = he.num ? Q_min( he.sel, he.num - 1 ) : -1;
+			he.sel = -1;
 			he.changed = qtrue;
 		}
 		( void )saber;
@@ -1419,7 +1428,8 @@ static void HE_DrawList( void ) {
 
 	// the picked one: where it's worn, and when it hides
 	if ( he.sel < 0 || he.sel >= he.num ) {
-		HE_Text( x, y, w, "Pick a model in the middle to wear it", heDim, he.font, HE_SMALL, qfalse );
+		HE_Text( x, y, w, he.num ? "Click a worn one to change it," : "Click a box, then a model", heDim, he.font, HE_SMALL, qfalse );
+		HE_Text( x, y + 11, w, he.num ? "an empty box to add another" : "in the middle to wear it", heDim, he.font, HE_SMALL, qfalse );
 		return;
 	}
 	y = HE_DrawWornOn( x, y, w );
@@ -2119,6 +2129,8 @@ static void HE_DrawLive( void ) {
 	float y = HE_LIVE_Y + 8;
 
 	// first, under the panel: a click outside it on an arrow or a ring is the gizmo's
+	if ( he.num && ( he.sel < 0 || he.sel >= he.num ) )
+		he.sel = 0;		// there's always one edited here
 	HE_GizmoFrame();
 	HE_Box( HE_LIVE_X, HE_LIVE_Y, HE_LIVE_W, HE_LIVE_H, hePanel );
 	HE_Text( x, y, w, "HOLSTER  " S_COLOR_WHITE "live", heOrange, he.titleFont, HE_ITEM, qfalse );
@@ -2313,7 +2325,7 @@ static void HE_Frame( void ) {
 	if ( HTTP_Poll( &hsGetHttp ) ) {
 		if ( hsGetHttp.status == 200 && !strncmp( hsGetHttp.answer, "ok", 2 ) ) {
 			he.num = HS_ReadItems( hsGetHttp.answer, he.items, HS_MAX );
-			he.sel = he.num ? 0 : -1;
+			he.sel = -1;
 			he.loaded = qtrue;
 			he.refused = qfalse;
 			he.changed = qfalse;
@@ -2488,8 +2500,7 @@ void CL_Holster_MouseEvent( int dx, int dy ) {
 		he.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, he.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	he.cursorX = Com_Clamp( 0, SCREEN_WIDTH, he.cursorX + dx );
-	he.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, he.cursorY + dy );
+	CL_MenuCursor( &he.cursorX, &he.cursorY, dx, dy );
 }
 
 // the search typed in first, then closed (what's not saved stays, till it's opened again)

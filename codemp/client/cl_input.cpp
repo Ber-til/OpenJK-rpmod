@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
+#include "cl_assets.h"
 #include "cl_cgameapi.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
@@ -1068,12 +1069,53 @@ void CL_KeyMove( usercmd_t *cmd ) {
 	cmd->upmove = ClampChar( up );
 }
 
+// OpenJK-rpmod: a menu's cursor moved, on its 640 x 480. Pushed on past the side of the screen, in
+// borderless, it goes on to the monitor there
+void CL_MenuCursor( float *x, float *y, float dx, float dy ) {
+	const float wantX = *x + dx, wantY = *y + dy;
+
+	*x = Com_Clamp( 0, SCREEN_WIDTH, wantX );
+	*y = Com_Clamp( 0, SCREEN_HEIGHT, wantY );
+	IN_MousePush( wantX - *x, wantY - *y, *x, *y );
+}
+
+// the UI module keeps its cursor to itself: where it can be at the least and at the most, which is
+// where it is once it has been against the sides
+static qboolean uiCursorKnown;
+
+static void CL_UICursor( int dx, int dy ) {
+	static float lowX, lowY, highX, highY;
+	float overX = 0, overY = 0;
+
+	if ( !uiCursorKnown ) {
+		uiCursorKnown = qtrue;
+		lowX = lowY = 0;
+		highX = SCREEN_WIDTH;
+		highY = SCREEN_HEIGHT;
+	}
+	if ( dx < 0 )
+		overX = Q_min( highX + dx, 0.0f );
+	else if ( dx > 0 )
+		overX = Q_max( lowX + dx - SCREEN_WIDTH, 0.0f );
+	if ( dy < 0 )
+		overY = Q_min( highY + dy, 0.0f );
+	else if ( dy > 0 )
+		overY = Q_max( lowY + dy - SCREEN_HEIGHT, 0.0f );
+	lowX = Com_Clamp( 0, SCREEN_WIDTH, lowX + dx );
+	highX = Com_Clamp( 0, SCREEN_WIDTH, highX + dx );
+	lowY = Com_Clamp( 0, SCREEN_HEIGHT, lowY + dy );
+	highY = Com_Clamp( 0, SCREEN_HEIGHT, highY + dy );
+	IN_MousePush( overX, overY, ( lowX + highX ) * 0.5f, ( lowY + highY ) * 0.5f );
+}
+
 /*
 =================
 CL_MouseEvent
 =================
 */
 void CL_MouseEvent( int dx, int dy, int time ) {
+	if ( !( Key_GetCatcher() & KEYCATCH_UI ) )
+		uiCursorKnown = qfalse;
 	// the console down, full screen: its cursor
 	if ( Con_MouseMove( dx, dy ) )
 		return;
@@ -1098,10 +1140,13 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 	}
 	else if ( Key_GetCatcher( ) & KEYCATCH_CONSETTINGS ) {
 		CL_ConSettings_MouseEvent( dx, dy );
+	} else if ( ( Key_GetCatcher( ) & KEYCATCH_FEEDBACK ) && CL_AssetPanel_Owns() ) {
+		CL_AssetPanel_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_FEEDBACK ) {
 		CL_Feedback_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_UI ) {
 		UIVM_MouseEvent( dx, dy );
+		CL_UICursor( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_MODELMANAGER ) {
 		CL_ModelManager_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_NPCMANAGER ) {
@@ -1375,7 +1420,7 @@ void CL_MouseMove( usercmd_t *cmd ) {
 	mx *= cl.cgameSensitivity;
 	my *= cl.cgameSensitivity;
 
-	// +headlook held: the turn below goes to the head, the body's way kept
+	// +lookaround or +headlook held: the turn below goes to the camera or the head, the body's way kept
 	vec3_t bodyAngles;
 	VectorCopy( cl.viewangles, bodyAngles );
 
@@ -1405,7 +1450,10 @@ void CL_MouseMove( usercmd_t *cmd ) {
 	else
 		cmd->forwardmove = ClampChar( cmd->forwardmove - m_forward->value * my );
 
-	if ( CL_HeadLook_Held() ) {
+	if ( CL_LookAround_Held() ) {
+		CL_LookAround_Turn( cl.viewangles[YAW] - bodyAngles[YAW], cl.viewangles[PITCH] - bodyAngles[PITCH] );
+		VectorCopy( bodyAngles, cl.viewangles );
+	} else if ( CL_HeadLook_Held() ) {
 		CL_HeadLook_Turn( cl.viewangles[YAW] - bodyAngles[YAW], cl.viewangles[PITCH] - bodyAngles[PITCH] );
 		VectorCopy( bodyAngles, cl.viewangles );
 	}
@@ -1576,9 +1624,12 @@ usercmd_t CL_CreateCmd( void ) {
 
 	VectorCopy( cl.viewangles, oldAngles );
 
-	// keyboard angle adjustment (with +headlook held, the head's)
+	// keyboard angle adjustment (with +lookaround held, the camera's; with +headlook, the head's)
 	CL_AdjustAngles ();
-	if ( CL_HeadLook_Held() ) {
+	if ( CL_LookAround_Held() ) {
+		CL_LookAround_Turn( cl.viewangles[YAW] - oldAngles[YAW], cl.viewangles[PITCH] - oldAngles[PITCH] );
+		VectorCopy( oldAngles, cl.viewangles );
+	} else if ( CL_HeadLook_Held() ) {
 		CL_HeadLook_Turn( cl.viewangles[YAW] - oldAngles[YAW], cl.viewangles[PITCH] - oldAngles[PITCH] );
 		VectorCopy( oldAngles, cl.viewangles );
 	}

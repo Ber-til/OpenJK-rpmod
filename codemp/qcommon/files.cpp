@@ -39,9 +39,15 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #endif
 #include <minizip/unzip.h>
 #include <algorithm>
+#include <unordered_map>
+#include <vector>
+#include <stdint.h>
+#include <sys/stat.h>
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #endif
 
 // for rmdir
@@ -198,6 +204,7 @@ typedef struct fileInPack_s {
 	char					*name;		// name of the file
 	unsigned long			pos;		// file info position in zip
 	unsigned long			len;		// uncompress file size
+	uint32_t				crc;		// OpenJK-rpmod: of what's in it (loadpk3)
 	struct	fileInPack_s*	next;		// next file in the hash
 } fileInPack_t;
 
@@ -216,6 +223,7 @@ typedef struct pack_s {
 	fileInPack_t*	*hashTable;					// hash table
 	fileInPack_t*	buildBuffer;				// buffer with the filenames etc.
 	int				*sortedNames;				// OpenJK-rpmod: buildBuffer's indexes by name, case aside (FS_ListFilteredFiles)
+	int64_t			stampSize, stampTime;		// OpenJK-rpmod: the pk3 as it was when it was read (FS_PakStamp)
 } pack_t;
 
 typedef struct directory_s {
@@ -279,6 +287,73 @@ typedef struct fileHandleData_s {
 
 static fileHandleData_t	fsh[MAX_FILE_HANDLES];
 
+// OpenJK-rpmod: a pk3's size and when it was last written: other ones and it's another pk3 (loadpk3)
+static qboolean FS_PakStamp( const char *path, int64_t *size, int64_t *time ) {
+#if defined(_WIN32)
+	WIN32_FILE_ATTRIBUTE_DATA d;
+
+	if ( !GetFileAttributesExA( path, GetFileExInfoStandard, &d ) )
+		return qfalse;
+	*size = (int64_t)( (uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow );
+	*time = (int64_t)( (uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime );
+#else
+	struct stat st;
+
+	if ( stat( path, &st ) )
+		return qfalse;
+	*size = (int64_t)st.st_size;
+	*time = (int64_t)st.st_mtime;
+#endif
+	return qtrue;
+}
+
+// OpenJK-rpmod: a pk3 opened so that another can take its place while the game has it open, as other systems
+// always let: what's open goes on reading the old one
+#if defined(_WIN32)
+static voidpf ZCALLBACK FS_ZipFopen( voidpf opaque, const void *filename, int mode ) {
+	HANDLE h;
+	FILE *file;
+	int fd;
+
+	if ( ( mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER ) != ZLIB_FILEFUNC_MODE_READ )
+		return NULL;
+	h = CreateFileA( (const char *)filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
+	if ( h == INVALID_HANDLE_VALUE )
+		return NULL;
+	fd = _open_osfhandle( (intptr_t)h, _O_RDONLY | _O_BINARY );
+	if ( fd < 0 ) {
+		CloseHandle( h );
+		return NULL;
+	}
+	file = _fdopen( fd, "rb" );
+	if ( !file )
+		_close( fd );
+	return file;
+}
+#endif
+
+static unzFile FS_ZipOpen( const char *path ) {
+#if defined(_WIN32)
+	zlib_filefunc64_def funcs;
+
+	fill_fopen64_filefunc( &funcs );
+	funcs.zopen64_file = FS_ZipFopen;
+	return unzOpen2_64( path, &funcs );
+#else
+	return unzOpen( path );
+#endif
+}
+
+// OpenJK-rpmod: the pk3 opened again, for one file alone. NULL when another took its place since: its files
+// aren't where this one's were
+static unzFile FS_ZipOpenAgain( const pack_t *pak ) {
+	int64_t size, time;
+
+	if ( !FS_PakStamp( pak->pakFilename, &size, &time ) || size != pak->stampSize || time != pak->stampTime )
+		return NULL;
+	return FS_ZipOpen( pak->pakFilename );
+}
+
 // OpenJK-rpmod: a file found in a pk3 is opened in it only when it's first read, sought or asked where it
 // starts. A module's file (the UI's, the cgame's) gets the pk3 opened again for it alone, its zip directory
 // read again: a third of a millisecond, and the UI opens thousands of files each map only to see whether
@@ -288,9 +363,11 @@ static void FS_ZipOpenNow( fileHandle_t f ) {
 		fsh[f].zipPending = qfalse;
 		if ( !fsh[f].handleFiles.file.z ) {
 			// a unique handle: the pk3 opened for this file alone
-			fsh[f].handleFiles.file.z = unzOpen( fsh[f].pak->pakFilename );
+			fsh[f].handleFiles.file.z = FS_ZipOpenAgain( fsh[f].pak );
 			if ( !fsh[f].handleFiles.file.z ) {
-				Com_Error( ERR_FATAL, "Couldn't open %s", fsh[f].pak->pakFilename );
+				// replaced since: read where the game still has it open
+				fsh[f].handleFiles.file.z = fsh[f].pak->handle;
+				fsh[f].handleFiles.unique = qfalse;
 			}
 		}
 		unzSetOffset( fsh[f].handleFiles.file.z, fsh[f].zipFilePos );
@@ -1335,6 +1412,54 @@ separate file or a ZIP file.
 */
 extern qboolean		com_fullyInitialized;
 
+// OpenJK-rpmod: every file asked for so far and what was found, so loadpk3 can tell which of a new or changed
+// pk3's files the game already has otherwise, or looked for in vain
+#define FS_ASKED_MISSING	0
+#define FS_ASKED_PAK		1
+#define FS_ASKED_LOOSE		2
+
+typedef struct {
+	uint32_t	crc;	// one in a pk3's
+	int			found;	// FS_ASKED_
+	int			start;	// fs_askedStart then
+} fsAsked_t;
+
+static std::unordered_map<uint64_t, fsAsked_t>	fs_asked;	// by FS_AskedKey
+static int			fs_askedStart;		// how many times the cgame started
+static uint32_t		fs_foundCrc;		// the last file found in a pk3's
+
+// the name whatever its case and slashes, as FS_FilenameCompare takes it (FNV-1a)
+static uint64_t FS_AskedKey( const char *name ) {
+	uint64_t key = 14695981039346656037ULL;
+
+	for ( ; *name; name++ ) {
+		int c = (unsigned char)*name;
+
+		if ( c >= 'A' && c <= 'Z' )
+			c += 'a' - 'A';
+		else if ( c == '\\' || c == ':' )
+			c = '/';
+		key = ( key ^ (uint64_t)c ) * 1099511628211ULL;
+	}
+	return key;
+}
+
+static void FS_Asked( const char *name, int found, uint32_t crc ) {
+#ifndef DEDICATED
+	if ( name[0] == '/' || name[0] == '\\' )
+		name++;
+	fsAsked_t &a = fs_asked[FS_AskedKey( name )];
+	a.crc = crc;
+	a.found = found;
+	a.start = fs_askedStart;
+#endif
+}
+
+// the cgame starts: it asks anew for whatever it lacked before
+void FS_AskedAnew( void ) {
+	fs_askedStart++;
+}
+
 static long FS_FOpenFileRead_Search( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
 	searchpath_t	*search;
 	char			*netpath;
@@ -1503,6 +1628,7 @@ static long FS_FOpenFileRead_Search( const char *filename, fileHandle_t *file, q
 #endif
 						fsh[*file].zipFilePos = pakFile->pos;
 						fsh[*file].zipFileLen = pakFile->len;
+						fs_foundCrc = pakFile->crc;		// OpenJK-rpmod
 
 						if ( fs_debug->integer ) {
 							Com_Printf( "FS_FOpenFileRead: %s (found in '%s')\n",
@@ -1663,11 +1789,18 @@ static long FS_FOpenFileRead_Search( const char *filename, fileHandle_t *file, q
 
 // OpenJK-rpmod: com_loadTimes: what looking for files costs while a map loads, found in a pk3, in a folder or not at all
 long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
-	if ( !com_loadTimes || !com_loadTimes->integer ) {
-		return FS_FOpenFileRead_Search( filename, file, uniqueFILE );
-	}
-	const long long loadStart = Com_LoadTimes_Now();
+	const qboolean timed = (qboolean)( com_loadTimes && com_loadTimes->integer );
+	const long long loadStart = timed ? Com_LoadTimes_Now() : 0;
 	const long len = FS_FOpenFileRead_Search( filename, file, uniqueFILE );
+
+	if ( len < 0 || !file || !*file )
+		FS_Asked( filename, FS_ASKED_MISSING, 0 );
+	else if ( fsh[*file].zipFile )
+		FS_Asked( filename, FS_ASKED_PAK, fs_foundCrc );
+	else
+		FS_Asked( filename, FS_ASKED_LOOSE, 0 );
+	if ( !timed )
+		return len;
 	if ( len < 0 || !file || !*file )
 		Com_LoadTimes_Add( "file system: files looked for, missing", loadStart );
 	else if ( fsh[*file].zipFile )
@@ -2251,7 +2384,11 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 
 	fs_numHeaderLongs = 0;
 
-	uf = unzOpen(zipfile);
+	int64_t			stampSize = 0, stampTime = 0;
+
+	// before it's read: written to meanwhile, it's another one the next time it's looked at
+	FS_PakStamp( zipfile, &stampSize, &stampTime );
+	uf = FS_ZipOpen(zipfile);
 	err = unzGetGlobalInfo (uf,&gi);
 
 	if (err != UNZ_OK)
@@ -2298,6 +2435,8 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 	}
 
 	pack->handle = uf;
+	pack->stampSize = stampSize;
+	pack->stampTime = stampTime;
 	pack->numfiles = gi.number_entry;
 	unzGoToFirstFile(uf);
 
@@ -2318,6 +2457,7 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 		// store the file position in the zip
 		buildBuffer[i].pos = unzGetOffset(uf);
 		buildBuffer[i].len = file_info.uncompressed_size;
+		buildBuffer[i].crc = (uint32_t)file_info.crc;
 		buildBuffer[i].next = pack->hashTable[hash];
 		pack->hashTable[hash] = &buildBuffer[i];
 		unzGoToNextFile(uf);
@@ -2748,18 +2888,20 @@ long FS_ReadFileFromPak( const char *source, const char *filename, void **buffer
 			if ( Q_stricmp( file->name, filename ) ) {
 				continue;
 			}
-			z = unzOpen( pak->pakFilename );
-			if ( !z ) {
-				return -1;
-			}
+			z = FS_ZipOpenAgain( pak );
+			const qboolean own = (qboolean)( z != NULL );
+			if ( !own )
+				z = pak->handle;	// replaced since
 			if ( unzSetOffset( z, file->pos ) != UNZ_OK || unzOpenCurrentFile( z ) != UNZ_OK ) {
-				unzClose( z );
+				if ( own )
+					unzClose( z );
 				return -1;
 			}
 			buf = (byte *)Z_Malloc( file->len + 1, TAG_FILESYS, qfalse );
 			read = unzReadCurrentFile( z, buf, file->len );
 			unzCloseCurrentFile( z );
-			unzClose( z );
+			if ( own )
+				unzClose( z );
 			if ( read != (int)file->len ) {
 				Z_Free( buf );
 				return -1;
@@ -3711,6 +3853,8 @@ FS_Shutdown
 Frees all resources and closes all files
 ================
 */
+static void FS_FreeRetired( qboolean all );
+
 void FS_Shutdown( qboolean closemfp, qboolean keepModuleFiles ) {
 	searchpath_t	*p, *next;
 	int	i;
@@ -3742,6 +3886,8 @@ void FS_Shutdown( qboolean closemfp, qboolean keepModuleFiles ) {
 			else if ( fsh[i].zipFile ) Com_Error(ERR_FATAL, "FS_Shutdown: tried to keep module files when at least one module file is inside of a pak");
 		}
 	}
+
+	FS_FreeRetired( qtrue );	// OpenJK-rpmod
 
 	// free everything
 	for ( p = fs_searchpaths ; p ; p = next ) {
@@ -4862,24 +5008,82 @@ Packs added while the game runs (loadpk3)
 
 static pack_t	*fs_addedPaks[FS_MAX_ADDED_PAKS];	// the last FS_AddNewPaks', for what it added
 static int		fs_numAddedPaks;
+static int		fs_paksChanges;						// how many times that found any
+static std::vector<pack_t *>	fs_retiredPaks;		// those another took the place of: files may still be open in them
 
 // whether a pure server lists the packs the client may use: one added now wouldn't be
 qboolean FS_ServerIsPure( void ) {
 	return (qboolean)( fs_numServerPaks != 0 );
 }
 
-// the pk3s in the game's folders not loaded yet, loaded in front of every other: only the one
-// named, if only is given (with or without .pk3). Their names in names; how many
-int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], int maxNames ) {
+int FS_PaksChanges( void ) {
+	return fs_paksChanges;
+}
+
+// the replaced packs nothing is open in any more
+static void FS_FreeRetired( qboolean all ) {
+	fs_numAddedPaks = 0;	// they point at packs about to go
+	for ( size_t i = 0; i < fs_retiredPaks.size(); ) {
+		qboolean open = qfalse;
+
+		for ( int f = 0; f < MAX_FILE_HANDLES && !all; f++ ) {
+			if ( fsh[f].zipFile && fsh[f].pak == fs_retiredPaks[i] )
+				open = qtrue;
+		}
+		if ( open ) {
+			i++;
+			continue;
+		}
+		FS_FreePak( fs_retiredPaks[i] );
+		fs_retiredPaks.erase( fs_retiredPaks.begin() + i );
+	}
+}
+
+// the pk3s that aren't what they were when they were read, read again in the same place in the order
+static void FS_UpdatePaks( const char *want, char (*names)[MAX_QPATH], qboolean *updated, int maxNames ) {
+	for ( searchpath_t *sp = fs_searchpaths; sp && fs_numAddedPaks < FS_MAX_ADDED_PAKS && fs_numAddedPaks < maxNames; sp = sp->next ) {
+		pack_t *old = sp->pack, *pak;
+		int64_t size, time;
+		char file[MAX_OSPATH];
+
+		if ( !old || ( want[0] && Q_stricmp( old->pakBasename, want ) ) )
+			continue;
+		if ( !FS_PakStamp( old->pakFilename, &size, &time ) || ( size == old->stampSize && time == old->stampTime ) )
+			continue;
+		Com_sprintf( file, sizeof( file ), "%s.pk3", old->pakBasename );
+		pak = FS_LoadZipFile( old->pakFilename, file );
+		if ( !pak ) {
+			Com_Printf( S_COLOR_YELLOW "%s/%s changed, but it can't be read (still being copied?): the old one is used until the next loadpk3\n", old->pakGamename, file );
+			continue;
+		}
+		Q_strncpyz( pak->pakPathname, old->pakPathname, sizeof( pak->pakPathname ) );
+		Q_strncpyz( pak->pakGamename, old->pakGamename, sizeof( pak->pakGamename ) );
+		pak->referenced = old->referenced;
+		pak->noref = old->noref;
+		fs_packFiles += pak->numfiles - old->numfiles;
+		sp->pack = pak;
+		fs_retiredPaks.push_back( old );
+
+		Com_sprintf( names[fs_numAddedPaks], MAX_QPATH, "%s/%s", pak->pakGamename, file );
+		updated[fs_numAddedPaks] = qtrue;
+		fs_addedPaks[fs_numAddedPaks++] = pak;
+	}
+}
+
+// the pk3s in the game's folders not loaded yet, loaded in front of every other, and those changed since they
+// were, read again: only the one named, if only is given (with or without .pk3). Their names in names, and
+// whether it was there before; how many
+int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], qboolean *updated, int maxNames ) {
 	char want[MAX_QPATH];
 
-	fs_numAddedPaks = 0;
+	FS_FreeRetired( qfalse );
 	want[0] = '\0';
 	if ( only && only[0] ) {
 		Q_strncpyz( want, only, sizeof( want ) );
 		if ( strlen( want ) > 4 && !Q_stricmp( want + strlen( want ) - 4, ".pk3" ) )
 			want[strlen( want ) - 4] = '\0';
 	}
+	FS_UpdatePaks( want, names, updated, maxNames );
 
 	for ( searchpath_t *dirSp = fs_searchpaths; dirSp; dirSp = dirSp->next ) {
 		directory_t *dir = dirSp->dir;
@@ -4889,7 +5093,7 @@ int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], int maxNames ) {
 		if ( !dir )
 			continue;
 		pakfiles = Sys_ListFiles( dir->fullpath, ".pk3", NULL, &numfiles, qfalse );
-		for ( int i = 0; i < numfiles && fs_numAddedPaks < FS_MAX_ADDED_PAKS; i++ ) {
+		for ( int i = 0; i < numfiles && fs_numAddedPaks < FS_MAX_ADDED_PAKS && fs_numAddedPaks < maxNames; i++ ) {
 			char base[MAX_OSPATH], pakfile[MAX_OSPATH];
 			qboolean loaded = qfalse;
 			pack_t *pak;
@@ -4912,8 +5116,10 @@ int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], int maxNames ) {
 			}
 			if ( loaded )
 				continue;
-			if ( ( pak = FS_LoadZipFile( pakfile, pakfiles[i] ) ) == 0 )
+			if ( ( pak = FS_LoadZipFile( pakfile, pakfiles[i] ) ) == 0 ) {
+				Com_Printf( S_COLOR_YELLOW "%s/%s can't be read (still being copied?)\n", dir->gamedir, pakfiles[i] );
 				continue;
+			}
 
 			Q_strncpyz( pak->pakPathname, dir->fullpath, sizeof( pak->pakPathname ) );
 			Q_strncpyz( pak->pakGamename, dir->gamedir, sizeof( pak->pakGamename ) );
@@ -4926,13 +5132,72 @@ int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], int maxNames ) {
 			search->next = fs_searchpaths;
 			fs_searchpaths = search;
 
-			if ( fs_numAddedPaks < maxNames )
-				Com_sprintf( names[fs_numAddedPaks], MAX_QPATH, "%s/%s.pk3", pak->pakGamename, pak->pakBasename );
+			Com_sprintf( names[fs_numAddedPaks], MAX_QPATH, "%s/%s.pk3", pak->pakGamename, pak->pakBasename );
+			updated[fs_numAddedPaks] = qfalse;
 			fs_addedPaks[fs_numAddedPaks++] = pak;
 		}
 		Sys_FreeFileList( pakfiles );
 	}
+	if ( fs_numAddedPaks )
+		fs_paksChanges++;
 	return fs_numAddedPaks;
+}
+
+// what asking for it finds now
+static int FS_FindNow( const char *name, uint32_t *crc ) {
+	*crc = 0;
+	for ( const searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		if ( sp->pack ) {
+			if ( !FS_PakIsPure( sp->pack ) )
+				continue;
+			for ( const fileInPack_t *f = sp->pack->hashTable[FS_HashFileName( name, sp->pack->hashSize )]; f; f = f->next ) {
+				if ( !FS_FilenameCompare( f->name, name ) ) {
+					*crc = f->crc;
+					return FS_ASKED_PAK;
+				}
+			}
+		} else if ( sp->dir && !fs_numServerPaks ) {
+			int64_t size, time;
+
+			if ( FS_PakStamp( FS_BuildOSPath( sp->dir->path, sp->dir->gamedir, name ), &size, &time ) )
+				return FS_ASKED_LOOSE;
+		}
+	}
+	return FS_ASKED_MISSING;
+}
+
+// each file the game asked for that the last FS_AddNewPaks changed: there otherwise than it was, there now when
+// it was missing (since the cgame last started: what it lacked before is asked for again), or gone. Told once. And
+// each it never asked for
+void FS_AddedPaksChanged( void (*changed)( const char *name, fsChange_t change, void *ctx ), void *ctx ) {
+	std::vector<const pack_t *> paks( fs_addedPaks, fs_addedPaks + fs_numAddedPaks );
+
+	paks.insert( paks.end(), fs_retiredPaks.begin(), fs_retiredPaks.end() );
+	for ( size_t p = 0; p < paks.size(); p++ ) {
+		for ( int i = 0; i < paks[p]->numfiles; i++ ) {
+			const char *name = paks[p]->buildBuffer[i].name;
+			std::unordered_map<uint64_t, fsAsked_t>::iterator it;
+			uint32_t crc;
+			int found;
+
+			if ( !name || !name[0] || name[strlen( name ) - 1] == '/' )
+				continue;
+			it = fs_asked.find( FS_AskedKey( name ) );
+			if ( it == fs_asked.end() ) {
+				if ( p < (size_t)fs_numAddedPaks )
+					changed( name, FS_CHANGE_NEW, ctx );
+				continue;
+			}
+			found = FS_FindNow( name, &crc );
+			if ( found == it->second.found && crc == it->second.crc )
+				continue;
+			const qboolean wasMissing = (qboolean)( it->second.found == FS_ASKED_MISSING ), old = (qboolean)( it->second.start != fs_askedStart );
+			it->second.found = found;
+			it->second.crc = crc;
+			if ( !wasMissing || !old )
+				changed( name, wasMissing ? FS_CHANGE_FOUND : FS_CHANGE_OTHER, ctx );
+		}
+	}
 }
 
 // whether a file in the packs the last FS_AddNewPaks added starts with start
@@ -4957,33 +5222,4 @@ qboolean FS_AddedPaksHave( const char *start ) {
 		}
 	}
 	return qfalse;
-}
-
-// the files in dir with that extension in the packs the last FS_AddNewPaks added, each once
-// ("shaders/x.shader"); how many
-int FS_AddedPaksFiles( const char *dir, const char *ext, char (*names)[MAX_QPATH], int maxNames ) {
-	const int dirLen = (int)strlen( dir ), extLen = (int)strlen( ext );
-	int count = 0;
-
-	for ( int p = 0; p < fs_numAddedPaks; p++ ) {
-		const pack_t *pak = fs_addedPaks[p];
-
-		for ( int h = 0; h < pak->hashSize; h++ ) {
-			for ( const fileInPack_t *f = pak->hashTable[h]; f && count < maxNames; f = f->next ) {
-				const int len = (int)strlen( f->name );
-				qboolean dup = qfalse;
-
-				if ( len <= dirLen + extLen || Q_stricmpn( f->name, dir, dirLen ) || Q_stricmp( f->name + len - extLen, ext )
-					|| strchr( f->name + dirLen, '/' ) )
-					continue;
-				for ( int i = 0; i < count; i++ ) {
-					if ( !Q_stricmp( names[i], f->name ) )
-						dup = qtrue;
-				}
-				if ( !dup )
-					Q_strncpyz( names[count++], f->name, MAX_QPATH );
-			}
-		}
-	}
-	return count;
 }

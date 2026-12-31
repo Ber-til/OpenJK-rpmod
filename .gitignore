@@ -194,3 +194,6 @@ compile_commands.json
 #############
 [Bb]uild*/
 cmake-build-*
+
+# the asset updater's test key (tests/assets/mock_server.py)
+tests/assets/mock_key.json

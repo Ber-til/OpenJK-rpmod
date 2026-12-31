@@ -45,11 +45,20 @@ static SDL_Window *screen = NULL;
 static SDL_GLContext opengl_context;
 static float displayAspect;
 
+// r_fullscreen 2: a window with no border over the whole monitor, at the desktop's own resolution.
+// To the rest of the game it's a window (glConfig.isFullscreen is false): the desktop's mode and
+// colours are left alone, and the console lets the mouse go to another monitor
+#define FULLSCREEN_BORDERLESS	2
+
+static bool	borderlessWindow;	// the window there is now is one
+static int	lastDisplay;		// the monitor the last window was on: the next one opens there
+
 cvar_t *r_sdlDriver;
 cvar_t *r_allowSoftwareGL;
 
 // Window cvars
 cvar_t	*r_fullscreen = 0;
+cvar_t	*r_borderlessMonitor;
 cvar_t	*r_noborder;
 cvar_t	*r_centerWindow;
 cvar_t	*r_customwidth;
@@ -164,6 +173,10 @@ void WIN_Present( window_t *window )
 			}
 		}
 	}
+
+	// to and from borderless the picture's size changes: a vid_restart does it, not this
+	if ( r_fullscreen->modified && ( borderlessWindow || r_fullscreen->integer == FULLSCREEN_BORDERLESS ) )
+		r_fullscreen->modified = qfalse;
 
 	if ( r_fullscreen->modified )
 	{
@@ -322,8 +335,9 @@ static bool GLimp_DetectAvailableModes(void)
 GLimp_SetMode
 ===============
 */
-static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDesc, const char *windowTitle, int mode, qboolean fullscreen, qboolean noborder)
+static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDesc, const char *windowTitle, int mode, int fullscreen, qboolean noborder)
 {
+	const bool borderless = fullscreen == FULLSCREEN_BORDERLESS;
 	int perChannelColorBits;
 	int colorBits, depthBits, stencilBits;
 	int samples;
@@ -331,8 +345,18 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	SDL_Surface *icon = NULL;
 	Uint32 flags = SDL_WINDOW_SHOWN;
 	SDL_DisplayMode desktopMode;
-	int display = 0;
-	int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED;
+	int display = lastDisplay < SDL_GetNumVideoDisplays() ? lastDisplay : 0;
+	int x, y;
+	int extraRow = 0;
+
+	if ( borderless )
+	{
+		fullscreen = 0;
+		mode = -2;		// the desktop's resolution, whatever r_mode is
+		if ( r_borderlessMonitor->integer > 0 && r_borderlessMonitor->integer <= SDL_GetNumVideoDisplays() )
+			display = r_borderlessMonitor->integer - 1;
+	}
+	x = y = SDL_WINDOWPOS_UNDEFINED_DISPLAY( display );
 
 	if ( windowDesc->api == GRAPHICS_API_OPENGL )
 	{
@@ -367,6 +391,10 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 			Com_DPrintf( "SDL_GetWindowDisplayIndex() failed: %s\n", SDL_GetError() );
 		}
 	}
+
+	// the monitor asked for, not the one the last window was on
+	if ( borderless && r_borderlessMonitor->integer > 0 && r_borderlessMonitor->integer <= SDL_GetNumVideoDisplays() )
+		display = r_borderlessMonitor->integer - 1;
 
 	if( display >= 0 && SDL_GetDesktopDisplayMode( display, &desktopMode ) == 0 )
 	{
@@ -409,11 +437,34 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	Com_Printf( " %d %d\n", glConfig->vidWidth, glConfig->vidHeight);
 
 	// Center window
-	if( r_centerWindow->integer && !fullscreen )
+	if( r_centerWindow->integer && !fullscreen && !borderless )
 	{
-		x = ( desktopMode.w / 2 ) - ( glConfig->vidWidth / 2 );
-		y = ( desktopMode.h / 2 ) - ( glConfig->vidHeight / 2 );
+		SDL_Rect bounds = { 0, 0, 0, 0 };
+
+		SDL_GetDisplayBounds( Q_max( display, 0 ), &bounds );
+		x = bounds.x + ( desktopMode.w / 2 ) - ( glConfig->vidWidth / 2 );
+		y = bounds.y + ( desktopMode.h / 2 ) - ( glConfig->vidHeight / 2 );
 	}
+
+#ifdef _WIN32
+	if ( borderless )
+	{
+		SDL_Rect bounds;
+
+		if ( SDL_GetDisplayBounds( Q_max( display, 0 ), &bounds ) == 0 )
+		{
+			x = bounds.x;
+			y = bounds.y;
+			// OpenGL drivers make a window of just the monitor's size full screen by themselves: a
+			// black screen at each Alt+Tab, and nothing goes over it. One row more, above the
+			// monitor, and it stays a window. The picture is drawn from the bottom up, so it's
+			// where it was. Vulkan is told instead (vk_create_swapchain)
+			if ( windowDesc->api == GRAPHICS_API_OPENGL )
+				extraRow = 1;
+			y -= extraRow;
+		}
+	}
+#endif
 
 	// Destroy existing state if it exists
 	if( opengl_context != NULL )
@@ -424,7 +475,8 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 
 	if( screen != NULL )
 	{
-		SDL_GetWindowPosition( screen, &x, &y );
+		if ( !borderless && !borderlessWindow )
+			SDL_GetWindowPosition( screen, &x, &y );
 		Com_DPrintf( "Existing window at %dx%d before being destroyed\n", x, y );
 		SDL_DestroyWindow( screen );
 		screen = NULL;
@@ -439,6 +491,18 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 #endif
 		glConfig->isFullscreen = qtrue;
 	}
+	else if( borderless )
+	{
+#ifdef _WIN32
+		// a plain window over the monitor. SDL's own (FULLSCREEN_DESKTOP) puts itself in front again
+		// each time the mouse is let go (WIN_SetWindowGrab), and so takes the mouse back from
+		// whatever was gone to
+		flags |= SDL_WINDOW_BORDERLESS;
+#else
+		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
+		glConfig->isFullscreen = qfalse;
+	}
 	else
 	{
 		if( noborder )
@@ -446,6 +510,11 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 
 		glConfig->isFullscreen = qfalse;
 	}
+
+	borderlessWindow = borderless;
+	// borderless stays where it is when another window is clicked, and lets that one over it
+	SDL_SetHint( SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, borderless ? "0" : NULL );
+	SDL_SetHint( SDL_HINT_ALLOW_TOPMOST, borderless ? "0" : NULL );
 
 	colorBits = r_colorbits->integer;
 	if ((!colorBits) || (colorBits >= 32))
@@ -585,7 +654,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 			}
 
 			if( ( screen = SDL_CreateWindow( windowTitle, x, y,
-					glConfig->vidWidth, glConfig->vidHeight, flags ) ) == NULL )
+					glConfig->vidWidth, glConfig->vidHeight + extraRow, flags ) ) == NULL )
 			{
 				Com_DPrintf( "SDL_CreateWindow failed: %s\n", SDL_GetError( ) );
 				continue;
@@ -649,7 +718,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	{
 		// Just create a regular window
 		if( ( screen = SDL_CreateWindow( windowTitle, x, y,
-				glConfig->vidWidth, glConfig->vidHeight, flags ) ) == NULL )
+				glConfig->vidWidth, glConfig->vidHeight + extraRow, flags ) ) == NULL )
 		{
 			Com_DPrintf( "SDL_CreateWindow failed: %s\n", SDL_GetError( ) );
 		}
@@ -670,6 +739,17 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 
 	SDL_FreeSurface( icon );
 
+	if ( borderless && screen )
+	{
+		// what the window really got is what's drawn
+		SDL_GetWindowSize( screen, &glConfig->vidWidth, &glConfig->vidHeight );
+		glConfig->vidHeight -= extraRow;
+		// the modes are found by the window's size, and none has the row more
+		if ( extraRow )
+			SDL_SetWindowDisplayMode( screen, &desktopMode );
+		Com_Printf( "Borderless on monitor %d: %d x %d\n", SDL_GetWindowDisplayIndex( screen ) + 1, glConfig->vidWidth, glConfig->vidHeight );
+	}
+
 	if (!GLimp_DetectAvailableModes())
 	{
 		return RSERR_UNKNOWN;
@@ -683,7 +763,7 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 GLimp_StartDriverAndSetMode
 ===============
 */
-static qboolean GLimp_StartDriverAndSetMode(glconfig_t *glConfig, const windowDesc_t *windowDesc, int mode, qboolean fullscreen, qboolean noborder)
+static qboolean GLimp_StartDriverAndSetMode(glconfig_t *glConfig, const windowDesc_t *windowDesc, int mode, int fullscreen, qboolean noborder)
 {
 	rserr_t err;
 
@@ -714,12 +794,12 @@ static qboolean GLimp_StartDriverAndSetMode(glconfig_t *glConfig, const windowDe
 		Com_Error( ERR_FATAL, "SDL_GetNumVideoDisplays() FAILED (%s)", SDL_GetError() );
 	}
 
-	if (fullscreen && Cvar_VariableIntegerValue( "in_nograb" ) )
+	if (fullscreen && fullscreen != FULLSCREEN_BORDERLESS && Cvar_VariableIntegerValue( "in_nograb" ) )
 	{
 		Com_Printf( "Fullscreen not allowed with in_nograb 1\n");
 		Cvar_Set( "r_fullscreen", "0" );
 		r_fullscreen->modified = qfalse;
-		fullscreen = qfalse;
+		fullscreen = 0;
 	}
 
 	err = GLimp_SetMode(glConfig, windowDesc, CLIENT_WINDOW_TITLE, mode, fullscreen, noborder);
@@ -751,7 +831,8 @@ window_t WIN_Init( const windowDesc_t *windowDesc, glconfig_t *glConfig )
 	r_allowSoftwareGL	= Cvar_Get( "r_allowSoftwareGL",	"0",		CVAR_ARCHIVE_ND|CVAR_LATCH );
 
 	// Window cvars
-	r_fullscreen		= Cvar_Get( "r_fullscreen",			"0",		CVAR_ARCHIVE|CVAR_LATCH );
+	r_fullscreen		= Cvar_Get( "r_fullscreen",			"0",		CVAR_ARCHIVE|CVAR_LATCH );	// 0 a window, 1 full screen, 2 borderless
+	r_borderlessMonitor	= Cvar_Get( "r_borderlessMonitor",	"0",		CVAR_ARCHIVE|CVAR_LATCH );	// 1, 2..., or 0 for the one the game is on
 	r_noborder			= Cvar_Get( "r_noborder",			"0",		CVAR_ARCHIVE|CVAR_LATCH );
 	r_centerWindow		= Cvar_Get( "r_centerWindow",		"0",		CVAR_ARCHIVE|CVAR_LATCH );
 	r_customwidth		= Cvar_Get( "r_customwidth",		"1600",		CVAR_ARCHIVE|CVAR_LATCH );
@@ -772,7 +853,7 @@ window_t WIN_Init( const windowDesc_t *windowDesc, glconfig_t *glConfig )
 
 	// Create the window and set up the context
 	if(!GLimp_StartDriverAndSetMode( glConfig, windowDesc, r_mode->integer,
-										(qboolean)r_fullscreen->integer, (qboolean)r_noborder->integer ))
+										r_fullscreen->integer, (qboolean)r_noborder->integer ))
 	{
 		if( r_mode->integer != R_MODE_FALLBACK )
 		{
@@ -844,6 +925,7 @@ void WIN_Shutdown( void )
 	}
 
 	if ( screen ) {
+		lastDisplay = Q_max( SDL_GetWindowDisplayIndex( screen ), 0 );
 		SDL_DestroyWindow( screen );
 		screen = NULL;
 	}

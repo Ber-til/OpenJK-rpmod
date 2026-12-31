@@ -2216,6 +2216,7 @@ struct shaderCommands_s
 #ifdef USE_PMLIGHT
 	const dlight_t	*light;
 	qboolean		dlightPass;
+	qboolean		reliefPass;	// OpenJK-rpmod: r_relief 2
 	qboolean		dlightUpdateParams;
 #endif
 
@@ -2369,10 +2370,15 @@ void RE_RenderSkyScene( const refdef_t *fd );									// OpenJK-rpmod
 void RE_SetDepthOfField( float focus, float range, float blur );					// OpenJK-rpmod
 void RE_SetScreenFilter( const screenFilter_t *filter );							// OpenJK-rpmod
 int vk_rpmod_split( const drawSurf_t *drawSurfs, int numDrawSurfs );				// OpenJK-rpmod
+int vk_rpmod_relief_split( const drawSurf_t *drawSurfs, int numDrawSurfs );		// OpenJK-rpmod: r_relief 2
+void vk_rpmod_relief_surfs( drawSurf_t *drawSurfs, int numDrawSurfs );
+qboolean vk_rpmod_relief_uniform( vkUniform_t *uniform, const shader_t *shader );
 void vk_rpmod_after_opaque( drawSurf_t *drawSurfs, int numDrawSurfs, int numAll );
 qboolean vk_rpmod_sky_sun( vec3_t dir, vec3_t color );	// OpenJK-rpmod: the sky composer's sun, else the map's (vk_rpmod_post.cpp)
 int R_WetZones( vec3_t *mins, vec3_t *maxs, float *wetness, int max );					// OpenJK-rpmod: the rain boxes' wet ground (tr_WorldEffects.cpp)			// OpenJK-rpmod
 int RE_ForgetMissing( const char **shaderFiles, int numShaderFiles );				// OpenJK-rpmod: loadpk3
+int RE_ShaderLoaded( const char *name );
+qboolean RE_GarmentPose( CGhoul2Info_v &garment, CGhoul2Info_v &body );
 int R_ForgetBadSkins( void );														// OpenJK-rpmod: loadpk3
 // OpenJK-rpmod: the map editor's fog
 #define MAX_ADDED_FOGS 16		// fog volumes the client adds
@@ -2419,6 +2425,9 @@ public:
 	mdxmVBOMesh_t	*vboMesh;
 #endif
 	mdxmSurface_t	*surfaceData;		// pointer to surface data loaded into file - only used by client renderer DO NOT USE IN GAME SIDE - if there is a vid restart this will be out of wack on the game
+	int				garmentMotion;		// OpenJK-rpmod: tr_garment.h, 0 none
+	qboolean		garmentOn;
+	float			garmentPull;
 #ifdef _G2_GORE
 	float			*alternateTex;		// alternate texture coordinates.
 	srfG2GoreSurface_t *goreVBO;		// alternate texture coordinates.
@@ -2435,6 +2444,9 @@ public:
 		ident			= src.ident;
 		boneCache		= src.boneCache;
 		surfaceData		= src.surfaceData;
+		garmentMotion = src.garmentMotion;
+		garmentOn = src.garmentOn;
+		garmentPull = src.garmentPull;
 #ifdef _G2_GORE
 		alternateTex	= src.alternateTex;
 		goreVBO			= src.goreVBO;
@@ -2455,11 +2467,17 @@ CRenderableSurface():
 #endif
 #ifdef _G2_GORE
 	surfaceData( nullptr ),
+	garmentMotion( 0 ),
+	garmentOn( qfalse ),
+	garmentPull( 0.0f ),
 	alternateTex( nullptr ),
 	goreVBO( nullptr ),
 	goreChain( nullptr )
 #else
-	surfaceData( 0 )
+	surfaceData( 0 ),
+	garmentMotion( 0 ),
+	garmentOn( qfalse ),
+	garmentPull( 0.0f )
 #endif
 	{}
 
@@ -2469,6 +2487,9 @@ CRenderableSurface():
 		ident			= SF_MDX;
 		boneCache		= nullptr;
 		surfaceData		= nullptr;
+		garmentMotion = 0;
+		garmentOn = qfalse;
+		garmentPull = 0.0f;
 #ifdef _G2_GORE
 		alternateTex	= nullptr;
 		goreVBO			= nullptr;

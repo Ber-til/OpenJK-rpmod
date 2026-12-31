@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/qcommon.h"
 #include "ghoul2/G2.h"
 #include "ghoul2/g2_local.h"
+#include "rd-common/tr_garment.h"	// OpenJK-rpmod
 #ifdef _G2_GORE
 #include "ghoul2/G2_gore.h"
 #endif
@@ -742,6 +743,7 @@ public:
 	model_t			*currentModel;
 	int				lod;
 	boltInfo_v		&boltList;
+	const refEntity_t	*garment = nullptr;		// OpenJK-rpmod: whose data.garment moves it
 #ifdef _G2_GORE
 	shader_t		*gore_shader;
 	CGoreSet		*gore_set;
@@ -2420,6 +2422,27 @@ static qboolean G2_InnerSurface( const char *name ) {
 	return qfalse;
 }
 
+// OpenJK-rpmod: a garment's surfaces moved as they're drawn (RB_SurfaceGhoul)
+static void G2_SetGarment( const CRenderSurface &RS, CRenderableSurface *surf ) {
+	if ( !RS.garment )
+		return;
+	surf->garmentMotion = RS.garment->data.garment.motion;
+	surf->garmentOn = RS.garment->data.garment.on;
+	surf->garmentPull = RS.garment->data.garment.pull;
+}
+
+// OpenJK-rpmod: a garment's model stood as the body is (re.ext.GarmentPose)
+qboolean RE_GarmentPose( CGhoul2Info_v &garment, CGhoul2Info_v &body ) {
+	if ( !garment.IsValid() || !body.IsValid() || garment.size() < 1 || body.size() < 1
+		|| !G2_SetupModelPointers( &garment[0] ) || !G2_SetupModelPointers( &body[0] ) )
+		return qfalse;
+	if ( garment[0].aHeader != body[0].aHeader )
+		return qfalse;
+	garment[0].mBlist = body[0].mBlist;
+	garment[0].mAnimFrameDefault = body[0].mAnimFrameDefault;
+	return qtrue;
+}
+
 void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from SP.
 {
 #ifdef G2_PERFORMANCE_ANALYSIS
@@ -2509,6 +2532,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 				newSurf->surfaceData = surface;
 			}
 			newSurf->boneCache = RS.boneCache;
+			G2_SetGarment( RS, newSurf );
 			R_AddDrawSurf( (surfaceType_t *)newSurf, tr.shadowShader, 0, qfalse );
 		}
 
@@ -2521,6 +2545,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 			CRenderableSurface *newSurf = new CRenderableSurface;
 			newSurf->surfaceData = surface;
 			newSurf->boneCache = RS.boneCache;
+			G2_SetGarment( RS, newSurf );
 			R_AddDrawSurf( (surfaceType_t *)newSurf, tr.projectionShadowShader, 0, qfalse );
 		}
 
@@ -2530,6 +2555,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 			CRenderableSurface *newSurf = new CRenderableSurface;
 			newSurf->surfaceData = surface;
 			newSurf->boneCache = RS.boneCache;
+			G2_SetGarment( RS, newSurf );
 			R_AddDrawSurf( (surfaceType_t *)newSurf, (shader_t *)shader, RS.fogNum, qfalse );
 
 #ifdef _G2_GORE
@@ -3380,6 +3406,8 @@ void R_AddGhoulSurfaces( trRefEntity_t *ent ) {
 #else
 			CRenderSurface RS(ghoul2[i].mSurfaceRoot, ghoul2[i].mSlist, cust_shader, fogNum, personalModel, ghoul2[i].mBoneCache, ent->e.renderfx, skin, (model_t *)ghoul2[i].currentModel, whichLod, ghoul2[i].mBltlist);
 #endif
+			if ( i == 0 && ent->e.reType == RT_MODEL && ent->e.data.garment.tag == GARMENT_TAG )
+				RS.garment = &ent->e;		// OpenJK-rpmod
 			if (!personalModel && (RS.renderfx & RF_SHADOW_PLANE) && !bInShadowRange(ent->e.origin))
 			{
 				RS.renderfx |= RF_NOSHADOW;
@@ -3633,7 +3661,11 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 #endif
 
 	// first up, sanity check our numbers
-	RB_CheckOverflow( surface->numVerts, surface->numTriangles );
+	// OpenJK-rpmod: a garment on its way on or off (tr_garment.h)
+	const bool lined = Garment_Lined( surf->garmentMotion ) && surface->numTriangles < SHADER_MAX_INDEXES / 6;
+	std::vector<mdxmVertex_t> folded;
+
+	RB_CheckOverflow( surface->numVerts, lined ? surface->numTriangles * 6 : surface->numTriangles );
 
 	//
 	// deform the vertexes by the lerped bones
@@ -3659,6 +3691,16 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 	}
 	tess.numIndexes += indexes*3;
 #endif
+	if ( lined ) {
+		const int count = surface->numTriangles * 3;
+
+		for ( int i = 0; i < count; i += 3 ) {
+			tess.indexes[baseIndex + count + i] = tess.indexes[baseIndex + i];
+			tess.indexes[baseIndex + count + i + 1] = tess.indexes[baseIndex + i + 2];
+			tess.indexes[baseIndex + count + i + 2] = tess.indexes[baseIndex + i + 1];
+		}
+		tess.numIndexes += count;
+	}
 
 	numVerts = surface->numVerts;
 
@@ -3666,6 +3708,7 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 	baseVertex = tess.numVertexes;
 	v = (mdxmVertex_t *) ((byte *)surface + surface->ofsVerts);
 	pTexCoords = (mdxmVertexTexCoord_t *) &v[numVerts];
+	v = Garment_Fold( v, numVerts, surf->garmentMotion, surf->garmentPull, folded );
 
 //	if (r_ghoul2fastnormals&&r_ghoul2fastnormals->integer==0)
 #if 0
@@ -3791,6 +3834,10 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 #if 0
 	}
 #endif
+
+	if ( surf->garmentMotion )
+		Garment_Move( (const mdxmVertex_t *)( (byte *)surface + surface->ofsVerts ), &tess.xyz[tess.numVertexes], &tess.normal[tess.numVertexes],
+			numVerts, surf->garmentMotion, (bool)( surf->garmentOn != qfalse ), surf->garmentPull );
 
 #ifdef _G2_GORE
 	CRenderableSurface *storeSurf = surf;

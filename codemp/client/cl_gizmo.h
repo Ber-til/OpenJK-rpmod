@@ -50,6 +50,7 @@ void GZ_Begin( gzDrag_t *drag, const gzView_t *v, const vec3_t pivot, int axis, 
 float GZ_Amount( const gzDrag_t *drag, float mx, float my, int grid );
 void GZ_Target( const gzDrag_t *drag, float mx, float my, int grid, vec3_t out );
 void GZ_DrawCursor( float x, float y );
+void GZ_ScreenLine( float x0, float y0, float x1, float y1, float thick );	// in the colour set
 
 // the same along any three ways (unit vectors), not the world's; names NULL for X Y Z
 void GZ_DrawAxes( const gzView_t *v, const vec3_t pivot, const vec3_t dirs[3], int hot, const char * const *names );

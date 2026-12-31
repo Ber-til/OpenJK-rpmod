@@ -1579,8 +1579,7 @@ void CL_Instruments_KeyEvent( int key, qboolean down ) {
 }
 
 void CL_Instruments_MouseEvent( int dx, int dy ) {
-	in.cursorX = Com_Clamp( 0, SCREEN_WIDTH, in.cursorX + dx );
-	in.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, in.cursorY + dy );
+	CL_MenuCursor( &in.cursorX, &in.cursorY, dx, dy );
 }
 
 void CL_Instruments_Escape( void ) {

@@ -12,12 +12,14 @@
 layout(set = 0, binding = 0) uniform sampler2D sourceTexture;
 layout(set = 1, binding = 0) uniform sampler2D distanceTexture;
 layout(set = 2, binding = 0) uniform sampler2D sunMap;			// where the sun reaches
+#define SKY_TABLE_SET 3
+#include "skytable.glsl"
 
 // rect: the view's pixels; a: tan half fov across and down, far plane, time in seconds
 // right, down, fwd: the camera's axes in the world, its x, y, z in w
 // sun: toward the sun in the world, w the haze's thickness
 // b: cloud cover 0 to 1, the wind's drift x and y, the cloud shadows' strength
-// c: rain 0 to 1, where the haze starts (world units), unused, unused
+// c: rain 0 to 1, where the haze starts (world units), 1 for a composed sky, unused
 layout(push_constant) uniform Params {
 	vec4 rect;
 	vec4 a;
@@ -136,7 +138,8 @@ void main()
 		const float height = exp( -max( 0.0, W.z - cam.z + 256.0 ) / 3000.0 );
 		const float amount = ( 1.0 - exp( -far * pc.sun.w / 10000.0 ) ) * height;
 		const vec3 dir = normalize( ToWorld( P ) );
-		const vec3 haze = SkyColor( normalize( vec3( dir.xy, max( dir.z, 0.02 ) ) ), sun ) + vec3( 0.03 ) * pc.c.x;
+		const vec3 to = normalize( vec3( dir.xy, max( dir.z, 0.02 ) ) );
+		const vec3 haze = pc.c.z > 0.0 ? ToScreen( SkyFront( to, SkyAir( to, sun ), pc.b.x, pc.c.x ) ) : SkyColor( to, sun ) + vec3( 0.03 ) * pc.c.x;
 		c = mix( c, haze, clamp( amount, 0.0, 0.85 ) );
 	}
 

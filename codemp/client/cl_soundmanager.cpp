@@ -129,6 +129,7 @@ typedef struct {
 	const char	*exts[2];
 	const char	*what;			// "sounds", for the messages
 	qboolean	indexed;
+	int			paks;			// CL_LoadPk3_Newer's
 
 	smAsset_t	*assets;
 	int			numAssets, numCustom;
@@ -954,7 +955,7 @@ static qboolean SM_Open( smOpen_t which ) {
 	sm.font = re->RegisterFont( "arialnb" );
 	if ( !sm.font )
 		sm.font = cls.menuFont;
-	if ( !b->indexed )
+	if ( CL_LoadPk3_Newer( &b->paks ) || !b->indexed )
 		SM_BuildIndex( b );
 	sm.open = which;
 	sm.forStory = qfalse;
@@ -1304,8 +1305,7 @@ void CL_SoundManager_CharEvent( int ch ) {
 }
 
 void CL_SoundManager_MouseEvent( int dx, int dy ) {
-	sm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sm.cursorX + dx );
-	sm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sm.cursorY + dy );
+	CL_MenuCursor( &sm.cursorX, &sm.cursorY, dx, dy );
 }
 
 // escape backs out one level: the player list, a text box, then the manager

@@ -49,7 +49,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //   cmd:cin/<verb>/...
 //     a cinematic camera for everyone with this client; see cl_rpcinematic.cpp.
 //
-//   cmd:map/<verb>/...
+//   cmd:layers/<version>: <map>
 //     an admin's map edits, shown to everyone on the map; see cl_mapeditor.cpp.
 //
 //   cmd:mine/<client number>/<part>/<parts>: <shader>><shader>|...
@@ -96,9 +96,14 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //     the NPCs' targetnames, from an admin's npc list, shown when the crosshair is on one; see
 //     cl_npcnames.cpp. Part 1 starts the list over.
 //
+//   cmd:aura/model/<model>: hide | light | neutral | dark | <r g b> | clear, cmd:aura/clear
+//     how Force Sense shows the NPCs of a model, from an admin's /aura model; see cl_aura.cpp.
+//
 // Hooks only ever show things: nothing a server sends here runs a command.
 
 #include "client.h"
+#include "cl_presence.h"
+#include "cl_outfit.h"
 #include "cl_space_local.h"
 
 #define RH_PREFIX		"cmd:"
@@ -435,6 +440,10 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_HeadLook_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
+	if ( !Q_stricmp( argv[0], "outfit" ) ) {
+		CL_Outfit_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
 	if ( !Q_stricmp( argv[0], "camshake" ) ) {
 		CL_CamShake_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
@@ -475,8 +484,8 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_RpCinematic_Hook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
-	if ( !Q_stricmp( argv[0], "map" ) ) {
-		CL_MapEditor_Hook( argv + 1, argc - 1, message );
+	if ( !Q_stricmp( argv[0], "layers" ) ) {
+		CL_MapEditor_LayersHook();
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "mine" ) ) {
@@ -507,6 +516,11 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_SpaceLife_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
+	if ( !Q_stricmp( argv[0], "where" ) ) {
+		if ( argc >= 2 )
+			CL_Presence_WhereHook( atoi( argv[1] ) );
+		return RH_DROP;
+	}
 	if ( !Q_stricmp( argv[0], "mind" ) ) {
 		CL_Telepathy_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
@@ -523,6 +537,10 @@ static rhResult_t RH_Run( const char *text ) {
 		CL_Characters_OfferHook( argv + 1, argc - 1 );
 		return RH_DROP;
 	}
+	if ( !Q_stricmp( argv[0], "storyoffer" ) ) {
+		CL_Storyteller_OfferHook( argv + 1, argc - 1 );
+		return RH_DROP;
+	}
 	if ( !Q_stricmp( argv[0], "story" ) ) {
 		CL_Storyteller_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
@@ -533,6 +551,10 @@ static rhResult_t RH_Run( const char *text ) {
 	}
 	if ( !Q_stricmp( argv[0], "npcnames" ) ) {
 		CL_NpcNames_Hook( argv + 1, argc - 1, message );
+		return RH_DROP;
+	}
+	if ( !Q_stricmp( argv[0], "aura" ) ) {
+		CL_Aura_Hook( argv + 1, argc - 1, message );
 		return RH_DROP;
 	}
 	if ( !Q_stricmp( argv[0], "sky" ) ) {

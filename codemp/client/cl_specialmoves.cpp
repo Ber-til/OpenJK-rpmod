@@ -875,8 +875,7 @@ void CL_SpecialMoves_KeyEvent( int key, qboolean down ) {
 }
 
 void CL_SpecialMoves_MouseEvent( int dx, int dy ) {
-	sm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sm.cursorX + dx );
-	sm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sm.cursorY + dy );
+	CL_MenuCursor( &sm.cursorX, &sm.cursorY, dx, dy );
 }
 
 // a bind waited on first, then closed

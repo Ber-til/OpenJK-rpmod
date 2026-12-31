@@ -37,6 +37,7 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Chat Capitals](#chat-capitals)
 - [Console Key](#console-key)
 - [Saber Light](#saber-light)
+- [Your Own Deflections](#your-own-deflections)
 - [NPC Names](#npc-names)
 - [RPMod Colors in the Console](#rpmod-colors-in-the-console)
 - [Chat Range in the Console](#chat-range-in-the-console)
@@ -46,6 +47,8 @@ Some features reach other players through C1B3R, so only those with this client 
 - [Fighter Takeoff Guard](#fighter-takeoff-guard)
 - [Toggle Crouch](#toggle-crouch)
 - [Wall Stick](#wall-stick)
+- [3D Sound](#3d-sound)
+- [Borderless Full Screen](#borderless-full-screen)
 - [Background Audio](#background-audio)
 - [Console Settings](#console-settings)
 - [Model Safeguards](#model-safeguards)
@@ -137,7 +140,7 @@ A galaxy shared by every JEDI server's players with this client, run by C1B3R: y
   - The leader's waypoint is the whole wing's
   - **J** (or `/space wing follow`) follows the leader: the autopilot keeps your place, behind and to one side (the next ship the other side, further back), at the leader's speed. W, S or X take over
   - `/space wing leave` leaves; the leader takes a ship out with `/space wing kick <id>`; if the leader leaves, the next ship leads; a ship flying to another sector drops out
-- **Scanning:** hold **G** on your target for 3 seconds, within 6000 units (a bar under the crosshair fills). A card on the right shows its type and name, its owner's character, hull and shield, who's aboard, and the components fitted in it; NPCs and traffic show as such. The scanned ship's people are told "You're being scanned by ...". Backspace puts the card away. `/space scan` for a bind
+- **Scanning:** hold **G** on your target for 3 seconds, within 6000 units (a bar under the crosshair fills). A card on the right shows its type and name, its owner's character, hull and shield, who's aboard, and the components fitted in it; NPCs and traffic show as such. The scanned ship's people are told "You're being scanned by ...". The card goes after 20 seconds, or when you target another ship or leave the helm; Backspace puts it away sooner. `/space scan` for a bind
 - **Maneuvers** (every pilot's, bound to keys on Controls, Space, or with a command): `/space move juke|roll|break|cartwheel|koiogran|dive [left|right]`. The ship flies it by itself, the mouse and the roll keys let go meanwhile; each takes 15% of the guns' heat bar, and has its own wait (the row over the speed fills as each comes ready, lit while flown). C1B3R checks them:
   - **Juke** (a 250-unit sidestep, 0.4 s, every 4 s): 40% of the bolts at you miss meanwhile
   - **Barrel Roll** (a full roll round your path, drifting 400 aside, 0.9 s, every 7 s): 60% miss
@@ -321,7 +324,7 @@ Browse every effect, watch it play live, put it exactly where you want (or on so
 
 - Fly a free camera around the map while the effect plays where your crosshair points
 - Lock it in place, then fine-tune it with the arrow keys and Page Up/Down, or press J for move arrows and drag the X, Y or Z one with the mouse
-- **Size**: [ and ] (or - and +) make the effect bigger or smaller before you send it, from 0.1x to 8x, also next to Once/Loop in the manager. Everyone with this client sees it that size (sent through C1B3R, again a little after someone joins); others see it as made
+- **Size**: [ and ] (or - and +) make the effect bigger or smaller before you send it, from 0.1x to 8x, also next to Once/Loop in the manager. Everyone with this client sees it that size (sent through C1B3R, again a little after someone joins); others see it as made. An RPMod admin's `rpdump save` keeps the sizes, and loading it brings them back
 - Rotate it (pitch, yaw, roll), or let it face away from the wall or floor you aim at
 - Send each effect as you place it, or put down several and send them all together
 - Click and it's done: the manager sends the matching `rpeffect once/add` command for you, so your usual RPMod permissions apply
@@ -427,6 +430,13 @@ Assemble a mission out of steps, then play it: NPCs, models, effects, sounds, mu
 - Ctrl+click and Shift+click pick several steps; copy, cut, paste and delete them with the buttons or Ctrl+C, Ctrl+X, Ctrl+V and Del, Ctrl+A picks them all
 - Copied steps can be pasted into another tab's story
 
+### Sharing
+
+- **Load**, pick a story, then **Share**: tick the players on your server to offer it to (or `/storyteller share <name> [player]`). The stories it plays go with it; its cinematics, camera shots and NPC routes don't
+- They're told in the console, and see it under **Load**, **Offered** (or `/storyteller offers`): the stories in it, every console command it runs, and what it uses that they don't have. **Take a copy** saves it and opens it in a tab, **Turn down** ends the offer
+- A copy never replaces a story they have (it's saved as `name-2` then), and is never played or armed by itself. An offer waits a week, on whichever server they are next
+- Both games have to be linked with C1B3R
+
 ### Arming
 
 ![](https://i.ibb.co/SD6KTCD8/openjk-x86-2026-10-14-20-17-31-527.png)
@@ -484,7 +494,7 @@ Make a whole cut scene on one timeline, the camera's shots and what the players 
 - **World tab**: **Props** are models in the scene for as long as you set: pick one from every model your game has, then give it keys at moments of it, where it is and how it's turned (drag a key over walls and floors, or press J for its move arrows), and it goes from one to the next, smoothly or straight, at any size: a ship setting down, a speeder going by, a crate falling. **Lights** come on at their moment, at a spot or on someone, in any colour and reach: steady, flickering, pulsing, a strobe or a flash dying away, faded in and out. Seen on screens with this client; props aren't solid
 - **Timeline** under the view: a row for the camera, two for each one in it, and one each for the effects, the sounds, the text, the props and the lights. A shot made longer or shorter takes what's in it along, stretched with it, and what comes after it moves by as much; adding or taking out a shot moves what follows too. Click or drag to any moment and see it then, through the cinematic's camera or your free camera, everyone where they'd be and on their animation's frame. Drag the bars to change when things start, an animation's end to change how long it lasts, a spot or a shot's end to change when the camera gets there
 - Preview it on your own screen, from the start or the moment picked
-- **Video** records it from the start to `videos/<name>-001.avi` in the game folder, every frame at `cl_aviFrameRate` (25 unless you set it, 60 for smooth), whatever your frame rate, with nothing of the manager over it; or `/cinematicmanager video <name>`
+- **Video** records it from the start to `videos/<name>-001.mp4` in the game folder, with nothing of the manager over it; or `/cinematicmanager video <name>`. The mp4 (H.264, with the game's sound) is the size of your window and opens in any video editor, at `cl_videoFps` pictures a second (60 unless you set it). It's made while you play, on a server too: the cinematic and everyone in it move at their real speed. `/video [name]` and `/stopvideo` record whatever you see, cinematic or not, and demos, where every picture is kept however slow the computer. With **EAX** on, videos have no sound. `cl_videoFormat avi` makes the old AVI (cinematics and demos only), as does a game without FFmpeg
 - **Undo and redo**: Ctrl+Z goes back a step, Ctrl+Y forward again; a drag or a run of clicks on one control goes back in one. **Copy and paste**: Ctrl+C copies what's picked (a shot, an action, an effect, a sound, a text, a prop or a light) and Ctrl+V puts it in at the moment picked on the timeline. An action goes to whoever is picked, so a move or a recording can be given to someone else; with nobody's action picked, Ctrl+C copies everything that person does
 - **Play for everyone** sends it whole (a part a second), then it plays on every screen with this client at the same time; **End for everyone** stops it. NPCs are brought on the server to where their moves end, so players without this client see them there too
 - Cinematics are saved by name and played with the Storyteller's Play cinematic step, or `/cinematicmanager send <name>`. Play cinematic's **For** can be **who set it off**: the camera, bars, texts and extras are on their screen alone, while what it does on the server (NPCs, lines, emotes) everyone still sees. Camera shots made before open as a cinematic of one shot
@@ -515,6 +525,14 @@ Edit the map on your own screen: move or hide any part of it, place models, ligh
 - **Brushes**: shapes of your own, built like the map's: a **Box**, a **Wedge**, a **Cylinder** (its sides) or **Stairs** (its steps), put at the crosshair with the texture it's on. Drag the yellow handles on its sides to size it, the arrows to move it, on a grid of 8, 16 or 32 units (Shift: by a unit); turn it with Yaw, Pitch and Roll. On the **Faces** page, click its faces (Shift adds more) and pick a texture for them, with its scale, shift and turn. A brush of the map's, clicked, can be **Made editable**: the map's is hidden and yours takes its place, its faces moved one by one with their handles and given other textures; Delete puts the map's back. They're lit by the map's light where they stand (its baked shadows aren't on them). *Needs the release's renderer, OpenGL or Vulkan.*
   - They're only drawn: no one bumps into them or stands on them, as the server knows nothing of them
 - **Lights**: dynamic lights with a color and reach, that can follow a light style
+- **Several at once**: Shift+click, in the view or a list, picks more of what you've placed, brushes, models, lights, sounds, fog or weather, or takes one off. A prop or brush of the map's is lifted out of it by the same click, and stays where it was until moved. They move with the arrows or G, turn (around the one the arrows are on), copy and delete together, and take the same **Motion**, except for its Spin; sizes, scales and textures stay each one's own
+  - **Group** (Ctrl+G) keeps them together: a click on any of them picks them all, Ctrl+click only that one, to change it on its own. **Ungroup** lets them go. A copy of a group is a group of its own, so one half of something symmetrical can be copied, turned round and put opposite
+- **Motion**: a model, a prop of the map's, a brush or a light can move, on its **Motion** page
+  - **Stream**: it goes by **Move X**, **Y** and **Z** at its **Speed**, then again from the start. With **Copies** (up to 64) spread along the way it's an endless row: buildings past a train, asteroids past a ship, lamps down a tunnel. Start and end it out of sight or in fog, as it appears and disappears there
+  - **To and fro**: there and back, slowing at the ends, for lifts, cranes or things that bob in the air
+  - **Spin**: degrees a second round its up, side or front axis, on its own or with either of the others
+  - It moves on that page and once the editor is closed; elsewhere in the editor it stands at its own place, to be picked and moved. Everyone it's shared with sees it at the same spot. It's only drawn: nobody is carried or pushed by it
+- **The tram, `t1_rail`**: the city flies past it as in singleplayer, with no edits needed (`rpc_railScenery 0` turns it off). To stop it for everyone, hide its three `rail_track`s in **Map** with **Hide here**, and share
 - **Sounds**: speakers that play any music or sound, heard near them or everywhere, looping
 - **Styles**: give the map's switchable lights a new pattern (flicker, pulse, strobe...) and color, change its existing light styles, or the lighting of the whole map
 - **Fog**: the color and thickness of each of the map's fogs, `No fog` to take one away, or fog volumes of your own. *Needs the release's renderer, OpenGL (rd-rpmod-vanilla_x86.dll) or Vulkan (rd-rpmod-vulkan_x86.dll); with Vulkan's own fog (`r_drawfog 2`, its default) up to 16 fogs in all.*
@@ -528,9 +546,14 @@ Edit the map on your own screen: move or hide any part of it, place models, ligh
 ![](https://i.ibb.co/ynBqhHTB/openjk-x86-2026-10-14-20-18-38-976.png)
 
 - Keep several sets of edits per map, by name, and load the one you want; Save keeps them in the one loaded. Edits saved before this show as the *old-saved-edits* layout
-- `Clear` takes away the edits shown
-- **Share** sends your edits to everyone on the map who uses this client; **Unshare** takes them back
-- Shared edits show in place of the receiver's own without touching their files, until they're unshared; `rpc_mapShare 0` opts out. C1B3R keeps them for the server and that map: a server restart, or another map and back, shows them again, until someone unshares them, clears the server's shared state or loads an `rpdump` without any
+- `Clear` takes away your own edits on your screen; what's shared stays
+- **Share** shows your edits to everyone on the map who uses this client, under the layout's name. Several layouts can be shared at once, by the same admin or by different ones, and everyone sees them all together. Sharing again under the same name swaps your own; it never touches anyone else's
+- **Shared with everyone on the map** lists them, with their owners. Pick one for its owner's rank and how many edits it has:
+  - **Edit** puts one of yours back in the editor, to change it and **Share** it again
+  - **Copy to my edits** adds a copy of someone else's to yours; theirs still shows until it's removed
+  - **Remove** takes it away from everyone: your own, or one whose owner has your admin rank or a lower one, by RPMod's own word. A Council member can remove a Department Head's, not the other way round
+- Where two change the same thing (a prop, a light style, a fog, a texture), the one shared last shows, and the other comes back once it's removed. On your own screen, the edits in your editor come first
+- Shared edits never mix with your own or touch your files; `rpc_mapShare 0` hides them. C1B3R keeps them for the server and that map: a server restart, or another map and back, shows them again, until they're removed. Clearing the server's shared state, or loading an `rpdump`, only takes away those you could remove yourself; the dump's own come back with their owners
 - Only the look of the map changes for the server: hidden walls still block and moved props have no collision, since it knows nothing of them. Triggers are the world editor's now (`/world`: zones used or walked into, kept by C1B3R)
 - Players who join later get what's shared too (C1B3R keeps it)
 
@@ -656,6 +679,23 @@ Characters saved, and swapped to in one click: for missions, or anyone you play.
 - Up to 256, eight a page: **<<**, **<**, **>**, **>>**, the wheel, the arrows, Home and End go through the pages
 - Kept in `presets.txt`
 
+## Outfits
+
+Your hood, cloak and mask on and off with a gesture, each look one of your character's presets.
+
+- **Link** on a preset's card asks how that preset looks, and you click its place: **Base**, **Robe on**, **Hood up**, and the same with the **Mask**. Set the ones you have; the others stay empty. Linked presets share one card, their base's, with the looks named on it: click a name to turn the card to that look, to wear, rename, update or delete it, and the star is for them all. **Linked**, or `/outfits`, opens the links of what you wear
+- The first button at the top says what you put on: a robe with sleeves, a cloak, one with a clasp at the neck or held at the shoulders. Another says what's on your face: a mask, a helmet, a scarf or a blindfold. The cards are named after them
+- **Hood** says whether it's **part of the robe** (it needs the robe on, and comes off with it) or **on its own** (up and down with the robe or without). The mask is on its own, or goes with the robe or with the hood
+- `/robe` (or `/cloak`) puts the robe on with its hood down, `/hood` raises and lowers the hood and leaves the robe on, `/robe` again takes both off, back to your base. `/mask` (or `/helmet`) puts the mask on and off. Best on keys
+- In the links, **Pick** chooses from the character's presets; **As worn** takes who you are now, saved as a preset if it isn't one; **Clear** empties a card. A click on a card wears it at once. **New outfit** starts another set
+- The hood, robe, cloak or mask moves as you put it on or take it off, on Vulkan and OpenGL. It's found by comparing the two presets' skins: what one shows and the other hides, and is named as one in the model (e.g. `hips_robe`, `cape_hood_up`, `head_mask`). When a model has none, or the two presets are models with different skeletons, you change under your hands instead. The gestures and the cloth's movement are from the Hood MP mod, contribution by Vytorin
+- Colours, sabers and holster come with each preset. What you changed by hand (your name, a saber) stays, unless the two presets have different ones
+- Stand still, with your weapon away. If you walk off halfway, the gesture ends and you change all the same
+- Everyone sees you change. The gesture is seen by those with this client, when your game is linked (`/c1b3r link`); if not, only by you
+- Asked for again while a gesture plays, the next one follows it: `cloak; hood` on one key puts on both
+- A player without the gesture, and with **Defer Player Models** on, sees your new look once they open the scoreboard, as with any skin change
+- Kept in `outfits.txt`, on this computer
+
 ## Skin Select
 
 Every skin of your model worn in one click.
@@ -703,10 +743,13 @@ A menu drawn by this client, with room for everything, in two looks: **Modern** 
 
 A free camera to take pictures: `/photomode`, or **Photo Mode** under the Esc menu's Tools.
 
-- The view leaves you: hold the right mouse button to look around, **WASD** to fly (**Space** up, **C** down, **Shift** fast, **Ctrl** slow), **Q** and **E** to roll, the wheel to zoom. The HUD, chat and crosshair are hidden and your own character is in the picture; the game goes on round you. The camera stays within reach of you (the server only sends what's near)
+- The view leaves you: hold the right mouse button to look around, **WASD** (the keys you walk with) to fly (**Space** up, **C** down, **Shift** fast, **Ctrl** slow), **Q** and **E** to roll, the wheel to zoom. The HUD, chat and crosshair are hidden and your own character is in the picture; the game goes on round you. The camera stays within reach of you (the server only sends what's near)
 - **Camera** page: zoom (field of view), roll, **Back to my view**; **Depth of field**: click the scene to focus on what's there (a person, before the wall behind them), with how much stays sharp and how blurred the rest is; a **Frame** to shoot in (Screen, 16:9, 21:9, 4:3, 1:1, 9:16), the rest darkened, with the rule of thirds' lines if wanted
 - **Look** page: the cinematic camera's filters (Noir, Sepia, Old film, Night vision...) and their strength (the filter's alone); colour: saturation, contrast, brightness, warmth; lens: grain, vignette, colour fringes, scanlines; **Reset**
 - **Snap** (or **Enter**) saves a PNG at your window's full size, cut to the frame, without the panel, in `screenshots/photo_<date>_<time>.png`. **H** hides the panel; **Esc** closes
+- **Options** page: every key, to change with a click and then the key wanted (**Del** for none); each kept in a `cl_photoKey...` setting. Left as they are, the moving keys are the ones you walk with in the game, whatever your keyboard's layout, and a letter those use gives way (roll right on `]` if you walk with E). **Defaults** goes back to that
+  - **Snap without chat bubbles** (`cl_photoNoBubbles`, on): RPMod's chat bubbles (`rpc_disableChatBubble`) are turned off for the picture, and back as they were after it
+  - **/screenshot without the HUD too** (`cl_screenshotClean`, off): `/screenshot`, `/screenshot_png` and `/screenshot_tga`, outside photo mode, are taken without the HUD, chat, console and chat bubbles, a few frames after the key. With a window or menu open, or while flying in space, they show the screen as it is
 - Depth of field and the Look need the Vulkan renderer; the camera, frame and Snap work with either
 - An idea from a player's report
 
@@ -836,7 +879,7 @@ A datapad on your screen, used like a phone. `/datapad`, or **TOOLS** in the in-
 - **Dice:** the Dice Master, on the home screen: rule systems for roleplay, your character's sheet in them, and rolls, through C1B3R (an idea from a player's report)
   - **Systems:** RPMod admins make them (**New system**): a die (1d20, 1d100, 2d6...), how far past the DC a roll goes to be critical (10 as in Pathfinder), whether rolling the most or a 1 moves it a degree, the XP a trait point costs (dearer each level, or not) and the most points in a trait. Then its **Traits** (Force Control, Agility...), **Classes** and **Actions**, each with a name and what it is
   - **A class:** its XP to start with, more by rank in the Order (Initiate, Padawan, Knight, Master, or any rank RPMod names), the points in traits it starts with, free, and the traits it raises (all, or the ticked ones)
-  - **An action** ([Telekinesis]): the traits added to the roll, each times a number (Force Control x1, Lore x0.5), a bonus or a malus by class, and the DC unless one's given
+  - **An action** ([Telekinesis]): the traits added to the roll, each times a number (Force Control x1, Lore x0.5), a bonus or a malus by class, and the DC unless one's given. A system can have 128 actions, 64 traits and 32 classes; a list of more than 10 has a search over it, on the sheet too
   - **Your sheet:** open a system and **Join** it with a class; spend your XP with - and + on your traits and **Save points**. Your rank in the Order is RPMod's word for it, and XP a master grants adds to it. Each character has its own sheets, and you can change class (your points start again) until a master locks your sheet
   - **Rolling:** **Roll** by an action, against its DC or the one you set; or `/dicemaster roll <action> [dc]`. C1B3R rolls the dice, never your game: the dice, plus your traits' points times their numbers (rounded down), plus your class's bonus, against the DC. It's a **critical success** past the DC by the system's margin, a **success**, a **failure**, or a **critical failure** short of it by the margin
   - **Seen by:** a notice in the top left, as a whisper's, `:: Kenta rolls Telekinesis: 14 + 5 = 19 vs 15, Success ::`, for everyone with the client within RPMod's chat range of the roller (as your chat range settings have it), and in the console; the system's masters see every roll in it wherever they are. Your page lists the last rolls you saw
@@ -874,7 +917,8 @@ A datapad on your screen, used like a phone. `/datapad`, or **TOOLS** in the in-
   - **The light:** a glow around them and on the walls near them, as big as their RPMod level (worked out from their class and XP, as RPMod's class pages list it), whatever your Sense level
   - **Through walls** from Sense 2, as the shell was: behind a wall, an outline shows as a glowing silhouette
   - **Mind Trick hides them:** someone Mind Tricking you (RPMod's Cloak) is sensed only by a Sense at least as high as their Mind Trick: Sense 1 finds Mind Trick 1, 2 finds 2, up to 5. Below it they stay hidden, aura and all. Their Mind Trick level is RPMod's, through C1B3R; one it doesn't know keeps them hidden. `/aura` lists who's Mind Tricking you and whether your Sense finds them
-  - **Your Sense level** is RPMod's own (the game itself can't tell 3, 4 and 5 apart); one dialled down in game goes by your `forcepowers`, which RPMod keeps as your Sense is. `/aura` says what each one says. Players C1B3R doesn't know and those without an alignment show Neutral at the smallest size. NPCs go by their team, as the crosshair colours them: enemies (red) the Dark Side, allies (green) the Light Side, those of no team (yellow) Neutral; R2 units, protocol droids, the JEDI pack's droids (S7-4R, MY-57, DU-5T) and vehicles (speeders, fighters, walkers) have none; an animal ridden (`VH_ANIMAL`, a tauntaun) keeps one. A droid an NPC pack doesn't class as one is known by its model: `cl_senseDroids` names more of them (their folders under `models/players`, space-separated)
+  - **Your Sense level** is RPMod's own (the game itself can't tell 3, 4 and 5 apart); one dialled down in game goes by your `forcepowers`, which RPMod keeps as your Sense is. `/aura` says what each one says. Players C1B3R doesn't know and those without an alignment show Neutral at the smallest size. NPCs go by their team, as the crosshair colours them: enemies (red) the Dark Side, allies (green) the Light Side, those of no team (yellow) Neutral; the game's droids (R2 and R5 units, protocol droids, gonks, probes, remotes and the like), the JEDI pack's (S7-4R, MY-57, DU-5T, CD-364, F1-LY, F3-RN, the training droids), things to throw with the Force (`toss_...` crates, barrels) and vehicles (speeders, fighters, walkers) have none; an animal ridden (`VH_ANIMAL`, a tauntaun) keeps one. A droid an NPC pack doesn't class as one is known by its model: `cl_senseDroids` names more of them (their folders under `models/players`, space-separated)
+  - **For a mission, RPMod admins decide what's sensed:** `/aura model <model> hide` and no one senses the NPCs of that model; `dark`, `light`, `neutral` or `r g b` gives them that aura instead, e.g. a Dark Side red on one who'd be Neutral. Force Sense, Force Sight and the minimap's sensed dots follow it. Without a model it's the NPC you look at; `toss_*` takes every model starting so. Kept by C1B3R for everyone who joins, until the map changes, and with an `rpdump`; players' own auras aren't touched
   - `/aura self` shows your own aura on you (third person), as others sense it; `/aura off` hides it
   - Through C1B3R; the outline needs the release's OpenGL or Vulkan renderer (rend2 tints the old shell instead)
 - **Telepathy:** reach into another player's mind with Force Sense, on the same server, and think to them; no one else reads it. An idea from players
@@ -940,6 +984,10 @@ Lightsabers light up what's around them in their own color, pulsing as they hum.
 - On your screen only, nothing is sent: you see everyone's blades light up, whatever client they use
 - Needs dynamic lights on (`r_dynamiclight 1`)
 
+## Your Own Deflections
+
+Stopping blaster bolts with your saber plays its animation on you too, whatever your ping: the original game only shows it on the others. It's only on your screen, and swings, rolls and Force powers still start at once. `cl_deflectAnims 0` turns it off.
+
 ## NPC Names
 
 Put the crosshair on an NPC and its name shows, as a player's does, in the same place and lettering.
@@ -995,12 +1043,15 @@ Run long *.cfg* scripts without being stuck until they finish.
 
 ## Load a pk3 while playing
 
-Put a new pk3 in the game's folder and use it at once, without a vid_restart.
+Put a new pk3 in the game's folder, or a new version of one you have, and use it at once, without starting the game again.
 
-- `/loadpk3` loads every pk3 added to the game's folders since the game started; `/loadpk3 <name>` only that one
-- Models, skins, shaders and sounds the game couldn't find before are looked for again, and the new pk3's .shader files are read
-- Players using a model from the new pk3, who showed as Kyle, change to it straight away; the map's models and sounds in it load again too
-- A pk3 that changes files the game already loaded, or a map, still needs a vid_restart or the next map
+- `/loadpk3` loads every pk3 added to the game's folders since it started, and reads again those that changed since; `/loadpk3 <name>` only that one
+- It works for anything in them: player models and skins, map objects, weapons, textures, shaders, effects, icons, sounds, music, sabers, vehicles, texts, maps
+- What the game never asked for, or can ask for again, is there at once: players whose model you didn't have, who showed as Kyle, change to it straight away; the map's models and sounds load again; changed sounds are heard the next time they play
+- When it has some of it loaded already, or did without it (a texture on the walls, an effect), the graphics are loaded again by themselves, a few seconds. That waits while you record a demo or a video, which it would end
+- The map you're on keeps its shape until it's loaded again
+- To change a pk3 while the game runs, copy the new one over it or replace it: the game no longer stops you. One still being copied is left for the next `/loadpk3`
+- With a server of your own running, its NPCs, vehicles and sabers are read by the server: they need the map loaded again
 - Not on a pure server: it only lets you use the pk3s it lists
 ## Fighter Takeoff Guard
 
@@ -1022,6 +1073,9 @@ Players look with their whole body, and you can look with your head alone.
 
 - **Leaning with the look**: looking up, a player leans back; looking down, forward over the waist, not only with the head (as MBII's do). `cl_lookLean` sets how much: 2 by default, 1 as the game does it, 0 to 4. Everyone you see leans so, on your screen
 - **Head only** (`+headlook`, e.g. `/bind alt +headlook`): held, the mouse (or the arrow keys) turns your head, up to 75° to either side and 50° up or down, and your body stays as it faces; let go and it turns back. Your view turns with it in first person; in third person the camera stays and you watch your character look round (`cl_headLookView`: 0 never, 1 in first person, 2 always)
+  - **Keep it there**: tap `+headlook` twice (turn your head, let go and press again right away) and your head stays as you turned it, e.g. to stare at someone while you type. While the second press is held you can still turn it. The next press lets it go. It keeps its angle from your body, so it turns along when your body does
+- **Look around** (`+lookaround`, e.g. `/bind mouse3 +lookaround`): held, the mouse turns the camera all the way round your character, to see your face or what's behind you, while you go on facing, walking and aiming as before; let go and it comes back behind. It keeps your camera's distance and doesn't go through walls. In first person your view turns instead. Only you see it
+- Both have a key to set in the Modern and KOTOR menus: **Controls**, with Use and Mouse Look
 - Others with the client see your head turn, sent through C1B3R a few times a second while it's turned
 
 ## Toggle Crouch
@@ -1037,6 +1091,22 @@ Stay on a wall you grabbed while you chat.
 
 - `/cl_wallstick` turns it on or off; grab a wall holding jump as usual and you stay on it
 - Chatting, typing in the console or opening a menu no longer drops you; press jump again to push off
+
+## 3D Sound
+
+**EAX** in the sound settings (`s_UseOpenAL 1`, then restart the game) plays sound through OpenAL Soft, which comes with the client: 3D sound with each map's own echo and reverb, on any sound card, on your own maps and on servers. Off by default. Without `OpenALSoft.x86.dll` beside the game, or a sound device for it, the game's own mixer plays instead. Recording a video with sound needs it off.
+
+## Borderless Full Screen
+
+The game over the whole monitor, as easy to leave as a window.
+
+- **Display Mode** in Setup's video settings: **Window**, **Borderless** or **Full Screen**
+- Borderless always has the desktop's own resolution, whatever the video mode or the custom width and height
+- Alt+Tab is instant, the game stays in view while you do something on another monitor, and other windows can go over it. With the console open the mouse can leave it, as in a window
+- With another monitor beside it, a menu's cursor goes over there too: push it on past the side of the screen. Move the mouse back over the game, or close the menu, and it's the game's again. While you play the mouse stays in the game
+- It covers the monitor the game is on; `r_borderlessMonitor 1`, `2`... picks one
+- Alt+Enter goes between a window and borderless, or full screen, whichever you had
+- In the console: `r_fullscreen 2`, then `vid_restart`
 
 ## Background Audio
 
@@ -1093,6 +1163,29 @@ Know when there's a newer OpenJK-rpmod.
 - A build made between releases is named after the next one (`v0.7.4-dev-g5cc1ce8`), and is out of date once that one is out
 - On Linux and macOS it needs libcurl, which macOS always has and most Linux systems do; without it the game runs as ever, only without the check
 
+## Asset Updates
+
+See which of RPMod's assets (maps, skins, sounds, RPMod itself) are new or newer than yours, and get the new ones, without leaving the game.
+
+- `/updates`, or **Asset Updates** in the Esc menu's tools, opens the window, on the main menu or while you play: **Check for updates**, tick what you want, **Download**. RPMod's Required ones and updates of what you have are ticked already. Hold the mouse over one to read what it is, or why it wasn't downloaded
+- It shows how far the check or the download is; both go on with the window closed, and **Cancel** stops them. When something waits for the next start, **Quit the game** is there (it asks once more)
+- **Check as the game starts** looks each time, and says on the main menu when there's something. Nothing is ever downloaded unless you click or type it
+- When a server drops you because you don't have its map, a window says which of RPMod's assets has it (the server says which pk3 it uses) and **Download and rejoin** gets it and takes you back. When RPMod doesn't have it, it says so
+- Many maps and skins go in the `JEDI` folder, which the game only reads when it's started with `+set fs_basegame JEDI`; without it, the windows tell you
+- The same in the console: `/update_check` looks, in the background: you can go on playing. `/update_status` shows how far it is, `/update_cancel` stops it
+- `/update_list` lists what it found: how much each matters to RPMod, whether it's new or an update of one you have, its size and its place in GameData
+- The first check reads every pk3 and zip in GameData, which takes from half a minute to a few minutes; their hashes are kept in `assethashes.txt`, so later ones only read what changed
+- `/update_download 1 4 5` gets those of the list, `/update_download all` every one it can, in the background, also through a map change; `/update_status` and `/update_cancel` work on it too. New ones are used as soon as they're there
+- Updates of pk3s you have are used with **Use them now** in the window or `/loadpk3`, which loads the graphics again, a few seconds; else by themselves once you leave the server, or at the next start. Only RPMod's own files need that start: `/update_list` says **restart the game to finish**. If a file is in use at that moment (the Launcher), it waits for the next time
+- RPMod's own files (`rpmod`, its client among them) are downloaded together and changed together, all or none, so they always fit each other
+- Whatever interrupts that, a crash or a power cut, the next start puts back what was there and does it again. One changed since by the Launcher is left as it is
+- A pk3 is only used once its size, its hash and RPMod's signature are right, checked again as it's put in place. Until then it's in `rpmod/.updates`. Only pk3s for `rpmod`, `base` and `JEDI` are taken
+- The RPMod Launcher itself and OpenJK-rpmod's own updates still need the Launcher, and are marked so
+- A download has to be clicked in the window, or `update_download` typed in the console: from a server, a bind or a cfg it's refused
+- What's sent to RPMod's updater service is what the Launcher sends: the name, folder, size and hash of each pk3 and zip but the game's own, your system (Windows, Linux or Mac) and the settings below. No name, no account
+- `/cl_assetUpdateAutoCheck 1` checks each time the game starts (0), `/cl_assetUpdateUnofficial 1` lists Unofficial ones too (0), `/cl_assetUpdateCommunity` says whose community assets are listed (`jedi`; empty for none), and `/cl_assetUpdate 0` turns it all off
+- On Linux and macOS it needs libcurl, as the update check does
+
 ## Feedback
 
 Send a bug or an idea for the OpenJK-RPMod project, and read the answers, without leaving the game. Not every idea will be in RPMod itself.
@@ -1120,6 +1213,7 @@ The tools share what they do with everyone with this client ("hooks": NPC walks 
 - A player's own things (their music, player shaders, effect swaps, custom emotes, head turns) go for any approved link. The tools' (cinematics, stories, NPCs, the sky, objectives, map edits, NPC names) need an RPMod admin rank, by RPMod's own word: on JEDI Temple Department Head, Council or God
 - Not linked, waiting for approval, or logged in to another account, your hooks show on your screen only, and the console says why. Staff can revoke a link with the button under it; `/unlink` in Discord or `/c1b3r unlink` in game ends it too. C1B3R keeps only the token's fingerprint, and the token works only with your game's own private key; it never shows your account to other players
 - Hooks don't go through `rpnotify` any more: a client from before, still using it, neither reaches this one nor hears from it
+- **Tester characters:** while a Maintainer has testing turned on, Testers (their role on Discord) can make one more kind of character in `/characters`, tagged **Tester**, one an account. Playing it, **Get items** in the Inventory gives it any item and takes them away (the web pages do too). Its items stay with it, and it takes none from the world or from others. With testing off it's kept but can't be played: you're back on your main. Inspect says it's a tester character
 - `/c1b3r` shows your link (connected, linked, approved, the RPMod account you're on); `/clientusers` shows who on the server has the client: linked, and who sends
 - `cl_c1b3rUrl` is C1B3R's address (it was cl_presenceUrl and cl_feedbackUrl); empty, nothing is shared and hooks show on your screen only. On a server of your own (`/devmap`) hooks show on your screen only
 
@@ -1134,22 +1228,26 @@ The tools share what they do with everyone with this client ("hooks": NPC walks 
 - `r_device` picks the graphics card when there's more than one
 - Textures are kept compressed on the graphics card, as OpenGL does, for a quarter of the memory; `r_ext_compress_textures 0` and `vid_restart` keep them as they are
 - `/vkmem` lists what it holds in memory, on the graphics card and off it: by what it's for, the drawing images one by one, and the textures by kind with the biggest (`/vkmem all` for everything), to see what fills the card
-- **A window behind**: while the game's window isn't the one in front, it draws at most 30 frames a second (`com_maxfpsUnfocused`, with either renderer; 0 for no limit) and turns its costly effects off (ambient occlusion, real shadows, reflections, water, wet surfaces, volumetric light, sun shafts, heat haze, aerial haze, motion blur, SMAA, FXAA, sharpening) until it's in front again, so a second client running beside leaves the graphics card to the one you play in. `r_unfocusedLite 0` keeps the effects. The settings themselves stay as they are
+- **A window behind**: while the game's window isn't the one in front, it draws at most 30 frames a second (`com_maxfpsUnfocused`, with either renderer; 0 for no limit) and turns its costly effects off (ambient occlusion, real shadows, reflections, water, wet surfaces, volumetric light, sun shafts, heat haze, aerial haze, motion blur, rim light, SMAA, FXAA, sharpening) until it's in front again, so a second client running beside leaves the graphics card to the one you play in. `r_unfocusedLite 0` keeps the effects. The settings themselves stay as they are
 - **Grass and bushes in dynamic light**: a map's surface sprites (its grass, bushes and flowers) are lit by a saber, a fire or a shot near them as the ground under them is, by the view's 8 nearest dynamic lights; `r_spriteLights` how much (0.7; 0 not at all)
 - **Surface relief** (`r_relief 1`, then `vid_restart`; doesn't need `r_fbo`): dynamic lights and lit sabers (`cg_saberlight`) pick out the relief of stone, metal and cloth, worked out from each texture's own shading, with a little shine. `r_reliefStrength` is how deep it looks (8), `r_reliefSpecular` how much lit surfaces shine (0.35). It shows where per-pixel dynamic lights reach (`r_dlightMode 2`, the default): the map, doors and lifts, and simple models, not player and NPC models. On the RENDERER page as **Surface Relief**
+  - **In all light** (`r_relief 2`, then `vid_restart`): the map's walls and floors stand out in its own light too, lit from where the map's light comes from. `r_reliefStored` is how strong that part is (0 to 2, 1 is usual), and changes at once. Glass, water and ice are left as they are, and fog covers it as it covers the wall. On the RENDERER page: **Surface Relief: All Light**
+- **Lit smoke** (`r_litSmoke 1`, at once; doesn't need `r_fbo`): smoke, dust and mist take the light of the place they're in, and of sabers, shots and other dynamic lights near them. Glowing effects stay as they are. On the RENDERER page as **Lit Smoke**. After an idea from DevoJK
 - **Supersampling** (`r_ext_supersample 1`, needs `r_fbo 1`): the picture drawn at twice the width and height and scaled down to the window, smoothing every edge, for about four times the drawing. Screenshots come out at the larger size
 - Effects of its own, each off until turned on, all needing `r_fbo 1`; all but colour grading are on the RENDERER page too:
   - **Ambient occlusion** (`r_ssao 1`): corners, creases and the ground under things darkened. `r_ssaoRadius` is how far it reaches (48 units), `r_ssaoIntensity` how dark (0.6); the RENDERER page's **AO Strength** under it sets that: Low (0.3), Medium (0.6, the default) or Strong (1)
+  - **Rim light** (`r_rimLight 1`): characters and other models catch light along their outline, in their own colours and those behind them. 0.5 is faint, 2 the strongest. After an idea from DevoJK
   - **Soft particles** (`r_softParticles 1`): smoke, fire, sprites and other effects fade where they meet walls and floors instead of cutting into them with a hard line; `r_softParticlesDepth` is how far in front of a wall they start to fade (24). In fog too; not on the map's own surfaces
   - **FXAA** (`r_fxaa 1`): smooths edges over the finished picture, the edges of grass and fences too, which anti-aliasing misses
   - **SMAA** (`r_smaa 1`): smooths edges over the finished picture as FXAA does but sharper, without its blur, and far cheaper than anti-aliasing at high resolutions; in FXAA's place when both are on
   - **FSR upscaling** (`r_fsr` 1 Ultra Quality, 2 Quality, 3 Balanced, 4 Performance; then `vid_restart`): the picture is drawn at 77%, 67%, 59% or 50% of the window and scaled up by AMD's FidelityFX Super Resolution 1, edges kept sharp, for more frames a second; only the 3D view: the HUD, the console and the menus are drawn on it at the window's own size, sharp (not with MSAA, where they're scaled up with it); screenshots are the upscaled picture. Not with supersampling, which wins when both are on
-  - **Water** (`r_water 1`): the map's water (by its material or for being water) ripples, bends and darkens what's under it the deeper it is, and mirrors the view along its rippled surface, more at a glancing look; water that slopes or falls (a slide, a waterfall) flows instead, what's seen through it wavering downhill with streaks of light running down it. The map's own water only, not decals or effects. `r_waterStrength` (1, 0 to 2), `r_waterRipples` the ripples' size (64 units)
+  - **Water** (`r_water 1`): the map's water (by its material or for being water) has irregular waves, bends what's under it, is clear where it's shallow and takes its colour with depth, mirrors the view (more at a glancing look, softer far away) and glints in the sun. Light plays over a shallow bottom, and there's a little foam along the shore, round what stands in it and where water falls in. `r_waterStrength` (1, 0 to 2), `r_waterRipples` the waves' size (64 units)
+    - **Waterfalls**: water that slopes or falls runs down in strands of foam, in the map's own light. Waterfalls a map makes with effects (any effect with "waterfall" in its name) are drawn as falling water and soft mist in place of white smoke puffs, needing `openjk-rpmod.pk3`, which comes with the client
   - **Wet surfaces** (`r_wetSurfaces 1`): under the map editor's rain (a rain weather box), the ground darkens as it soaks for about 20 seconds, shines, and gathers puddles that mirror the view with rings from the drops; after the rain it dries over a minute and a half. `r_wetStrength` (1, 0 to 2). The whole box gets wet, its indoor parts too
-  - **Clouds** (`r_clouds`, on or off, on): the clouds an admin composed (the sky composer sets their cover; none without it), a layer over the world, drifting with the weather's wind, lit by the sun (bright edges toward it, pink at dusk), heavier and grey while it rains, lit from inside by the composer's lightning. **Cloud shadows** (`r_cloudShadows`, 0 to 1, 0.5) drift softly over the ground with them under open sky, never under a roof (the map traced from the sun), cast by the composer's sun
+  - **Clouds** (`r_clouds`, on or off, on): the clouds an admin composed (the sky composer sets their cover; none without it), drifting with the weather's wind, lit by the sun (bright edges toward it, pink at dusk) or the moon, heavier and grey while it rains, lit from inside by the composer's lightning, whose bolts strike the horizon. They have depth, light and shade worked out through them; **Cloud Detail** (`r_cloudDetail`, 0 to 3, 2) sets how finely, 0 for one flat layer, the fastest (at 3440x1440 on an RTX 3060 Ti: 0.9 ms a frame flat, 1.0 low, 1.4 medium, 2.2 high). **Cloud shadows** (`r_cloudShadows`, 0 to 1, 0.5) drift softly over the ground with them under open sky, never under a roof (the map traced from the sun), cast by the composer's sun
   - **Aerial haze** (`r_aerialHaze`, 0 to 4; `r_aerialHazeStart`, 768 units): far things fade into the sky's colour that way, less high up
   - **Sky sharpening** (`r_skySharpen`, 0 to 1): the map's skybox, often a small picture blown up, crisper
-  - **The sky composer** (`/skycomposer`, or Sky Composer under the Esc menu's Tools): a window that sets the sky for everyone: **Classic** (the map's skybox) or **Composed** (a sky worked out from the hour in its place: blue by day, red and orange low at dusk, deep blue at night with twinkling stars), the hour, the clouds and lightning, and objects in the sky, each added where you look: planets (land, seas and a glow of air), gas giants (banded, ringed or not), moons (grey, cratered), a second sun, a battle station (plates, a trench, a dish), nebulae, a fleet of ships with lit engines, a rainbow (an arc rising where you look, red outside and violet in, with a fainter second bow outside it, its rings; its size the arc's, 42° as in nature; fading into the horizon and at night; its colour tints it and dims it), and a model of your choice (a ship, a construct: far out in the sky, behind the map's own things, lit by the sky's sun (dark at night), facing a heading or turning); each moved, sized, coloured and ringed with sliders, lit by the sun as it moves round them. Hold the right mouse button to look around. **Share** (RPMod admins) shows it to everyone, kept by C1B3R for who joins later; a shared sky shows in place of your own, except while the window is open. Its Sun object (else its hour's sun) is the sun for the sun shafts and real shadows; at night its Moon object takes over, wherever it's placed: a dim, cool moonlight, fainter shafts, lighter shadows and cloud shadows, cast from the moon's side
+  - **The sky composer** (`/skycomposer`, or Sky Composer under the Esc menu's Tools): a window that sets the sky for everyone: **Classic** (the map's skybox) or **Composed** (a sky worked out from the hour in its place, from how air scatters light: blue by day, red and orange low at dusk, deep blue at night with twinkling stars and a galaxy among them; **Aerial Haze** takes its colour), the hour, the clouds and lightning, and objects in the sky, each added where you look: planets (land, seas, mountains, drifting clouds, a glow of air, cities lit on the night side), gas giants (bands, storms, ringed or not, the rings and the planet shading each other), moons (grey, cratered), a second sun, a battle station (plates, a trench, a dish, lights in the dark), nebulae (gas and dust with young stars in it), a fleet of ships with lit engines (two fleets near each other fight), a rainbow (an arc rising where you look, red outside and violet in, with a fainter second bow outside it, its rings; its size the arc's, 42° as in nature; fading into the horizon and at night; its colour tints it and dims it), and a model of your choice (a ship, a construct: far out in the sky, behind the map's own things, lit by the sky's sun (dark at night), facing a heading or turning); each moved, sized, coloured and ringed with sliders, lit by the sun as it moves round them. Hold the right mouse button to look around. **Share** (RPMod admins) shows it to everyone, kept by C1B3R for who joins later; a shared sky shows in place of your own, except while the window is open. Its Sun object (else its hour's sun) is the sun for the sun shafts and real shadows; at night its Moon object takes over, wherever it's placed: a dim, cool moonlight, fainter shafts, lighter shadows and cloud shadows, cast from the moon's side
   - **Heat haze** (`r_heatHaze 1`): the air shimmers over fire, flames, explosions, thrusters and lava (effects found by their name), what's behind them wavering, more above them; `r_heatHazeStrength` how far, in pixels on a 480 high screen (3)
   - **Sharpening** (`r_sharpen`, 0 to 1): crisper detail, against the softness of FXAA or a lower `r_renderScale`
   - **Sun shafts** (`r_sunShafts 1`): beams of light from the sun through gaps, on maps whose sky has a sun; `r_sunShaftsIntensity` how bright (1)
@@ -1180,6 +1278,7 @@ Some features reach other players through C1B3R, so only those with this client,
   - Not required (everyone): spawning, managing and the other NPC commands, a route walked with `local` on your own screen
 - **Storyteller**
   - Client required: the steps Say as a player, NPC talk, Walk a route, Objective, Sky look and Play cinematic; seeing players out of sight walk into a watched area
+  - Linked with C1B3R (both players): sharing a story
   - Not required (everyone): every other step, condition and timer
 - **NPC Names**
   - Client required: an admin sharing the names; seeing them needs this client
@@ -1196,5 +1295,5 @@ Some features reach other players through C1B3R, so only those with this client,
   - Client required: sharing an effect's **Size**, **Shared** in the Mine tab (Effect Replacer)
   - Not required (everyone): placing, bolting, moving and removing effects, sent with RPMod's own `rpeffect`; your own effects swapped on your screen
 - **Map Editor**
-  - Client required: **Share** and **Unshare** (`/mapedit share`, `/mapedit unshare`)
+  - Client required: seeing what's shared, **Share** and **Remove** (`/mapedit share`, `/mapedit unshare`, `/mapedit remove`)
   - Not required (everyone): editing and layouts on your own screen

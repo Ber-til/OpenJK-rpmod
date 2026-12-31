@@ -651,6 +651,8 @@ static int QDECL EM_CompareEffects( const void *a, const void *b ) {
 	return Q_stricmp( ea->base, eb->base );
 }
 
+static int emIndexPaks;		// CL_LoadPk3_Newer's
+
 static void EM_BuildIndex( void ) {
 	int start = Sys_Milliseconds();
 
@@ -3349,7 +3351,7 @@ static void EM_OpenAs( qboolean mineOnly ) {
 	CL_Characters_Close();
 	EM_CheckMap();
 	EM_ListConstructs();
-	if ( !em.indexed ) {
+	if ( CL_LoadPk3_Newer( &emIndexPaks ) || !em.indexed ) {
 		EM_BuildIndex();
 		EM_RebuildEffectView();
 	}
@@ -4425,8 +4427,7 @@ void CL_EffectManager_MouseEvent( int dx, int dy ) {
 		em.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, em.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	em.cursorX = Com_Clamp( 0, SCREEN_WIDTH, em.cursorX + dx );
-	em.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, em.cursorY + dy );
+	CL_MenuCursor( &em.cursorX, &em.cursorY, dx, dy );
 }
 
 // escape backs out one level: picker, a text box, the world, then the manager

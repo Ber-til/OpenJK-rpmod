@@ -1848,6 +1848,8 @@ static void SM_ParseShaderFile( const char *path ) {
 	FS_FreeFile( buf );
 }
 
+static int smIndexPaks, smPlayerPaks;	// CL_LoadPk3_Newer's
+
 static bool SM_NameLess( const std::string &a, const std::string &b ) {
 	return Q_stricmp( a.c_str(), b.c_str() ) < 0;
 }
@@ -1907,7 +1909,7 @@ static qboolean SM_IsSky( const char *name ) {
 
 // the index, for the map editor's Textures tab: built the first time it's asked for
 int CL_ShaderManager_ShaderCount( void ) {
-	if ( !sm.indexed )
+	if ( CL_LoadPk3_Newer( &smIndexPaks ) || !sm.indexed )
 		SM_BuildIndex();
 	return (int)sm.shaderNames.size();
 }
@@ -1920,14 +1922,14 @@ const char *CL_ShaderManager_ShaderName( int i ) {
 qboolean CL_ShaderManager_Grows( const char *name ) {
 	char key[MAX_QPATH];
 
-	if ( !sm.indexed )
+	if ( CL_LoadPk3_Newer( &smIndexPaks ) || !sm.indexed )
 		SM_BuildIndex();
 	SM_ShaderKey( name, key, sizeof( key ) );
 	return (qboolean)( sm.growShaders.find( key ) != sm.growShaders.end() );
 }
 
 qboolean CL_ShaderManager_IsSky( const char *name ) {
-	if ( !sm.indexed )
+	if ( CL_LoadPk3_Newer( &smIndexPaks ) || !sm.indexed )
 		SM_BuildIndex();
 	return SM_IsSky( name );
 }
@@ -2236,9 +2238,9 @@ static void SM_BuildPlayerShaders( void );
 static void SM_RebuildMineView( void );
 
 static void SM_EnterEdit( smTab_t tab ) {
-	if ( !sm.indexed )
+	if ( CL_LoadPk3_Newer( &smIndexPaks ) || !sm.indexed )
 		SM_BuildIndex();
-	if ( !sm.playerIndexed ) {
+	if ( CL_LoadPk3_Newer( &smPlayerPaks ) || !sm.playerIndexed ) {
 		SM_BuildPlayerShaders();
 		SM_RebuildMineView();
 	}
@@ -2511,8 +2513,7 @@ void CL_ShaderManager_MouseEvent( int dx, int dy ) {
 		sm.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		sm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, sm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 	} else if ( sm.state == SM_EDIT ) {
-		sm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sm.cursorX + dx );
-		sm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sm.cursorY + dy );
+		CL_MenuCursor( &sm.cursorX, &sm.cursorY, dx, dy );
 	}
 }
 
@@ -4307,7 +4308,7 @@ static void SM_DrawMineTab( float x, float y, float w ) {
 	const char *original, *mine, *replacement;
 	float bx = x;
 
-	if ( !sm.playerIndexed ) {
+	if ( CL_LoadPk3_Newer( &smPlayerPaks ) || !sm.playerIndexed ) {
 		SM_BuildPlayerShaders();
 		SM_RebuildMineView();
 	}

@@ -1279,6 +1279,24 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	cmd = (const videoFrameCommand_t *)data;
 
+	// OpenJK-rpmod: for cl_film.cpp, as it is: 32 bits a pixel, the bottom line first, then whether
+	// blue is first and the gamma (256 bytes) it still wants. All done with on its own thread
+	if(cmd->motionJpeg == 2)
+	{
+		const int	size = cmd->width * cmd->height * 4;
+		byte		*after = cmd->captureBuffer + size;
+		int			i;
+
+		qglReadPixels(0, 0, cmd->width, cmd->height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, cmd->captureBuffer);
+		after[0] = 1;
+		for(i = 0; i < 256; i++)
+			after[1 + i] = (byte)i;
+		if(glConfig.deviceSupportsGamma && !glConfigExt.doGammaCorrectionWithShaders)
+			R_GammaCorrect(after + 1, 256);
+		ri.CL_WriteAVIVideoFrame(cmd->captureBuffer, size + 257);
+		return (const void *)(cmd + 1);
+	}
+
 	qglGetIntegerv(GL_PACK_ALIGNMENT, &packAlign);
 
 	linelen = cmd->width * 3;
@@ -1472,7 +1490,7 @@ void GfxInfo_f( void )
 				ri.Cvar_VariableIntegerValue("r_mode"),
 				glConfig.vidWidth, glConfig.vidHeight,
 				fullscreen == 0 ? noborderstrings[noborder == 1] : noborderstrings[0],
-				fsstrings[fullscreen == 1] );
+				fullscreen == 2 ? "borderless" : fsstrings[fullscreen == 1] );
 	if ( glConfig.displayFrequency )
 	{
 		ri.Printf( PRINT_ALL, "%d\n", glConfig.displayFrequency );
@@ -2251,6 +2269,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.RenderSkyScene					= RE_RenderSkyScene;
 	re.ext.SetSkyZoom						= RE_SetSkyZoom;
 	re.ext.ForgetMissing					= RE_ForgetMissing;
+	re.ext.GarmentPose						= RE_GarmentPose;	// OpenJK-rpmod
+	re.ext.ShaderLoaded						= RE_ShaderLoaded;
 	re.ext.G2API_SetBoneAnglesOffset = G2API_SetBoneAnglesOffset;	// OpenJK-rpmod
 	re.ext.G2API_FreeBone = G2API_FreeBone;	// OpenJK-rpmod
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod

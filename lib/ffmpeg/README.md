@@ -1,6 +1,7 @@
 # FFmpeg
 
-Used by `codemp/client/cl_cin_video.cpp` to play mp4/webm/mkv/mov cinematics.
+Used by `codemp/client/cl_cin_video.cpp` to play mp4/webm/mkv/mov cinematics, and by
+`codemp/client/cl_film.cpp` to record mp4 videos (Windows' own H.264 encoder, `h264_mf`).
 The engine only needs the headers to build; it loads the DLLs when the game runs,
 and without them every cinematic is a RoQ, as before.
 

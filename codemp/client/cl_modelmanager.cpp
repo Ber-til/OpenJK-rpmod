@@ -559,6 +559,8 @@ static void MM_FirstFolder( void ) {
 	mm.rowScroll = mm.selRow = mm.modelScroll = 0;
 }
 
+static int mmIndexPaks;		// CL_LoadPk3_Newer's
+
 static void MM_BuildIndex( void ) {
 	int start = Sys_Milliseconds(), numCustom = 0;
 
@@ -2080,7 +2082,7 @@ static qboolean MM_EnsureIndex( void ) {
 		return qfalse;
 	}
 	MM_CheckMap();
-	if ( !mm.indexed )
+	if ( CL_LoadPk3_Newer( &mmIndexPaks ) || !mm.indexed )
 		MM_BuildIndex();
 	return qtrue;
 }
@@ -2981,11 +2983,9 @@ void CL_ModelManager_CharEvent( int ch ) {
 
 void CL_ModelManager_MouseEvent( int dx, int dy ) {
 	if ( mm.state == MM_BROWSE ) {
-		mm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, mm.cursorX + dx );
-		mm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, mm.cursorY + dy );
+		CL_MenuCursor( &mm.cursorX, &mm.cursorY, dx, dy );
 	} else if ( mm.state == MM_CAMERA && mm.gizmo && !mm.held[A_MOUSE2] ) {
-		mm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, mm.cursorX + dx );
-		mm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, mm.cursorY + dy );
+		CL_MenuCursor( &mm.cursorX, &mm.cursorY, dx, dy );
 	} else if ( mm.state == MM_CAMERA ) {
 		mm.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		mm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, mm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );

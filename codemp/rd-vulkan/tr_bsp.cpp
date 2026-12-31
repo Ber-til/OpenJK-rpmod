@@ -2450,6 +2450,7 @@ void RE_LoadWorldMap( const char *name )
 	RE_LoadWorldMap_Actual( name, s_worldData, 0 );
 	ri.CM_SetUsingCache( qfalse );
 	vk_rpmod_map_grade( name ); // OpenJK-rpmod: the map's own colour grading, if it has one
+	vk_rpmod_map_grid(); // OpenJK-rpmod: where its light comes from, for the relief of its surfaces
 
 	vk_set_clearcolor();
 }

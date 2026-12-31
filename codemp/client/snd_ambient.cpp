@@ -764,7 +764,9 @@ void AS_Init( void )
 	{
 		numSets = 0;
 
-		pMap = new namePrecache_m;
+		// a sound restart in a game keeps the names the map asked for (CL_Snd_Restart_f reads their sets again)
+		if (!pMap)
+			pMap = new namePrecache_m;
 
 		//Setup the structure
 		aSets = new CSetGroup();

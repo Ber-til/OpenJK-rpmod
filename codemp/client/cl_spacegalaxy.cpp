@@ -654,8 +654,7 @@ void SG_Open( qboolean open ) {
 }
 
 void SG_Mouse( int dx, int dy ) {
-	sg.cursorX = Com_Clamp( 0.0f, (float)SCREEN_WIDTH, sg.cursorX + dx * 0.6f );
-	sg.cursorY = Com_Clamp( 0.0f, (float)SCREEN_HEIGHT, sg.cursorY + dy * 0.6f );
+	CL_MenuCursor( &sg.cursorX, &sg.cursorY, dx * 0.6f, dy * 0.6f );
 	if ( sg.down && ( abs( dx ) + abs( dy ) > 2 || sg.dragged ) ) {
 		const float k = 2.0f * ( SG_DIST / sg.zoom ) * sg.tanY / SCREEN_HEIGHT;
 

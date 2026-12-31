@@ -607,11 +607,18 @@ void FS_HomeRmdir( const char *homePath, qboolean recursive );
 
 qboolean FS_FileExists( const char *file );
 
-// loadpk3: pk3s put in the game's folders while it runs
+// loadpk3: pk3s put in the game's folders, or changed there, while it runs
 qboolean FS_ServerIsPure( void );
-int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], int maxNames );
+int FS_AddNewPaks( const char *only, char (*names)[MAX_QPATH], qboolean *updated, int maxNames );
+int FS_PaksChanges( void );		// another number each time it found any
+typedef enum {
+	FS_CHANGE_OTHER,		// the game has it, otherwise than it is now
+	FS_CHANGE_FOUND,		// it looked for it in vain
+	FS_CHANGE_NEW			// it never asked for it
+} fsChange_t;
+void FS_AddedPaksChanged( void (*changed)( const char *name, fsChange_t change, void *ctx ), void *ctx );
+void FS_AskedAnew( void );
 qboolean FS_AddedPaksHave( const char *start );
-int FS_AddedPaksFiles( const char *dir, const char *ext, char (*names)[MAX_QPATH], int maxNames );
 
 char   *FS_BuildOSPath( const char *base, const char *game, const char *qpath );
 qboolean FS_CompareZipChecksum(const char *zipfile);
@@ -800,6 +807,7 @@ void	Com_LoadTimes_Add( const char *name, long long start );	// adds Com_LoadTim
 void	Com_LoadTimes_Print( void );				// the map is loaded: prints the table, if asked for
 extern	cvar_t	*com_timescale;
 extern	cvar_t	*com_sv_running;
+extern	qboolean	com_filming;		// a video being made (cl_avi.cpp)
 extern	cvar_t	*com_cl_running;
 extern	cvar_t	*com_version;
 extern	cvar_t	*com_buildScript;		// for building release pak files

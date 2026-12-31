@@ -455,8 +455,8 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 	ent->modelLightDir[0] = DotProduct( lightDir, ent->e.axis[0] );
 	ent->modelLightDir[1] = DotProduct( lightDir, ent->e.axis[1] );
 	ent->modelLightDir[2] = DotProduct( lightDir, ent->e.axis[2] );
-	if ( ent->e.renderfx & RF_SKYMODEL )
-		VectorNormalize( ent->modelLightDir );		// its axes are scaled up
+	if ( ( ent->e.renderfx & RF_SKYMODEL ) || spaceLit )
+		VectorNormalize( ent->modelLightDir );		// its axes are scaled: up for the sky's, down in space
 
 #ifdef USE_PMLIGHT
 	if (r_shadows->integer == 2 && r_dlightMode->integer == 2) {

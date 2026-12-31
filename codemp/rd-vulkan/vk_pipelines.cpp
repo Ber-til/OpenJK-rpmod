@@ -924,6 +924,10 @@ VkPipeline vk_create_pipeline( const Vk_Pipeline_Def *def, renderPass_t renderPa
     if ( def->rpmod_soft && vk_rpmod_soft_module( def->shader_type ) )
         fs_module = vk_rpmod_soft_module( def->shader_type );
 
+    // OpenJK-rpmod: r_relief 2: its fragment shader for the lights', fogged the next one too
+    if ( def->rpmod_relief )
+        fs_module = vk_rpmod_relief_module();
+
     if ( def->fog_stage ) {
         switch ( def->shader_type ) {
             case TYPE_FOG_ONLY:
@@ -2141,6 +2145,22 @@ void vk_alloc_persistent_pipelines( void )
                     }
                 }
             }
+        }
+        // OpenJK-rpmod: the relief in the map's stored light: the picture times twice what's drawn
+        if ( vk_rpmod_relief_stored() ) {
+            def.state_bits = GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_SRC_COLOR | GLS_DEPTHFUNC_EQUAL;
+            def.shader_type = TYPE_SINGLE_TEXTURE_LIGHTING;
+            def.polygon_offset = qfalse;
+            def.abs_light = 0;
+            def.rpmod_relief = 1;
+            for (i = 0; i < 3; i++) {
+                def.face_culling = (cullType_t)i;
+                for (k = 0; k < 2; k++) {
+                    def.fog_stage = k;
+                    vk.std_pipeline.relief_pipelines[i][k] = vk_find_pipeline_ext(0, &def, qfalse);
+                }
+            }
+            def.rpmod_relief = 0;
         }
 #endif // USE_PMLIGHT
     }

@@ -25,6 +25,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "cl_outfit.h"
+#include "cl_assets.h"
+#include "cl_film.h"
 
 #include <limits.h>
 #include "ghoul2/G2.h"
@@ -38,6 +41,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "cl_space.h"
 #include "cl_space_local.h"
 #include "snd_local.h"
+#include "snd_ambient.h"
 #include "sys/sys_loadlib.h"
 
 cvar_t	*cl_renderer;
@@ -67,6 +71,8 @@ cvar_t	*cl_shownet;
 cvar_t	*cl_showSend;
 cvar_t	*cl_timedemo;
 cvar_t	*cl_aviFrameRate;
+cvar_t	*cl_videoFormat;
+cvar_t	*cl_videoFps;
 cvar_t	*cl_aviMotionJpeg;
 cvar_t	*cl_avi2GBLimit;
 cvar_t	*cl_forceavidemo;
@@ -882,8 +888,11 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	CL_Characters_Disconnect();
 	CL_Feedback_Disconnect();
 	CL_NpcNames_Disconnect();
+	CL_Aura_Disconnect();
 	CL_Aim_Disconnect();
 	CL_HeadLook_Disconnect();
+	CL_Outfit_Disconnect();
+	CL_LookAround_Disconnect();
 	CL_AdminFlags_Reset();
 	CL_RpCinematic_Reset();
 	CL_NpcWalk_Reset();
@@ -1338,6 +1347,10 @@ handles will be invalid
 void CL_Snd_Restart_f( void ) {
 	S_Shutdown();
 	S_Init();
+
+	// the map's ambient and door sounds went with it, and the cgame only asks for them as it starts
+	if ( cls.cgameStarted )
+		AS_ParseSets();
 
 //	S_FreeAllSFXMem();			// These two removed by BTO (VV)
 //	S_UnCacheDynamicMusic();	// S_Shutdown() already does this!
@@ -2388,10 +2401,15 @@ void CL_Frame ( int msec ) {
 		UIVM_SetActiveMenu( UIMENU_MAIN );
 	}
 
-	// if recording an avi, lock to a fixed fps
-	if ( CL_VideoRecording( ) && cl_aviFrameRate->integer && msec) {
+	com_filming = CL_VideoRecording( );
+	CL_Film_Frame( );
+	// on a server its time goes on whatever we do: the clock is left alone, and a picture taken when
+	// one's due. In a demo (or an avi), lock to a fixed fps
+	if ( CL_VideoLive( ) ) {
+		takeVideoFrame = (qboolean)( cls.state == CA_ACTIVE && CL_VideoDue( ) );
+	} else if ( CL_VideoRecording( ) && CL_VideoFps( ) && msec) {
 		if ( cls.state == CA_ACTIVE || cl_forceavidemo->integer) {
-			float fps = Q_min(cl_aviFrameRate->value * com_timescale->value, 1000.0f);
+			float fps = Q_min(CL_VideoFps( ) * com_timescale->value, 1000.0f);
 			float frameDuration = Q_max(1000.0f / fps, 1.0f) + clc.aviVideoFrameRemainder;
 			takeVideoFrame = qtrue;
 
@@ -2436,6 +2454,7 @@ void CL_Frame ( int msec ) {
 	CL_ChatSplit_Frame();
 	CL_LoadPk3_Frame();
 	CL_Update_Frame();
+	CL_Assets_Frame();
 	// /feedback's answers in
 	CL_Feedback_Frame();
 	// the hooks to the players with this client
@@ -2462,13 +2481,15 @@ void CL_Frame ( int msec ) {
 	CL_Presets_Frame();			// previews let go of last frame freed, before this one draws
 	CL_Characters_Frame();
 	CL_HeadLook_Frame();
+	CL_Outfit_Frame();
+	CL_LookAround_Frame();
 	CL_DatapadWeb_Frame();
 	CL_AssetManager_Frame();
 	// the RENDERER page's effects, shown with Post Effects on
 	CL_RenderMenu_Frame();
 	// the sound on with the window out of focus: when asked, and always while a cinematic plays,
 	// or its sound would fall behind its picture
-	SNDDMA_KeepActive( (qboolean)( s_backgroundAudio->integer || CIN_PlayingWithSound() ) );
+	SNDDMA_KeepActive( (qboolean)( s_backgroundAudio->integer || CL_VideoRecording() || CIN_PlayingWithSound() ) );
 	// what you're playing, on your Discord profile
 	CL_Discord_Frame();
 
@@ -2708,6 +2729,11 @@ static void CL_RenderScene( const refdef_t *fd ) {
 	clRendererRenderScene( fd );
 }
 
+// the screenshot commands go through photo mode, which can take them without the HUD
+static void CL_RefAddCommand( const char *name, xcommand_t function, const char *desc ) {
+	Cmd_AddCommand( name, CL_PhotoMode_ShotCommand( name, function ), desc );
+}
+
 void CL_InitRef( void ) {
 	static refimport_t ri;
 	refexport_t	*ret;
@@ -2757,7 +2783,7 @@ void CL_InitRef( void ) {
 	ri.Cmd_Argc = Cmd_Argc;
 	ri.Cmd_Argv = Cmd_Argv;
 	ri.Cmd_ArgsBuffer = Cmd_ArgsBuffer;
-	ri.Cmd_AddCommand = Cmd_AddCommand;
+	ri.Cmd_AddCommand = CL_RefAddCommand;
 	ri.Cmd_RemoveCommand = Cmd_RemoveCommand;
 	ri.Cvar_Set = Cvar_Set;
 	ri.Cvar_Get = Cvar_Get;
@@ -2902,7 +2928,7 @@ void CL_VideoFilename( char *buf, int bufSize ) {
 	time( &rawtime );
 	strftime( timeStr, sizeof( timeStr ), "%Y-%m-%d_%H-%M-%S", localtime( &rawtime ) ); // or gmtime
 
-	Com_sprintf( buf, bufSize, "videos/video%s.avi", timeStr );
+	Com_sprintf( buf, bufSize, "videos/video%s.%s", timeStr, CL_VideoExtension() );
 }
 
 /*
@@ -2917,16 +2943,21 @@ void CL_Video_f( void )
 {
 	char  filename[ MAX_OSPATH ];
 
-	if( !clc.demoplaying )
+	if( CL_VideoRecording( ) )
 	{
-		Com_Printf( "The video command can only be used when playing back demos\n" );
+		Com_Printf( "A video is being made: /stopvideo ends it\n" );
+		return;
+	}
+	if( !clc.demoplaying && ( cls.state != CA_ACTIVE || !Q_stricmp( CL_VideoExtension(), "avi" ) ) )
+	{
+		Com_Printf( "/video records a demo, or what you see on a server (as mp4: cl_videoFormat)\n" );
 		return;
 	}
 
 	if( Cmd_Argc( ) == 2 )
 	{
 		// explicit filename
-		Com_sprintf( filename, MAX_OSPATH, "videos/%s.avi", Cmd_Argv( 1 ) );
+		Com_sprintf( filename, MAX_OSPATH, "videos/%s.%s", Cmd_Argv( 1 ), CL_VideoExtension() );
 	}
 	else
 	{
@@ -2938,7 +2969,10 @@ void CL_Video_f( void )
  		}
 	}
 
-	CL_OpenAVIForWriting( filename );
+	if( CL_OpenAVIForWriting( filename ) ) {
+		Com_Printf( "Recording %s: /stopvideo ends it\n", filename );
+		Con_ClearNotify();
+	}
 }
 
 /*
@@ -3053,6 +3087,7 @@ void CL_Init( void ) {
 	CL_PhotoMode_Init();
 	CL_RpAdmin_Init ();
 	CL_Update_Init ();
+	CL_Assets_Init();
 	CL_Feedback_Init ();
 	CL_Presence_Init();
 	CL_RenderMenu_Init();
@@ -3066,6 +3101,7 @@ void CL_Init( void ) {
 	CL_NpcNames_Init ();
 	CL_ConSettings_Init ();
 	CL_SaberStyle_Init ();
+	CL_Deflect_Init ();
 	CL_EmotePreview_Init ();
 	CL_AnimManager_Init ();
 	CL_Presets_Init ();
@@ -3090,6 +3126,9 @@ void CL_Init( void ) {
 	CL_WorldItems_Init();
 	CL_Characters_Init();
 	CL_HeadLook_Init();
+	CL_Outfit_Init();
+	CL_LookAround_Init();
+	CL_Rail_Init();
 	CL_Datapad_Init ();
 	CL_EscMenu_Init ();
 	CL_AssetManager_Init ();
@@ -3124,6 +3163,8 @@ void CL_Init( void ) {
 
 	cl_timedemo = Cvar_Get ("timedemo", "0", 0);
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
+	cl_videoFormat = Cvar_Get ("cl_videoFormat", "mp4", CVAR_ARCHIVE_ND, "What videos are made as: mp4 (H.264 with sound, made while the game goes on), or avi as before" );
+	cl_videoFps = Cvar_Get ("cl_videoFps", "60", CVAR_ARCHIVE_ND, "Pictures a second in an mp4 video, 10 to 240" );
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
 	cl_avi2GBLimit = Cvar_Get ("cl_avi2GBLimit", "1", CVAR_ARCHIVE );
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
@@ -3271,8 +3312,8 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("fs_referencedList", CL_ReferencedPK3List_f, "Lists referenced pak files" );
 	Cmd_AddCommand ("model", CL_SetModel_f, "Set the player model" );
 	Cmd_AddCommand ("forcepowers", CL_SetForcePowers_f );
-	Cmd_AddCommand ("video", CL_Video_f, "Record demo to avi" );
-	Cmd_AddCommand ("stopvideo", CL_StopVideo_f, "Stop avi recording" );
+	Cmd_AddCommand ("video", CL_Video_f, "Record a demo, or what you see on a server, to videos/ (cl_videoFormat, cl_videoFps)" );
+	Cmd_AddCommand ("stopvideo", CL_StopVideo_f, "Stop recording a video" );
 
 	CL_InitRef();
 
@@ -3331,9 +3372,11 @@ void CL_Shutdown( void ) {
 	Cmd_RemoveCommand ("csusage");
 	CL_RpHooks_Shutdown();
 	CL_SkyComposer_Shutdown();
+	CL_Film_Shutdown();
 	CL_PhotoMode_Shutdown();
 	Cmd_RemoveCommand( "toolaccess" );
 	CL_Update_Shutdown();
+	CL_Assets_Shutdown();
 	CL_Feedback_Shutdown();
 	CL_Presence_Shutdown();
 	CL_Dismember_Shutdown();

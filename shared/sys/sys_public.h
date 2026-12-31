@@ -115,6 +115,7 @@ void	NORETURN Sys_Quit (void);
 char	*Sys_GetClipboardData( void );	// note that this isn't journaled...
 void	Sys_SetClipboardData( const char *text );
 int		IN_MousePosition( int *x, int *y );
+void	IN_MousePush( float x, float y, float cursorX, float cursorY );
 
 void	Sys_Print( const char *msg );
 

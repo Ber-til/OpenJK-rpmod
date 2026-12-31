@@ -32,10 +32,15 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // a time. (All models, every model installed as a
 // card, is gone: each model shown stays loaded until the next map, and big model folders ran the
 // 32-bit game out of memory.)
+//
+// A preset's Link (and /outfits) shows the character's outfits, one a page, a card for each look: the
+// presets /hood, /cloak and /mask change between (cl_outfit.cpp). A preset not linked yet is asked
+// for its place there; a look's Pick goes to the presets, where the one clicked is it.
 
 #include "client.h"
 #include "ghoul2/G2.h"
 #include "cl_widgets.h"
+#include "cl_outfit.h"
 
 #define PR_FILE				"presets.txt"
 #define PR_CMD				"presets"
@@ -57,6 +62,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define PR_GRID_X			( ( SCREEN_WIDTH - ( PR_COLS * PR_CARD_W + ( PR_COLS - 1 ) * PR_CARD_GAP ) ) * 0.5f )
 #define PR_GRID_Y			60.0f
 #define PR_VIEW_H			110.0f
+#define PR_CARD_LOOKS		16			// linked presets named on their card, two columns
 #define PR_CARD_VIEW_H		96.0f		// a preset card's: its own name's field under it
 
 // what a preset keeps: the userinfo that makes a character
@@ -76,7 +82,7 @@ typedef struct {
 	char		label[48];		// its player's own name for it, to tell it apart ("" none: the name it gives shows)
 } prPreset_t;
 
-enum { PR_MODE_PRESETS, PR_MODE_SKINS };
+enum { PR_MODE_PRESETS, PR_MODE_SKINS, PR_MODE_OUTFITS };
 
 // a card's character, built once for its model and sabers
 typedef struct {
@@ -122,6 +128,11 @@ static struct {
 	int			numShown;
 	char		skinModel[MAX_QPATH];	// the model whose skins are shown
 	int			head, torso, lower;		// the parts card's
+	qboolean	picking;		// the preset clicked is an outfit's look, not worn
+	int			pickOutfit, pickLook;
+	char		placing[9];		// the preset a place is clicked for, its id, "" none
+	char		looking[9];		// the linked look a card was turned to, its id, "" none: they show their base
+	qboolean	linkBack;		// the outfits were come to from the presets: Esc goes back
 } pr;
 
 static vec4_t prWhite		= { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -365,6 +376,66 @@ static void PR_Delete( int i ) {
 	memmove( &prPresets[i], &prPresets[i + 1], ( prNumPresets - i - 1 ) * sizeof( prPresets[0] ) );
 	prNumPresets--;
 	PR_Save();
+}
+
+// for the outfits (cl_outfit.cpp), by a preset's id
+int CL_Presets_Find( const char *id ) {
+	for ( int i = 0; id[0] && i < prNumPresets; i++ ) {
+		if ( !strcmp( prPresets[i].id, id ) )
+			return i;
+	}
+	return -1;
+}
+
+const char *CL_Presets_Model( const char *id ) {
+	const int i = CL_Presets_Find( id );
+
+	return i >= 0 ? prPresets[i].values[PR_K_MODEL] : "";
+}
+
+// worn: all it sets as it is now, but for the name, which is changed by hand too
+static qboolean PR_Wears( const prPreset_t *ps ) {
+	for ( int k = 0; k < PR_NUM_KEYS; k++ ) {
+		if ( k != PR_K_NAME && ps->values[k][0] && Q_stricmp( Cvar_VariableString( prKeys[k] ), ps->values[k] ) )
+			return qfalse;
+	}
+	return qtrue;
+}
+
+qboolean CL_Presets_Wears( const char *id ) {
+	const int i = CL_Presets_Find( id );
+
+	return (qboolean)( i >= 0 && PR_Wears( &prPresets[i] ) );
+}
+
+// put on, in place of the one before: only what differs between them, so a name or a saber changed by hand stays
+void CL_Presets_Wear( const char *id, const char *before ) {
+	const int i = CL_Presets_Find( id ), was = CL_Presets_Find( before );
+
+	for ( int k = 0; i >= 0 && k < PR_NUM_KEYS; k++ ) {
+		const char *value = prPresets[i].values[k];
+
+		if ( !value[0] || !strcmp( Cvar_VariableString( prKeys[k] ), value ) )
+			continue;
+		if ( k != PR_K_MODEL && was >= 0 && !strcmp( prPresets[was].values[k], value ) )
+			continue;
+		Cvar_Set( prKeys[k], value );
+	}
+}
+
+// who you are now as a preset of the character's: the one it is already, or saved as a new one; its id
+static const char *PR_SaveWorn( void ) {
+	for ( int i = 0; i < prNumPresets; i++ ) {
+		if ( prPresets[i].id[0] && ( !CL_Characters_ActiveId() || prPresets[i].character == CL_Characters_ActiveId() ) && PR_Wears( &prPresets[i] ) )
+			return prPresets[i].id;
+	}
+	if ( prNumPresets >= PR_MAX ) {
+		PR_Message( S_COLOR_YELLOW "There are as many presets as there can be: delete one first" );
+		return "";
+	}
+	PR_FromCurrent( &prPresets[prNumPresets++] );
+	PR_Save();
+	return prPresets[prNumPresets - 1].id;
 }
 
 // for Characters (cl_characters.cpp): the keys a preset keeps, the presets, and one brought in
@@ -1080,6 +1151,42 @@ static void PR_ShowSkins( const char *model ) {
 	pr.typing = qfalse;
 }
 
+// the outfits, on that one's page
+static void PR_ShowOutfits( int outfit ) {
+	pr.mode = PR_MODE_OUTFITS;
+	pr.picking = qfalse;
+	pr.placing[0] = '\0';
+	pr.page = 0;
+	for ( int i = 0; i < outfit; i++ )
+		pr.page += CL_Outfit_Mine( i ) ? 1 : 0;
+	pr.search[0] = '\0';
+	pr.typing = qfalse;
+	pr.confirm = -1;
+	WG_PopupClose();
+}
+
+// a preset's Link: where it's linked, or its place asked for
+static void PR_Link( const char *id ) {
+	int outfit, look;
+
+	if ( CL_Outfit_Linked( id, &outfit, &look ) ) {
+		PR_ShowOutfits( outfit );
+	} else {
+		outfit = CL_Outfit_Worn();
+		for ( int i = 0; outfit < 0 && i < CL_Outfit_Count(); i++ )
+			outfit = CL_Outfit_Mine( i ) ? i : -1;
+		if ( outfit < 0 )
+			outfit = CL_Outfit_New();
+		if ( outfit < 0 ) {
+			PR_Message( S_COLOR_YELLOW "That's as many outfits as there can be" );
+			return;
+		}
+		PR_ShowOutfits( outfit );
+		Q_strncpyz( pr.placing, id, sizeof( pr.placing ) );
+	}
+	pr.linkBack = qtrue;
+}
+
 // the model becomes yours
 static void PR_SetModel( const char *value ) {
 	Cvar_Set( "model", value );
@@ -1101,6 +1208,7 @@ static void PR_Close( void ) {
 	if ( !pr.open )
 		return;
 	PR_LabelDone();
+	CL_Outfit_Tidy();
 	pr.open = qfalse;
 	pr.typing = qfalse;
 	WG_PopupClose();
@@ -1113,7 +1221,7 @@ void CL_Presets_Close( void ) {
 
 static qboolean PR_Open( int mode ) {
 	if ( cls.state != CA_ACTIVE || !cls.cgameStarted ) {
-		Com_Printf( "%s: join a server first\n", mode == PR_MODE_PRESETS ? "Presets" : "Skin select" );
+		Com_Printf( "%s: join a server first\n", mode == PR_MODE_PRESETS ? "Presets" : mode == PR_MODE_OUTFITS ? "Outfits" : "Skin select" );
 		return qfalse;
 	}
 	if ( !pr.open ) {
@@ -1141,11 +1249,15 @@ static qboolean PR_Open( int mode ) {
 		pr.click = qfalse;
 		pr.wheel = 0;
 		pr.confirm = -1;
+		pr.looking[0] = '\0';
 		pr.open = qtrue;
 		Key_SetCatcher( Key_GetCatcher() | KEYCATCH_PRESETS );
 	}
 	PR_Load();
 	pr.typing = qfalse;
+	pr.picking = qfalse;
+	pr.placing[0] = '\0';
+	pr.linkBack = qfalse;
 	if ( mode == PR_MODE_PRESETS ) {
 		pr.mode = PR_MODE_PRESETS;
 		pr.search[0] = '\0';
@@ -1193,7 +1305,7 @@ static void PR_Cmd_f( void ) {
 static void PR_SkinSelect_f( void ) {
 	const char *arg = Cmd_Argv( 1 );
 
-	if ( !arg[0] && pr.open && pr.mode != PR_MODE_PRESETS ) {
+	if ( !arg[0] && pr.open && pr.mode == PR_MODE_SKINS ) {
 		PR_Close();
 		return;
 	}
@@ -1207,6 +1319,27 @@ static void PR_SkinSelect_f( void ) {
 	PR_ShowSkins( arg[0] ? arg : PR_CurrentModel() );
 	if ( arg[0] && FS_ReadFile( va( "models/players/%s/model.glm", arg ), NULL ) <= 0 )
 		PR_Message( va( S_COLOR_YELLOW "There's no model %s here", arg ) );
+}
+
+// /outfits: opened or closed; make: open, as what you wear isn't linked
+void CL_Presets_OpenOutfits( qboolean make ) {
+	if ( !make && pr.open && pr.mode == PR_MODE_OUTFITS ) {
+		PR_Close();
+		return;
+	}
+	if ( !PR_Open( PR_MODE_OUTFITS ) )
+		return;
+	{
+		int worn = CL_Outfit_Worn(), any = -1;
+
+		for ( int i = 0; i < CL_Outfit_Count() && any < 0; i++ )
+			any = CL_Outfit_Mine( i ) ? i : -1;
+		if ( any < 0 )
+			CL_Outfit_New();
+		PR_ShowOutfits( worn );
+		if ( make && worn < 0 )
+			PR_Message( S_COLOR_YELLOW "What you wear isn't linked yet: press As worn on the card that says how you look now" );
+	}
 }
 
 void CL_Presets_Init( void ) {
@@ -1226,7 +1359,7 @@ void CL_Presets_Shutdown( void ) {
 static qboolean PR_IsToggleKey( int key ) {
 	const char *binding = Key_GetBinding( key );
 
-	return (qboolean)( VALIDSTRING( binding ) && ( !Q_stricmp( binding, PR_CMD ) || !Q_stricmp( binding, PR_SKIN_CMD ) ) );
+	return (qboolean)( VALIDSTRING( binding ) && ( !Q_stricmp( binding, PR_CMD ) || !Q_stricmp( binding, PR_SKIN_CMD ) || !Q_stricmp( binding, "outfits" ) ) );
 }
 
 static int PR_Pages( void ) {
@@ -1309,8 +1442,7 @@ void CL_Presets_CharEvent( int ch ) {
 }
 
 void CL_Presets_MouseEvent( int dx, int dy ) {
-	pr.cursorX = Com_Clamp( 0, SCREEN_WIDTH, pr.cursorX + dx );
-	pr.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, pr.cursorY + dy );
+	CL_MenuCursor( &pr.cursorX, &pr.cursorY, dx, dy );
 }
 
 // out of the search first, then a model's skins back to the models, then closed
@@ -1325,6 +1457,18 @@ void CL_Presets_Escape( void ) {
 	}
 	if ( pr.typing ) {
 		pr.typing = qfalse;
+		return;
+	}
+	if ( pr.picking ) {
+		const qboolean back = pr.linkBack;
+
+		PR_ShowOutfits( pr.pickOutfit );
+		pr.linkBack = back;
+		return;
+	}
+	if ( pr.mode == PR_MODE_OUTFITS && ( pr.linkBack || pr.placing[0] ) ) {
+		CL_Outfit_Tidy();
+		PR_Open( PR_MODE_PRESETS );
 		return;
 	}
 	PR_Close();
@@ -1458,7 +1602,7 @@ static qboolean PR_Matches( const prPreset_t *ps ) {
 
 	if ( pr.favOnly && !ps->favorite )
 		return qfalse;
-	if ( !pr.allChars && CL_Characters_ActiveId() && ps->character != CL_Characters_ActiveId() )
+	if ( ( !pr.allChars || pr.picking ) && CL_Characters_ActiveId() && ps->character != CL_Characters_ActiveId() )
 		return qfalse;
 	if ( !pr.search[0] )
 		return qtrue;
@@ -1497,16 +1641,24 @@ static void PR_DrawCard( int i, float x, float y ) {
 	const char *slash = strchr( ps->values[PR_K_MODEL], '/' );
 	const qboolean hover = PR_InRect( x, y, PR_CARD_W, PR_CARD_H );
 	const float bottom = y + PR_CARD_H;
+	const char *looks[PR_CARD_LOOKS], *lookNames[PR_CARD_LOOKS];
+	const int numLooks = pr.picking || !ps->id[0] ? 0 : CL_Outfit_CardLooks( CL_Outfit_Card( ps->id ), looks, lookNames, PR_CARD_LOOKS );
+	qboolean favorite = ps->favorite;
 	char model[MAX_QPATH];
 
 	PR_Box( x, y, PR_CARD_W, PR_CARD_H, hover ? prCardHover : prCard );
-	// a favorite's star, clicked on and off
+	// a favorite's star, clicked on and off, for every look on the card
+	for ( int k = 0; k < numLooks; k++ )
+		favorite = (qboolean)( favorite || prPresets[CL_Presets_Find( looks[k] )].favorite );
 	if ( PR_Clicked( x + PR_CARD_W - 18, y + 2, 16, 16 ) ) {
-		prPresets[i].favorite = (qboolean)!prPresets[i].favorite;
+		favorite = (qboolean)!favorite;
+		prPresets[i].favorite = favorite;
+		for ( int k = 0; k < numLooks; k++ )
+			prPresets[CL_Presets_Find( looks[k] )].favorite = favorite;
 		PR_Save();
-		PR_Message( prPresets[i].favorite ? va( "%s" S_COLOR_WHITE " is a favorite", ps->values[PR_K_NAME] ) : va( "%s" S_COLOR_WHITE " isn't a favorite now", ps->values[PR_K_NAME] ) );
+		PR_Message( favorite ? va( "%s" S_COLOR_WHITE " is a favorite", ps->values[PR_K_NAME] ) : va( "%s" S_COLOR_WHITE " isn't a favorite now", ps->values[PR_K_NAME] ) );
 	}
-	PR_Text( x + PR_CARD_W - 16, y + 2, 14, "*", ps->favorite ? prAccent : PR_InRect( x + PR_CARD_W - 18, y + 2, 16, 16 ) ? prWhite : prBorder, 1.1f, qtrue );
+	PR_Text( x + PR_CARD_W - 16, y + 2, 14, "*", favorite ? prAccent : PR_InRect( x + PR_CARD_W - 18, y + 2, 16, 16 ) ? prWhite : prBorder, 1.1f, qtrue );
 	// its own name over the character, else the name it gives, in its colours
 	if ( ps->label[0] )
 		PR_Text( x + 16, y + 4, PR_CARD_W - 32, ps->label, prAccent, 0.9f, qtrue );
@@ -1556,8 +1708,46 @@ static void PR_DrawCard( int i, float x, float y ) {
 		}
 	}
 
+	// picked for an outfit's look
+	if ( pr.picking ) {
+		PR_Text( x + 4, bottom - PR_CTRL_H - 1, PR_CARD_W - 8, "click to pick it", prAccent, 0.7f, qtrue );
+		if ( PR_Clicked( x, y, PR_CARD_W, PR_CARD_H ) ) {
+			const qboolean back = pr.linkBack;
+
+			CL_Outfit_SetLook( pr.pickOutfit, pr.pickLook, ps->id );
+			PR_ShowOutfits( pr.pickOutfit );
+			pr.linkBack = back;
+		}
+		return;
+	}
+	// linked to its others: with the hood up, without the cloak... A click on one's name turns the card to it
+	for ( int k = 0; k < numLooks; k++ ) {
+		const int column = k / 8, rows = Q_min( 8, numLooks - column * 8 );
+		const float lw = numLooks > 8 ? PR_CARD_W * 0.5f - 4 : 60.0f, lx = x + 4 + column * lw, ly = y + 20 + PR_CARD_VIEW_H - 9 - ( rows - 1 - k % 8 ) * 10;
+		const qboolean shown = (qboolean)!strcmp( looks[k], ps->id );
+
+		PR_Text( lx, ly, lw, lookNames[k], shown ? prAccent : PR_InRect( lx, ly, lw, 10 ) ? prWhite : prDim, 0.65f, qfalse );
+		if ( numLooks > 1 && PR_Clicked( lx, ly, lw, 10 ) ) {
+			PR_LabelDone();
+			Q_strncpyz( pr.looking, looks[k], sizeof( pr.looking ) );
+			return;
+		}
+	}
+	if ( !CL_Characters_ActiveId() || ps->character == CL_Characters_ActiveId() ) {
+		int outfit, look;
+		const qboolean linked = CL_Outfit_Linked( ps->id, &outfit, &look );
+
+		if ( PR_Button( x + 51, bottom - PR_CTRL_H - 3, 44, linked ? "Linked" : "Link", linked ? prAccentFill : prPanelLight ) ) {
+			char id[sizeof( ps->id )];
+
+			Q_strncpyz( id, ps->id, sizeof( id ) );
+			PR_LabelDone();
+			PR_Link( id );
+			return;
+		}
+	}
 	// keeping it up to date, or out
-	if ( PR_Button( x + 4, bottom - PR_CTRL_H - 3, 66, "Update", prPanelLight ) ) {
+	if ( PR_Button( x + 4, bottom - PR_CTRL_H - 3, 44, "Update", prPanelLight ) ) {
 		const qboolean favorite = prPresets[i].favorite;
 		const int character = prPresets[i].character;
 		char id[sizeof( prPresets[i].id )];
@@ -1575,7 +1765,7 @@ static void PR_DrawCard( int i, float x, float y ) {
 	{
 		const qboolean armed = (qboolean)( pr.confirm == i && cls.realtime - pr.confirmTime < PR_CONFIRM_MS );
 
-		if ( PR_Button( x + PR_CARD_W - 70, bottom - PR_CTRL_H - 3, 66, armed ? "Sure?" : "Delete", armed ? prDanger : prPanelLight ) ) {
+		if ( PR_Button( x + PR_CARD_W - 48, bottom - PR_CTRL_H - 3, 44, armed ? "Sure?" : "Delete", armed ? prDanger : prPanelLight ) ) {
 			if ( armed ) {
 				char name[PR_VALUE_LEN];
 
@@ -1664,9 +1854,20 @@ static void PR_DrawPartsCard( int slot, float x, float y ) {
 static int PR_BuildShown( void ) {
 	pr.numShown = 0;
 	if ( pr.mode == PR_MODE_PRESETS ) {
+		static byte cards[PR_MAX];		// whether each has one
+		const int looking = CL_Presets_Find( pr.looking );
+
+		memset( cards, 0, sizeof( cards ) );
+		// the linked ones on their base's card, which shows when one of them does; each its own to pick from
 		for ( int i = 0; i < prNumPresets; i++ ) {
+			const int card = pr.picking ? i : CL_Presets_Find( CL_Outfit_Card( prPresets[i].id ) );
+
 			if ( PR_Matches( &prPresets[i] ) )
-				pr.shown[pr.numShown++] = i;
+				cards[card >= 0 ? card : i] = 1;
+		}
+		for ( int i = 0; i < prNumPresets; i++ ) {
+			if ( cards[i] )
+				pr.shown[pr.numShown++] = !pr.picking && looking >= 0 && !strcmp( CL_Outfit_Card( pr.looking ), prPresets[i].id ) ? looking : i;
 		}
 	} else if ( pr.mode == PR_MODE_SKINS ) {
 		if ( PR_HasParts() && ( !pr.search[0] || Q_stristr( "put together parts head torso lower", pr.search ) ) )
@@ -1675,11 +1876,86 @@ static int PR_BuildShown( void ) {
 			if ( !pr.search[0] || Q_stristr( prSkins[i], pr.search ) )
 				pr.shown[pr.numShown++] = i;
 		}
+	} else if ( pr.mode == PR_MODE_OUTFITS ) {
+		// a page an outfit, a column a look, its mask under it; -1 one that can't be
+		static const int own[PR_COLS] = { 0, OF_CLOAK, OF_HOOD, OF_CLOAK | OF_HOOD }, part[PR_COLS] = { 0, OF_CLOAK, OF_CLOAK | OF_HOOD, OF_HOOD };
+
+		for ( int i = 0; i < CL_Outfit_Count() && pr.numShown + OF_LOOKS <= (int)ARRAY_LEN( pr.shown ); i++ ) {
+			for ( int k = 0; k < OF_LOOKS && CL_Outfit_Mine( i ); k++ ) {
+				const int look = ( CL_Outfit_Possible( i, OF_HOOD ) ? own : part )[k % PR_COLS] | ( k >= PR_COLS ? OF_MASK : 0 );
+
+				pr.shown[pr.numShown++] = CL_Outfit_Possible( i, look ) ? i * OF_LOOKS + look : -1;
+			}
+		}
 	}
 	return pr.numShown;
 }
 
+// a look of an outfit: its preset, picked, made from what's worn, or taken out
+static void PR_DrawLook( int index, float x, float y ) {
+	const int outfit = index / OF_LOOKS, look = index % OF_LOOKS;
+	const int i = CL_Presets_Find( CL_Outfit_Look( outfit, look ) );
+	const qboolean hover = PR_InRect( x, y, PR_CARD_W, PR_CARD_H ), current = (qboolean)( CL_Outfit_WornLook( outfit ) == look );
+	const float by = y + PR_CARD_H - PR_CTRL_H - 4, bw = ( PR_CARD_W - 16 ) / 3;
+
+	PR_Box( x, y, PR_CARD_W, PR_CARD_H, ( i >= 0 || pr.placing[0] ) && hover ? prCardHover : prCard );
+	if ( current ) {
+		PR_Fill( x, y, PR_CARD_W, 2, prAccent );
+		PR_Fill( x, y + PR_CARD_H - 2, PR_CARD_W, 2, prAccent );
+	}
+	PR_Text( x + 4, y + 3, PR_CARD_W - 8, CL_Outfit_LookName( outfit, look ), current ? prAccent : i >= 0 ? prWhite : prDim, 0.9f, qtrue );
+	PR_Text( x + 4, y + 16, PR_CARD_W - 8, CL_Outfit_LookHow( outfit, look ), prDim, 0.65f, qtrue );
+	if ( i >= 0 ) {
+		const prPreset_t *ps = &prPresets[i];
+		const qboolean played = (qboolean)( ps->character && ps->character == CL_Characters_ActiveId() );
+
+		PR_BuildView( &prViews[i], ps->values[PR_K_MODEL], ps->values[PR_K_SABER1], ps->values[PR_K_SABER2] );
+		if ( prViews[i].g2 )
+			PR_RenderView( &prViews[i], ps->values[PR_K_RED], ps->values[PR_K_GREEN], ps->values[PR_K_BLUE], x + 2, y + 27, PR_CARD_W - 4, PR_VIEW_H - 7,
+				hover ? sinf( cls.realtime * 0.002f ) * 35.0f : 20.0f, NULL, NULL, NULL, played ? CL_Holster_DrawForPreset : NULL, (void *)ps->id );
+		else
+			PR_Text( x + 4, y + 20 + PR_VIEW_H * 0.5f - 6, PR_CARD_W - 8, prViews[i].error ? prViews[i].error : "", prDim, PR_TEXT_SCALE, qtrue );
+		PR_ColorText( x + 4, y + 22 + PR_VIEW_H, PR_CARD_W - 8, CL_Presets_Title( i ), 0.7f, qtrue );
+		PR_Text( x + 4, y + 33 + PR_VIEW_H, PR_CARD_W - 8, ps->values[PR_K_MODEL], prDim, 0.65f, qtrue );
+	} else {
+		PR_Text( x + 4, y + 20 + PR_VIEW_H * 0.5f - 6, PR_CARD_W - 8, "not set", prDim, PR_TEXT_SCALE, qtrue );
+	}
+	// a preset waiting for its place
+	if ( pr.placing[0] ) {
+		PR_Text( x + 4, by + 2, PR_CARD_W - 8, i >= 0 ? "click to put it here instead" : "click if it looks like this", prAccent, 0.7f, qtrue );
+		if ( PR_Clicked( x, y, PR_CARD_W, PR_CARD_H ) ) {
+			CL_Outfit_SetLook( outfit, look, pr.placing );
+			PR_Message( va( S_COLOR_GREEN "Linked as: %s", CL_Outfit_LookName( outfit, look ) ) );
+			pr.placing[0] = '\0';
+		}
+		return;
+	}
+	if ( PR_Button( x + 4, by, bw, "Pick", prPanelLight ) ) {
+		const qboolean back = pr.linkBack;
+
+		PR_Open( PR_MODE_PRESETS );
+		pr.linkBack = back;
+		pr.page = 0;
+		pr.favOnly = qfalse;
+		pr.picking = qtrue;
+		pr.pickOutfit = outfit;
+		pr.pickLook = look;
+		return;
+	}
+	if ( PR_Button( x + 8 + bw, by, bw, "As worn", prPanelLight ) )
+		CL_Outfit_SetLook( outfit, look, PR_SaveWorn() );
+	else if ( i >= 0 && PR_Button( x + 12 + bw * 2, by, bw, "Clear", prPanelLight ) )
+		CL_Outfit_SetLook( outfit, look, "" );
+	else if ( i >= 0 && PR_Clicked( x, y, PR_CARD_W, PR_CARD_H ) )
+		PR_Apply( i );
+}
+
 static void PR_DrawSlot( int slot, int index, float x, float y ) {
+	if ( pr.mode == PR_MODE_OUTFITS ) {
+		if ( index >= 0 )
+			PR_DrawLook( index, x, y );
+		return;
+	}
 	if ( pr.mode == PR_MODE_PRESETS ) {
 		PR_DrawCard( index, x, y );
 		return;
@@ -1724,12 +2000,17 @@ void CL_Presets_Draw( void ) {
 	}
 	PR_Fill( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, prPanel );
 
-	// the tabs: presets, the skins of a model
-	if ( PR_Button( 16, 12, 70, "Presets", pr.mode == PR_MODE_PRESETS ? prAccentFill : prPanelLight ) && pr.mode != PR_MODE_PRESETS )
+	// the tabs: presets, and in them the outfits; the skins of a model
+	if ( PR_Button( 16, 12, 70, pr.mode == PR_MODE_OUTFITS ? "< Presets" : "Presets", pr.mode != PR_MODE_SKINS ? prAccentFill : prPanelLight )
+		&& ( pr.mode != PR_MODE_PRESETS || pr.picking ) ) {
+		CL_Outfit_Tidy();
 		PR_Open( PR_MODE_PRESETS );
+	}
 	if ( PR_Button( 90, 12, 120, pr.mode == PR_MODE_SKINS ? va( "Skins: %s", pr.skinModel ) : "Skins", pr.mode == PR_MODE_SKINS ? prAccentFill : prPanelLight )
-		&& pr.mode != PR_MODE_SKINS )
+		&& pr.mode != PR_MODE_SKINS ) {
+		pr.picking = qfalse;
 		PR_ShowSkins( pr.skinModel[0] ? pr.skinModel : PR_CurrentModel() );
+	}
 	if ( PR_Button( SCREEN_WIDTH - 16 - 60, 12, 60, "Close", prPanelLight ) ) {
 		PR_Close();
 		return;
@@ -1747,24 +2028,34 @@ void CL_Presets_Draw( void ) {
 	style.border = prBorder;
 	style.text = prWhite;
 	style.dim = prDim;
-	PR_Box( 16, 34, 200, PR_CTRL_H, pr.typing ? prCardHover : prPanelLight );
-	WG_Field( &style, 16, 34, 200, PR_CTRL_H, pr.search, pr.typing, pr.mode == PR_MODE_PRESETS ? "search names, models, sabers" : "search", pr.cursorX, pr.cursorY );
-	if ( PR_Clicked( 16, 34, 200, WG_FieldHeight( &style, 200, PR_CTRL_H, pr.search, pr.typing ) ) ) {
-		if ( !pr.typing )
-			WG_EditReset();
-		PR_LabelDone();
-		pr.typing = qtrue;
-		WG_FieldClick( pr.search, pr.clickX, pr.clickY );
+	if ( pr.mode != PR_MODE_OUTFITS ) {
+		PR_Box( 16, 34, 200, PR_CTRL_H, pr.typing ? prCardHover : prPanelLight );
+		WG_Field( &style, 16, 34, 200, PR_CTRL_H, pr.search, pr.typing, pr.mode == PR_MODE_PRESETS ? "search names, models, sabers" : "search", pr.cursorX, pr.cursorY );
+		if ( PR_Clicked( 16, 34, 200, WG_FieldHeight( &style, 200, PR_CTRL_H, pr.search, pr.typing ) ) ) {
+			if ( !pr.typing )
+				WG_EditReset();
+			PR_LabelDone();
+			pr.typing = qtrue;
+			WG_FieldClick( pr.search, pr.clickX, pr.clickY );
+		}
+		if ( pr.search[0] && PR_Button( 220, 34, 18, "x", prPanelLight ) ) {
+			pr.search[0] = '\0';
+			pr.page = 0;
+		}
 	}
-	if ( pr.search[0] && PR_Button( 220, 34, 18, "x", prPanelLight ) ) {
-		pr.search[0] = '\0';
-		pr.page = 0;
-	}
-	if ( pr.mode == PR_MODE_PRESETS ) {
+	if ( pr.picking ) {
+		PR_Text( 244, 36, SCREEN_WIDTH - 260, va( "Click the preset for: %s (Esc goes back)", CL_Outfit_LookName( pr.pickOutfit, pr.pickLook ) ), prAccent, PR_TEXT_SCALE, qfalse );
+	} else if ( pr.mode == PR_MODE_PRESETS ) {
 		int favorites = 0;
 
-		for ( int i = 0; i < prNumPresets; i++ )
-			favorites += prPresets[i].favorite ? 1 : 0;
+		// the linked ones once
+		for ( int i = 0; i < prNumPresets; i++ ) {
+			qboolean first = prPresets[i].favorite;
+
+			for ( int k = 0; k < i && first; k++ )
+				first = (qboolean)( !prPresets[k].favorite || !prPresets[i].id[0] || strcmp( CL_Outfit_Card( prPresets[k].id ), CL_Outfit_Card( prPresets[i].id ) ) );
+			favorites += first ? 1 : 0;
+		}
 		if ( PR_Button( 244, 34, 100, va( "Favorites (%i)", favorites ), pr.favOnly ? prAccentFill : prPanelLight ) ) {
 			pr.favOnly = (qboolean)!pr.favOnly;
 			pr.page = 0;
@@ -1777,16 +2068,61 @@ void CL_Presets_Draw( void ) {
 			}
 		}
 		PR_Text( CL_Characters_ActiveId() ? 466 : 352, 36, SCREEN_WIDTH - ( CL_Characters_ActiveId() ? 482 : 368 ), "Click a character to become it; * makes it a favorite", prDim, PR_TEXT_SCALE, qfalse );
+	} else if ( pr.mode == PR_MODE_OUTFITS ) {
+		const int count = PR_BuildShown() / OF_LOOKS;
+		const int o = count ? pr.shown[Com_Clampi( 0, count - 1, pr.page ) * OF_LOOKS] / OF_LOOKS : -1;
+		const qboolean armed = (qboolean)( pr.confirm == o && cls.realtime - pr.confirmTime < PR_CONFIRM_MS );
+
+		if ( pr.placing[0] ) {
+			PR_Text( 222, 15, SCREEN_WIDTH - 222 - 82, va( "How does %s" S_COLOR_WHITE " look? Click its place", CL_Presets_Title( CL_Presets_Find( pr.placing ) ) ), prAccent, PR_TEXT_SCALE, qfalse );
+		} else if ( count ) {
+			PR_Text( 222, 15, SCREEN_WIDTH - 222 - 82, "Presets linked together. Click one to wear it", prDim, PR_TEXT_SCALE, qfalse );
+		}
+		if ( PR_Button( 16, 34, 66, "New outfit", prPanelLight ) ) {
+			char placing[sizeof( pr.placing )];
+			int made;
+
+			CL_Outfit_Tidy();
+			made = CL_Outfit_New();
+			Q_strncpyz( placing, pr.placing, sizeof( placing ) );
+			if ( made >= 0 ) {
+				PR_ShowOutfits( made );
+				Q_strncpyz( pr.placing, placing, sizeof( pr.placing ) );
+			} else {
+				PR_Message( S_COLOR_YELLOW "That's as many outfits as there can be" );
+			}
+		} else if ( count ) {
+			if ( PR_Button( 86, 34, 48, armed ? "Sure?" : "Delete", armed ? prDanger : prPanelLight ) ) {
+				if ( armed ) {
+					CL_Outfit_Delete( o );
+					pr.confirm = -1;
+				} else {
+					pr.confirm = o;
+					pr.confirmTime = cls.realtime;
+				}
+			}
+			if ( PR_Button( 142, 34, 104, CL_Outfit_Kind( o, qfalse ), prPanelLight ) )
+				CL_Outfit_NextKind( o, qfalse );
+			if ( PR_Button( 250, 34, 134, va( "Hood: %s", CL_Outfit_With( o, qfalse ) ), prPanelLight ) )
+				CL_Outfit_NextWith( o, qfalse );
+			if ( PR_Button( 392, 34, 80, CL_Outfit_Kind( o, qtrue ), prPanelLight ) )
+				CL_Outfit_NextKind( o, qtrue );
+			if ( PR_Button( 476, 34, 148, va( "%s: %s", CL_Outfit_Kind( o, qtrue ), CL_Outfit_With( o, qtrue ) ), prPanelLight ) )
+				CL_Outfit_NextWith( o, qtrue );
+			PR_Text( 16, 50, SCREEN_WIDTH - 32, CL_Outfit_Help( o ), prDim, 0.65f, qfalse );
+		}
 	} else if ( pr.mode == PR_MODE_SKINS ) {
 		PR_Text( 244, 36, SCREEN_WIDTH - 260, PR_HasParts() ? va( "%i skins and parts to put together: click one to wear it", prNumSkins )
 			: va( "%i skins: click one to wear it", prNumSkins ), prDim, PR_TEXT_SCALE, qfalse );
 	}
 
+	const int mode = pr.mode;
 	PR_BuildShown();
 	pages = PR_Pages();
 	pr.page = Com_Clampi( 0, pages - 1, pr.page );
 	if ( !pr.numShown ) {
 		const char *none = pr.search[0] || pr.favOnly ? "None match"
+			: pr.mode == PR_MODE_OUTFITS ? "Nothing linked yet: New outfit starts one"
 			: pr.mode == PR_MODE_PRESETS && !pr.allChars && CL_Characters_ActiveId() && prNumPresets
 			? "None for this character yet: Save who I am now, or All characters" : pr.mode == PR_MODE_PRESETS
 			? "No presets yet: Save who I am now keeps your name, model, skin and sabers as one" : "This model has no skins here";
@@ -1802,7 +2138,7 @@ void CL_Presets_Draw( void ) {
 		if ( !pr.open )
 			return;
 		// the list changed under it
-		if ( pr.mode == PR_MODE_PRESETS && pr.numShown != PR_BuildShown() )
+		if ( prViewsDue || ( pr.mode == PR_MODE_PRESETS && pr.numShown != PR_BuildShown() ) || pr.mode != mode )
 			break;
 	}
 	// the pages: first, back, where, on, last
@@ -1813,7 +2149,7 @@ void CL_Presets_Draw( void ) {
 			pr.page = 0;
 		if ( PR_Button( cx - 110, y, 50, "<", pr.page > 0 ? prPanelLight : prCard ) )
 			pr.page = Q_max( 0, pr.page - 1 );
-		PR_Text( cx - 55, y + 2, 110, va( "page %i of %i  (%i)", pr.page + 1, pages, pr.numShown ), prDim, PR_TEXT_SCALE, qtrue );
+		PR_Text( cx - 55, y + 2, 110, pr.mode == PR_MODE_OUTFITS ? va( "outfit %i of %i", pr.page + 1, pages ) : va( "page %i of %i  (%i)", pr.page + 1, pages, pr.numShown ), prDim, PR_TEXT_SCALE, qtrue );
 		if ( PR_Button( cx + 60, y, 50, ">", pr.page < pages - 1 ? prPanelLight : prCard ) )
 			pr.page = Q_min( pages - 1, pr.page + 1 );
 		if ( PR_Button( cx + 114, y, 36, ">>", pr.page < pages - 1 ? prPanelLight : prCard ) )

@@ -164,6 +164,13 @@ typedef struct miniRefEntity_s
 
 } miniRefEntity_t;
 
+// OpenJK-rpmod: refEntity_t's data.garment, and the ways one moves (client/cl_outfit.cpp's gestures, from 1)
+#define GARMENT_TAG		0x47524d54
+enum {
+	GARMENT_NONE, GARMENT_HOOD, GARMENT_MASK, GARMENT_HELMET, GARMENT_CLOAK, GARMENT_CLOAK_NECK, GARMENT_CLOAK_SHOULDERS,
+	GARMENT_ROBE, GARMENT_SCARF, GARMENT_BLINDFOLD
+};
+
 typedef struct refEntity_s {
 	// this stucture must remain identical as the miniRefEntity_t
 	//
@@ -266,6 +273,13 @@ typedef struct refEntity_s {
 			qboolean wrap;
 			qboolean taper;
 		} electricity;
+		struct	// OpenJK-rpmod: an RT_MODEL that's a garment on its way on or off (tr_garment.h)
+		{
+			int tag;			// GARMENT_TAG, or it's none
+			int motion;			// GARMENT_HOOD...
+			qboolean on;		// being put on
+			float pull;			// 0 worn to 1 off, the hood 0 down to 1 up
+		} garment;
 	} data;
 
 	float		endTime;

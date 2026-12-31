@@ -124,8 +124,8 @@ static const rmRow_t rmRows[] = {
 		"Keeps models on the graphics card: more frames per second",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_VULKAN, 0 },
 	{ "ui_rd_relief", "r_relief", "0", "Surface Relief:",
-		"Dynamic lights and lit sabers pick out the relief of stone, metal and cloth",
-		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_VULKAN, 0 },
+		"Stone, wood, metal and cloth stand out: in dynamic lights and lit sabers' light, or in the map's own light too",
+		"cvarFloatList { \"Off\" 0 \"Dynamic Lights\" 1 \"All Light\" 2 }", RM_SHOW_VULKAN, 0 },
 	{ "ui_rd_fbo", "r_fbo", "0", "Post Effects:",
 		"Draws to a picture first: on, it shows bloom, HDR, glow and the rest of the effects here",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_VULKAN, 0 },
@@ -205,7 +205,7 @@ static const rmRow_t rmRows[] = {
 		"Draws the picture smaller and scales it up sharply (AMD FSR): more frames a second. Not with supersampling",
 		"cvarFloatList { \"Off\" 0 \"Ultra Quality\" 1 \"Quality\" 2 \"Balanced\" 3 \"Performance\" 4 }", RM_SHOW_POSTFX, 2 },
 	{ "ui_rd_water", "r_water", "0", "Water:",
-		"Water ripples, bends and darkens what's under it with its depth, and mirrors the view",
+		"Water with waves, depth, reflections and foam, and waterfalls of falling water in place of white smoke",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_POSTFX, 2 },
 	{ "ui_rd_waterstrength", "r_waterStrength", "1", "Water Strength:",
 		"How strong the water's look is",
@@ -216,9 +216,18 @@ static const rmRow_t rmRows[] = {
 	{ "ui_rd_haze", "r_heatHaze", "0", "Heat Haze:",
 		"The air shimmers over fire, explosions, thrusters and lava",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_POSTFX, 3 },
+	{ "ui_rd_smoke", "r_litSmoke", "0", "Lit Smoke:",
+		"Smoke, dust and mist take the light of the place and of sabers and shots near them, instead of glowing in the dark",
+		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_POSTFX, 3 },
+	{ "ui_rd_rim", "r_rimLight", "0", "Rim Light:",
+		"Characters and other models catch light along their outline, and stand out from what's behind them",
+		"cvarFloatList { \"Off\" 0 \"Low\" 0.5 \"Medium\" 1 \"High\" 1.6 }", RM_SHOW_POSTFX, 3 },
 	{ "ui_rd_clouds", "r_clouds", "1", "Clouds:",
 		"The clouds an admin composed in the sky (the sky composer), drifting with the wind and lit by the sun",
 		"cvarFloatList { \"Off\" 0 \"On\" 1 }", RM_SHOW_POSTFX, 3 },
+	{ "ui_rd_clouddetail", "r_cloudDetail", "2", "Cloud Detail:",
+		"The composed sky's clouds: one flat layer, the fastest, or clouds with depth the sun shines through",
+		"cvarFloatList { \"Flat\" 0 \"Low\" 1 \"Medium\" 2 \"High\" 3 }", RM_SHOW_POSTFX, 3 },
 	{ "ui_rd_cloudshadows", "r_cloudShadows", "0.5", "Cloud Shadows:",
 		"The clouds' shadows drift over the ground, where the sun reaches",
 		"cvarFloatList { \"Off\" 0 \"Light\" 0.3 \"Medium\" 0.5 \"Dark\" 0.8 }", RM_SHOW_POSTFX, 3 },
@@ -229,7 +238,7 @@ static const rmRow_t rmRows[] = {
 		"The map's skybox crisper, often a small picture blown up",
 		"cvarFloatList { \"Off\" 0 \"Low\" 0.3 \"High\" 0.7 }", RM_SHOW_POSTFX, 3 },
 	{ NULL, NULL, NULL, "More Settings >",
-		"Bloom's look, heat haze, clouds, cloud shadows, aerial haze, sky sharpening",
+		"Bloom's look, heat haze, lit smoke, rim light, clouds, cloud shadows, aerial haze, sky sharpening",
 		NULL, RM_SHOW_POSTFX, 2, 3 },
 	{ NULL, NULL, NULL, "< Back",
 		"Supersampling, soft particles, FXAA, sharpening, sun shafts, volumetric light, reflections",
@@ -296,19 +305,27 @@ static const char *RM_Effective( const rmRow_t *row ) {
 	return cv->latchedString ? cv->latchedString : cv->string;
 }
 
+// the copies as the page opened with them. Setup's restart applies the page whether it was opened or
+// not: one never opened has only its defaults (OpenGL, everything off), which nobody picked
+static std::vector<std::string> rmSynced;
+
 // the page's copies made what the settings are
 static void RM_Sync( void ) {
+	rmSynced.assign( rmNumRows, "" );
 	for ( int i = 0; i < rmNumRows; i++ ) {
-		if ( rmRows[i].ui )
+		if ( rmRows[i].ui ) {
 			Cvar_Set( rmRows[i].ui, RM_Effective( &rmRows[i] ) );
+			rmSynced[i] = Cvar_VariableString( rmRows[i].ui );
+		}
 	}
 }
 
-// a copy the page changed: its setting differs from it
+// a copy changed on the page since it opened, and its setting differs from it
 static qboolean RM_Differs( const rmRow_t *row ) {
 	const char *want = row->ui ? Cvar_VariableString( row->ui ) : "";
 
-	return (qboolean)( want[0] && Q_stricmp( want, RM_Effective( row ) ) );
+	return (qboolean)( want[0] && !rmSynced.empty() && Q_stricmp( want, rmSynced[row - rmRows].c_str() )
+		&& Q_stricmp( want, RM_Effective( row ) ) );
 }
 
 static void RM_Settings_f( void ) {
@@ -321,6 +338,7 @@ static void RM_Settings_f( void ) {
 			if ( RM_Differs( &rmRows[i] ) )
 				Cvar_Set( rmRows[i].real, Cvar_VariableString( rmRows[i].ui ) );
 		}
+		rmSynced.clear();	// used: it's filled again as it opens
 	} else {
 		Com_Printf( "renderersettings sync : the Setup menu's RENDERER page shows the settings as they are\n" );
 		Com_Printf( "renderersettings apply : they become what the page has, at the next vid_restart\n" );
@@ -1464,6 +1482,35 @@ static const char *LV_Patch( const char *filename, const char *text, int *length
 	return patched.c_str();
 }
 
+// JKA's own Full Screen row, off or on, made three: a window, borderless (r_fullscreen 2), full screen
+static const char *FS_Patch( const char *filename, const char *text, int *length ) {
+	static std::string patched;
+	const char *base = COM_SkipPath( (char *)filename );
+	std::string s( text, *length );
+	std::vector<rmItem_t> items;
+	const rmItem_t *row;
+
+	if ( Q_stricmp( base, "setup.menu" ) && Q_stricmp( base, "ingame_setup.menu" ) )
+		return NULL;
+	RM_Items( s, items );
+	row = RM_Item( items, "fullscreen" );
+	if ( !row )
+		return NULL;
+
+	std::string item = s.substr( row->start, row->end - row->start );
+	const size_t cvar = RM_FindWord( item, "cvar", 0 );
+
+	if ( cvar == RM_NONE || Q_stricmp( RM_Token( item, cvar + 4, NULL ).c_str(), "ui_r_fullscreen" ) )
+		return NULL;
+	RM_SetValue( item, "text", RM_Quote( "Display Mode:" ) );
+	RM_SetValue( item, "descText", RM_Quote( "Borderless covers the monitor at the desktop's resolution, whatever the video mode, and other windows can go over it" ) );
+	RM_ReplaceBlock( item, "cvarFloatList", "cvarFloatList { \"Window\" 0 \"Borderless\" 2 \"Full Screen\" 1 }" );
+	s.replace( row->start, row->end - row->start, item );
+	patched.swap( s );
+	*length = (int)patched.size();
+	return patched.c_str();
+}
+
 // every menu read goes by here: the in-game menu, Exit's, or the Setup menus
 static const char *MP_Patch( const char *filename, const char *text, int *length ) {
 	const char *base = COM_SkipPath( (char *)filename );
@@ -1472,7 +1519,11 @@ static const char *MP_Patch( const char *filename, const char *text, int *length
 		return IM_Patch( filename, text, length );
 	if ( !Q_stricmp( base, "ingame_leave.menu" ) && Q_stristr( filename, "jamp" ) )
 		return LV_Patch( filename, text, length );
-	return RM_Patch( filename, text, length );
+
+	const char *display = FS_Patch( filename, text, length );
+	const char *renderer = RM_Patch( filename, display ? display : text, length );
+
+	return renderer ? renderer : display;
 }
 
 /*

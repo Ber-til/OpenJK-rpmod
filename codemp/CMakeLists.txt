@@ -372,21 +372,24 @@ if(BuildMPEngine)
 		set(MPEngineLibraries ${MPEngineLibraries} ${OPENGL_LIBRARIES})
 	endif()
 
-	# OpenAL (is optionally included for Windows)
-	if (MSVC AND NOT WIN64)
+	# OpenAL. EAX-capable OpenAL Soft builds are supported on every desktop OS.
+	if(OpenJKOpenAL)
+		set(MPEngineDefines ${MPEngineDefines} "USE_OPENAL")
 		if(UseInternalOpenAL)
-			# There's a libs/OpenAL32.lib
-			# (mrw) TODO Is this actually required on windows? It is loaded at runtime, should not be linked?
-			find_library(OpenALLibrary NAMES OpenAL32 PATHS ${OpenJKLibDir})
-			if(NOT OpenALLibrary)
-				message(FATAL_ERROR "UseInternalOpenAL enabled, but lib/OpenAL32.lib not found!")
-			endif(NOT OpenALLibrary)
-			set(MPEngineLibraries ${MPEngineLibraries} ${OpenALLibrary})
-		else(UseInternalOpenAL)
-			find_package(OpenAL REQUIRED)
+			if(NOT TARGET OpenAL)
+				message(FATAL_ERROR "UseInternalOpenAL enabled, but the bundled OpenAL Soft target is unavailable")
+			endif()
+			set(MPEngineLibraries ${MPEngineLibraries} OpenAL)
+		else()
 			set(MPEngineIncludeDirectories ${MPEngineIncludeDirectories} ${OPENAL_INCLUDE_DIR})
 			set(MPEngineLibraries ${MPEngineLibraries} ${OPENAL_LIBRARY})
-		endif(UseInternalOpenAL)
+		endif()
+		if(TARGET EalMan)
+			set(MPEngineLibraries ${MPEngineLibraries} EalMan)
+			set(MPEngineFiles ${MPEngineFiles} "${SharedDir}/eax/EalMan.cpp")
+		else()
+			message(FATAL_ERROR "OpenAL support requires BuildEalMan=ON")
+		endif()
 	endif()
 
 	if(UseInternalSDL2)
@@ -443,15 +446,12 @@ if(BuildMPEngine)
 		endif()
 	endif()
 
-	# EAX is Windows-Only (right?)
-	if(MSVC)
-		set(MPEngineEAXFiles
-			"${MPDir}/client/eax/eax.h"
-			"${MPDir}/client/eax/EaxMan.h"
-			)
-		source_group("eax" FILES ${MPEngineEAXFiles})
-		set(MPEngineFiles ${MPEngineFiles} ${MPEngineEAXFiles})
-	endif(MSVC)
+	set(MPEngineEAXFiles
+		"${SharedDir}/eax/eax.h"
+		"${SharedDir}/eax/EaxMan.h"
+		)
+	source_group("eax" FILES ${MPEngineEAXFiles})
+	set(MPEngineFiles ${MPEngineFiles} ${MPEngineEAXFiles})
 
 	#    Source Files
 
@@ -462,6 +462,8 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_cgameapi.h"
 		"${MPDir}/client/cl_cin.cpp"
 		"${MPDir}/client/cl_cin_video.cpp"
+		"${MPDir}/client/cl_film.cpp"
+		"${MPDir}/client/cl_film.h"
 		"${MPDir}/client/cl_console.cpp"
 		"${MPDir}/client/cl_fighterassist.cpp"
 		"${MPDir}/client/cl_chatrange.cpp"
@@ -482,11 +484,13 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_shadermanager.cpp"
 		"${MPDir}/client/cl_effectmanager.cpp"
 		"${MPDir}/client/cl_mapeditor.cpp"
+		"${MPDir}/client/cl_rail.cpp"
 		"${MPDir}/client/cl_storyteller.cpp"
 		"${MPDir}/client/cl_favorites.cpp"
 		"${MPDir}/client/cl_soundmanager.cpp"
 		"${MPDir}/client/cl_radialmenu.cpp"
 		"${MPDir}/client/cl_saberstyle.cpp"
+		"${MPDir}/client/cl_deflect.cpp"
 		"${MPDir}/client/cl_rpadmin.cpp"
 		"${MPDir}/client/cl_emotepreview.cpp"
 		"${MPDir}/client/cl_extras.cpp"
@@ -550,6 +554,9 @@ if(BuildMPEngine)
 		"${MPDir}/client/cl_characters.cpp"
 		"${MPDir}/client/cl_aim.cpp"
 		"${MPDir}/client/cl_headlook.cpp"
+		"${MPDir}/client/cl_outfit.cpp"
+		"${MPDir}/client/cl_outfit.h"
+		"${MPDir}/client/cl_lookaround.cpp"
 		"${MPDir}/client/cl_sabers.cpp"
 		"${MPDir}/client/cl_html.cpp"
 		"${MPDir}/client/cl_holonet.cpp"
@@ -592,6 +599,27 @@ if(BuildMPEngine)
 		"${MPDir}/client/snd_music.cpp"
 		"${MPDir}/client/snd_music.h"
 		)
+	if(BuildAssetUpdater)
+		set(MPEngineClientFiles ${MPEngineClientFiles}
+			"${MPDir}/client/cl_assets.cpp"
+			"${MPDir}/client/cl_assets.h"
+			"${MPDir}/client/cl_assetcore.cpp"
+			"${MPDir}/client/cl_assetcore.h"
+			"${MPDir}/client/cl_assetfile.cpp"
+			"${MPDir}/client/cl_assetfile.h"
+			"${MPDir}/client/cl_assetget.cpp"
+			"${MPDir}/client/cl_assetpending.cpp"
+			"${MPDir}/client/cl_assetpanel.cpp"
+			"${MPDir}/client/cl_assetpanel.h"
+			"${MPDir}/client/cl_assethttp.cpp"
+			)
+		set(MPEngineDefines ${MPEngineDefines} "USE_ASSET_UPDATER")
+		if(AssetUpdaterTestServer)
+			set_source_files_properties("${MPDir}/client/cl_assetcore.cpp" "${MPDir}/client/cl_assetget.cpp"
+				"${MPDir}/client/cl_assetpending.cpp" PROPERTIES COMPILE_DEFINITIONS
+				"ASSETS_TEST_SERVER=\"${AssetUpdaterTestServer}\";ASSETS_TEST_KEY=\"${AssetUpdaterTestKey}\"")
+		endif()
+	endif()
 	source_group("client" FILES ${MPEngineClientFiles})
 	set(MPEngineFiles ${MPEngineFiles} ${MPEngineClientFiles})
 
@@ -725,11 +753,71 @@ if(BuildMPEngine)
 		endif(MakeApplicationBundles)
 	endif(WIN32)
 
+	# The bundled OpenAL Soft library is copied beside the client (or into
+	# the bundle's Frameworks); macOS build trees use the install rpath.
+	if(NOT WIN32 AND TARGET OpenAL)
+		if(APPLE AND MakeApplicationBundles)
+			set(OpenALRpath "@executable_path/../Frameworks")
+		elseif(APPLE)
+			set(OpenALRpath "@executable_path")
+		else()
+			set(OpenALRpath "$ORIGIN")
+		endif()
+		if(APPLE)
+			set_target_properties(${MPEngine} PROPERTIES
+				BUILD_WITH_INSTALL_RPATH TRUE)
+		endif()
+		# The bundled SDL2 setup may already have added this rpath.
+		get_target_property(MPEngineRpaths ${MPEngine} INSTALL_RPATH)
+		if(NOT OpenALRpath IN_LIST MPEngineRpaths)
+			set_property(TARGET ${MPEngine} APPEND PROPERTY
+				INSTALL_RPATH "${OpenALRpath}")
+		endif()
+	endif()
+
+	if(TARGET EalMan)
+		install(FILES "${OpenJKLibDir}/EalMan/LICENSE"
+			DESTINATION "${JKAInstallDir}/licenses"
+			RENAME "EalMan-LGPL-2.1.txt"
+			COMPONENT ${JKAMPClientComponent})
+	endif()
+
+	if(TARGET OpenAL)
+		if(WIN32)
+			# CMAKE_RUNTIME_OUTPUT_DIRECTORY already places the DLL beside the
+			# client in build trees; install the source-built runtime as well.
+			install(TARGETS OpenAL
+				RUNTIME DESTINATION ${JKAInstallDir}
+				COMPONENT ${JKAMPClientComponent})
+		elseif(APPLE AND MakeApplicationBundles)
+			add_custom_command(TARGET ${MPEngine} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E make_directory
+				"$<TARGET_FILE_DIR:${MPEngine}>/../Frameworks"
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:OpenAL>"
+				"$<TARGET_FILE_DIR:${MPEngine}>/../Frameworks/$<TARGET_SONAME_FILE_NAME:OpenAL>")
+			set(MPEngineBundleSearchDirs
+				"${MPEngineBundleSearchDirs};$<TARGET_FILE_DIR:OpenAL>")
+		else()
+			add_custom_command(TARGET ${MPEngine} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:OpenAL>"
+				"$<TARGET_FILE_DIR:${MPEngine}>/$<TARGET_SONAME_FILE_NAME:OpenAL>")
+			install(TARGETS OpenAL
+				LIBRARY DESTINATION ${JKAInstallDir}
+				COMPONENT ${JKAMPClientComponent})
+		endif()
+		install(FILES "${openalsoft_SOURCE_DIR}/COPYING"
+			DESTINATION "${JKAInstallDir}/licenses"
+			RENAME "OpenAL-Soft-LGPL-2.0.txt"
+			COMPONENT ${JKAMPClientComponent})
+	endif()
+
 	if(MakeApplicationBundles)
 		install(CODE "
 			include(BundleUtilities)
 			set(BU_CHMOD_BUNDLE_ITEMS ON)
-			fixup_bundle(\"${CMAKE_BINARY_DIR}/${MPEngine}.app\" \"\" \"\")
+			fixup_bundle(\"${CMAKE_BINARY_DIR}/${MPEngine}.app\" \"\" \"${MPEngineBundleSearchDirs}\")
 			"
 			COMPONENT Runtime)
 		install(TARGETS ${MPEngine}
@@ -775,6 +863,14 @@ if(BuildMPEngine)
 		set(MPEngineLibraries ${MPEngineLibraries} "winhttp")
 	endif(WIN32)
 	target_link_libraries(${MPEngine} ${MPEngineLibraries})
+
+	# OpenJK-rpmod: OpenAL Soft's DLL is loaded only once s_UseOpenAL 1 asks for it (S_Init checks it's
+	# there): without it beside the exe, the game still starts and plays with its own mixer
+	if(MSVC AND TARGET OpenAL)
+		target_compile_definitions(${MPEngine} PRIVATE "OPENAL_DELAYLOAD_DLL=\"OpenALSoft.${Architecture}.dll\"")
+		target_link_options(${MPEngine} PRIVATE "/DELAYLOAD:OpenALSoft.${Architecture}.dll")
+		target_link_libraries(${MPEngine} delayimp)
+	endif()
 endif(BuildMPEngine)
 
 #        Dedicated Server (Engine) (jampded.exe)

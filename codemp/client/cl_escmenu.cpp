@@ -102,6 +102,7 @@ static const emEntry_t emBase[] = {
 	{ "Profile",			"Your name, model, sabers and colours (the game's own page)", NULL,	EA_PROFILE,	MC_CHARACTER,	KT_CHARACTER },
 	{ "Presets",			"Characters saved, swapped to in a click",			"presets",			EA_CMD,		MC_CHARACTER,	KT_CHARACTER },
 	{ "Skin Select",		"Every skin of your model, worn in a click",		"skinselect",		EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
+	{ "Outfits",			"Link the presets /hood, /cloak and /mask change between",	"outfits",			EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
 	{ "Languages",			"Your characters' languages",						"languages",		EA_CMD,		MC_CHARACTER,	KT_CHARACTER },
 	{ "Effect Replacer",	"Your own powers' and saber's effects as others",	"effectreplacer",	EA_CMD,		MC_CHARACTER,	KT_EQUIPMENT },
 	{ "Inventory",			"What you carry: shown on Inspect, given to others", "inventory",		EA_CMD,		MC_CHARACTER,	KT_INVENTORY },
@@ -142,6 +143,9 @@ const escTool_t escTools[] = {
 	{ "Music Manager",		"musicmanager",		"Hear music and play it for everyone" },
 	{ "Animation Manager",	"animationmanager",	"Every animation; emote chains, custom emotes" },
 	{ "Asset Manager",		"assetmanager",		"What's on the map, its pk3s, packed in one" },
+#if defined(USE_ASSET_UPDATER)
+	{ "Asset Updates",		"updates",			"RPMod's new maps, skins and other assets, downloaded in the game" },
+#endif
 	{ "Presets",			"presets",			"Characters saved, swapped to in a click" },
 	{ "Skin Select",		"skinselect",		"Every skin of your model, worn in a click" },
 	{ "Special Moves",		"specialmoves",		"Saber moves explained, played from a key" },
@@ -1263,8 +1267,7 @@ void CL_EscMenu_CharEvent( int ch ) {
 }
 
 void CL_EscMenu_MouseEvent( int dx, int dy ) {
-	em.cursorX = Com_Clamp( 0, SCREEN_WIDTH, em.cursorX + dx );
-	em.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, em.cursorY + dy );
+	CL_MenuCursor( &em.cursorX, &em.cursorY, dx, dy );
 }
 
 // Esc: the search cleared, then a panel put away, then the menu

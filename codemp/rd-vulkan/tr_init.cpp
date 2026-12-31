@@ -688,6 +688,23 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	cmd = (const videoFrameCommand_t*)data;
 
+	// OpenJK-rpmod: for cl_film.cpp, as it is: 32 bits a pixel, the bottom line first, then whether
+	// blue is first and the gamma (256 bytes) it still wants. All done with on its own thread
+	if(cmd->motionJpeg == 2)
+	{
+		const int	size = cmd->width * cmd->height * 4;
+		byte		*after = cmd->captureBuffer + size;
+		int			i;
+
+		after[0] = (byte)vk_read_film(cmd->captureBuffer, cmd->width, cmd->height);
+		for(i = 0; i < 256; i++)
+			after[1 + i] = (byte)i;
+		if(glConfig.deviceSupportsGamma)
+			R_GammaCorrect(after + 1, 256);
+		ri.CL_WriteAVIVideoFrame(cmd->captureBuffer, size + 257);
+		return (const void *)(cmd + 1);
+	}
+
 	packAlign = 1;
 
 	linelen = cmd->width * 3;
@@ -1555,6 +1572,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetDepthOfField					= RE_SetDepthOfField;	// OpenJK-rpmod
 	re.ext.SetScreenFilter					= RE_SetScreenFilter;	// OpenJK-rpmod
 	re.ext.ForgetMissing					= RE_ForgetMissing;		// OpenJK-rpmod
+	re.ext.GarmentPose						= RE_GarmentPose;	// OpenJK-rpmod
+	re.ext.ShaderLoaded						= RE_ShaderLoaded;
 	re.ext.G2API_SetBoneAnglesOffset = G2API_SetBoneAnglesOffset;	// OpenJK-rpmod
 	re.ext.G2API_FreeBone = G2API_FreeBone;	// OpenJK-rpmod
 	re.ext.SetWorldShaders					= RE_SetWorldShaders;	// OpenJK-rpmod

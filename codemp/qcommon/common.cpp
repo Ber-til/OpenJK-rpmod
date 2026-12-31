@@ -30,6 +30,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/game_version.h"
 #include "../server/NPCNav/navigator.h"
 #include "../shared/sys/sys_local.h"
+#ifndef DEDICATED
+#include "client/cl_assets.h"
+#endif
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -81,6 +84,7 @@ int		time_frontend;		// renderer frontend time
 int		time_backend;		// renderer backend time
 
 int			com_frameTime;
+qboolean	com_filming;		// a video being made: full speed out of focus too
 int			com_frameNumber;
 
 qboolean	com_errorEntered = qfalse;
@@ -1199,6 +1203,11 @@ void Com_Init( char *commandLine ) {
 		// Init network before filesystem
 		NET_Init();
 
+#ifndef DEDICATED
+		// updates of pk3s and of RPMod's code, put in place while none of them is open
+		CL_Assets_Startup();
+#endif
+
 		FS_InitFilesystem ();
 
 		Com_InitJournaling();
@@ -1530,7 +1539,7 @@ void Com_Frame( void ) {
 			{
 				if(com_minimized->integer && com_maxfpsMinimized->integer > 0)
 					minMsec = 1000 / com_maxfpsMinimized->integer;
-				else if(com_unfocused->integer && com_maxfpsUnfocused->integer > 0)
+				else if(com_unfocused->integer && com_maxfpsUnfocused->integer > 0 && !com_filming)
 					minMsec = 1000 / com_maxfpsUnfocused->integer;
 				else if(com_maxfps->integer > 0)
 					minMsec = 1000 / com_maxfps->integer;

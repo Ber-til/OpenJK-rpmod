@@ -130,7 +130,7 @@ static struct {
 
 static std::deque<psHook_t>		psRelayOut;	// hooks going to C1B3R, one at a time
 static qboolean			psReplaying;		// a hook of the server's state, replayed to us, being run
-static httpRequest_t			psListHttp, psHelloHttp, psPollHttp, psHookHttp, psLinkHttp, psWaitHttp, psByeHttp, psStateHttp, psWebHttp, psBurnerHttp;
+static httpRequest_t			psListHttp, psHelloHttp, psPollHttp, psHookHttp, psLinkHttp, psWaitHttp, psByeHttp, psStateHttp, psWebHttp, psBurnerHttp, psWhereHttp;
 static cvar_t					*cl_presenceUrl, *cl_presenceLocal, *cl_c1b3rToken, *cl_c1b3rBurner;
 
 /*
@@ -381,6 +381,49 @@ static void PS_ReadList( const char *answer ) {
 /*
 ===============================================================================
 
+Where we are, for the Live map on C1B3R's web pages (its Maintainers')
+
+===============================================================================
+*/
+
+#define PS_WHERE_MS			1000
+#define PS_WHERE_MAX_S		60
+
+static int psWhereTill, psWhereNext;		// said till then, and the next time
+
+// C1B3R asks: a Maintainer has the map open. Said once a second for as long as it says, which it
+// says again while they look; never otherwise
+void CL_Presence_WhereHook( int seconds ) {
+	psWhereTill = cls.realtime + Com_Clampi( 0, PS_WHERE_MAX_S, seconds ) * 1000;
+}
+
+static void PS_WhereFrame( void ) {
+	const playerState_t *me = &cl.snap.ps;
+	std::string body = "{\"session\":";
+
+	if ( HTTP_Poll( &psWhereHttp ) && psWhereHttp.status == 409 )
+		psWhereTill = 0;		// no one's looking any more
+	if ( !psWhereTill || !psv.on || psWhereHttp.state == HTTP_BUSY || cls.realtime < psWhereNext )
+		return;
+	if ( cls.realtime >= psWhereTill ) {
+		psWhereTill = 0;
+		return;
+	}
+	if ( cls.state != CA_ACTIVE || !cl.snap.valid )
+		return;
+	psWhereNext = cls.realtime + PS_WHERE_MS;
+	PS_Json( body, psv.id );
+	// following someone, it's where they are: said to be watching
+	body += va( ",\"pos\":[%.1f,%.1f,%.1f],\"yaw\":%.1f,\"watching\":%s,\"map\":", me->origin[0], me->origin[1], me->origin[2],
+		me->viewangles[YAW], ( me->pm_flags & PMF_FOLLOW ) || me->pm_type == PM_SPECTATOR ? "true" : "false" );
+	PS_Json( body, Info_ValueForKey( cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO], "mapname" ) );
+	body += "}";
+	PS_Send( &psWhereHttp, "/v2/where", body );
+}
+
+/*
+===============================================================================
+
 The session and the poll
 
 ===============================================================================
@@ -447,6 +490,8 @@ static void PS_Hello( void ) {
 	// the character this game plays: its own, whatever another game of the account picks
 	if ( CL_Characters_Held() > 0 )
 		body += va( ",\"char\":%i", CL_Characters_Held() );
+	body += ",\"where\":1";			// it can say where it is (PS_WhereFrame)
+	body += ",\"layers\":1";			// it knows the map editor's layers
 	PS_MapFields( body, cl.serverId );
 	body += "}";
 	if ( !PS_Send( &psHelloHttp, "/v2/hello", body ) ) {
@@ -728,7 +773,7 @@ static const char *PS_HookCommand( const char *cmd, int *to ) {
 // the tools' hooks, which change what everyone sees: RPMod admins' only (C1B3R's relay.py ADMIN_HOOKS)
 static qboolean PS_AdminHook( const char *text ) {
 	static const char *tools[] = { "map", "combat", "story", "cine", "cin", "cinematic", "anim", "startcinematic", "endcinematic",
-		"objective", "objectives", "npc", "npcnames", "sky", "skyc", "dismember", "camshake" };
+		"objective", "objectives", "npc", "npcnames", "sky", "skyc", "dismember", "camshake", "aura" };
 	char kind[32];
 	int n = 0;
 
@@ -773,6 +818,10 @@ const char *CL_Presence_Session( void ) {
 
 qboolean CL_Presence_Post( httpRequest_t *req, const char *path, const std::string &body ) {
 	return PS_Send( req, path, body );
+}
+
+void CL_Presence_MapFields( std::string &body ) {
+	PS_MapFields( body, cl.serverId );
 }
 
 void CL_Presence_Json( std::string &out, const char *s ) {
@@ -1085,6 +1134,7 @@ void CL_Presence_Frame( void ) {
 	PS_RelistFrame();
 	PS_LinkFrame();
 	PS_RelayFrame();
+	PS_WhereFrame();
 }
 
 // leaving the server: the session ended, rather than left to run out
@@ -1098,6 +1148,7 @@ void CL_Presence_Disconnect( void ) {
 	}
 	PS_Lost();
 	PS_Reset();
+	psWhereTill = 0;
 	ps.server[0] = '\0';
 }
 

@@ -215,6 +215,67 @@ void RB_AddQuadStamp( vec3_t origin, vec3_t left, vec3_t up, color4ub_t color ) 
 
 /*
 ==============
+OpenJK-rpmod: lit smoke (r_litSmoke): the sprite just added, if it's smoke or dust (see-through by its own
+transparency, coloured by its vertices; fire and glows are added light, left alone), lit as a round puff:
+each corner by the light that comes from its side, the map's light grid's and the dynamic lights'. After DevoJK's
+r_devoSmokeLight (GPLv2).
+==============
+*/
+static void RB_LightSmoke( const vec3_t origin, const vec3_t left, const vec3_t up ) {
+	static const float side[4][2] = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } };	// RB_AddQuadStampExt's corners
+	const shaderStage_t *stage;
+	vec3_t at, ambient, directed, toLight, dirs[4], light[4];
+	byte *colors = tess.vertexColors[tess.numVertexes - 4];
+
+	// a waterfall's own water and mist (FxScheduler.cpp) always
+	if ( ( !vk_rpmod_lit_smoke() && Q_strncmp( tess.shader->name, "rpmod/water", 11 ) ) || tess.numVertexes < 4 || backEnd.isGlowPass || !tr.world || ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL )
+		|| tess.shader->numUnfoggedPasses < 1 || !tess.shader->stages[0] )
+		return;
+	stage = tess.shader->stages[0];
+	if ( ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+		|| ( stage->bundle[0].rgbGen != CGEN_VERTEX && stage->bundle[0].rgbGen != CGEN_EXACT_VERTEX ) )
+		return;
+
+	VectorCopy( origin, at );
+	if ( !R_LightForPoint( at, ambient, directed, toLight ) )
+		return;
+	for ( int c = 0; c < 4; c++ ) {
+		float facing;
+
+		// out from the middle, and toward the eye as a ball's near side is
+		VectorScale( left, side[c][0], dirs[c] );
+		VectorMA( dirs[c], side[c][1], up, dirs[c] );
+		VectorNormalize( dirs[c] );
+		VectorScale( dirs[c], 0.8f, dirs[c] );
+		VectorMA( dirs[c], -0.6f, backEnd.viewParms.ori.axis[0], dirs[c] );
+		VectorNormalize( dirs[c] );
+		facing = Com_Clamp( 0.0f, 1.0f, DotProduct( dirs[c], toLight ) * 0.6f + 0.4f );
+		for ( int k = 0; k < 3; k++ )
+			light[c][k] = ( ambient[k] + directed[k] * facing ) / 255.0f;
+	}
+	for ( int i = 0; i < backEnd.refdef.num_dlights; i++ ) {
+		const dlight_t *dl = &backEnd.refdef.dlights[i];
+		vec3_t d;
+		float dist, strength;
+
+		VectorSubtract( dl->origin, origin, d );
+		dist = VectorNormalize( d );
+		if ( dl->radius <= 0.0f || dist >= dl->radius )
+			continue;
+		strength = Square( 1.0f - dist / dl->radius ) * 1.5f;
+		for ( int c = 0; c < 4; c++ )
+			VectorMA( light[c], strength * Com_Clamp( 0.0f, 1.0f, DotProduct( dirs[c], d ) * 0.6f + 0.4f ), dl->color, light[c] );
+	}
+
+	// as it was in a well lit place (0.6), darker in a darker one, but not so much that a map's mist is gone
+	for ( int c = 0; c < 4; c++ ) {
+		for ( int k = 0; k < 3; k++ )
+			colors[c * 4 + k] = (byte)Com_Clampi( 0, 255, (int)( colors[c * 4 + k] * Com_Clamp( 0.12f, 1.35f, powf( light[c][k] * 1.65f, 0.7f ) ) + 0.5f ) );
+	}
+}
+
+/*
+==============
 RB_SurfaceSprite
 ==============
 */
@@ -246,6 +307,7 @@ static void RB_SurfaceSprite( void ) {
 	}
 
 	RB_AddQuadStamp( backEnd.currentEntity->e.origin, left, up, backEnd.currentEntity->e.shaderRGBA );
+	RB_LightSmoke( backEnd.currentEntity->e.origin, left, up ); // OpenJK-rpmod
 }
 
 /*
@@ -296,6 +358,7 @@ static void RB_SurfaceOrientedQuad( void )
 	}
 
 	RB_AddQuadStamp( backEnd.currentEntity->e.origin, left, up, backEnd.currentEntity->e.shaderRGBA );
+	RB_LightSmoke( backEnd.currentEntity->e.origin, left, up ); // OpenJK-rpmod
 }
 
 /*
@@ -806,6 +869,15 @@ static void RB_SurfaceLine( void )
 	VectorNormalize( right );
 
 	DoLine( start, end, right, e->radius);
+
+	// OpenJK-rpmod: a waterfall's water in the light it falls through
+	if ( !Q_strncmp( tess.shader->name, "rpmod/water", 11 ) ) {
+		vec3_t mid;
+
+		VectorAdd( start, end, mid );
+		VectorScale( mid, 0.5f, mid );
+		RB_LightSmoke( mid, vec3_origin, vec3_origin );
+	}
 }
 
 static void RB_SurfaceOrientedLine( void )

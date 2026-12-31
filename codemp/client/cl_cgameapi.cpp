@@ -24,6 +24,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/stringed_ingame.h"
 #include "qcommon/timing.h"
 #include "client.h"
+#include "cl_outfit.h"
+#include "cl_assets.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
 #include "botlib/botlib.h"
@@ -356,6 +358,8 @@ static void CL_R_AddRefEntityToScene( const refEntity_t *ent ) {
 	// the E-11's burst charging: where its muzzle is
 	CL_BurstFire_Entity( ent );
 	re->AddRefEntityToScene( ent );
+	// a robe, hood or mask on its way on or off it (/robe)
+	CL_Outfit_Entity( ent );
 	// a vision's glow on the living (Force Sight, thermal)
 	CL_Vision_Entity( ent );
 	// what they wear (/holster), on the body as it's drawn
@@ -412,7 +416,7 @@ static void CL_FX_PlayEntityEffectID( int id, vec3_t org, matrix3_t axis, const 
 static void CL_R_RenderScene( const refdef_t *fd ) {
 	refdef_t swayed;
 
-	refdef_t headTurned;
+	refdef_t headTurned, lookingRound;
 
 	// the camera sway (camshake) on every view of the world, its sky's too
 	if ( CL_CamShake_View( fd, &swayed ) )
@@ -420,6 +424,9 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 	// and your head turned (+headlook)
 	if ( CL_HeadLook_View( fd, &headTurned ) )
 		fd = &headTurned;
+	// or the view, in first person (+lookaround)
+	if ( CL_LookAround_View( fd, &lookingRound ) )
+		fd = &lookingRound;
 	// where the main view is seen from, for Force Sense's auras
 	CL_Aura_View( fd );
 	// space travel: space drawn first, as the world view's sky
@@ -430,6 +437,8 @@ static void CL_R_RenderScene( const refdef_t *fd ) {
 	CL_ShaderManager_SkyLook();
 	// the map editor's models and lights are in every main view
 	CL_MapEditor_AddToScene( fd );
+	// the buildings that fly past t1_rail's tram
+	CL_Rail_AddToScene( fd );
 	// a cinematic's extras, people only this client draws
 	CL_Extras_AddToScene( fd );
 	// and its props and lights
@@ -521,7 +530,10 @@ static void CL_AddCgameCommand( const char *cmdName ) {
 
 static void CL_CM_LoadMap( const char *mapname, qboolean subBSP ) {
 	if ( subBSP )	CM_LoadSubBSP( va( "maps/%s.bsp", mapname+1 ), qfalse );
-	else			CM_LoadMap( mapname, qtrue, NULL );
+	else {
+		CL_AssetPanel_MapWanted( mapname );
+		CM_LoadMap( mapname, qtrue, NULL );
+	}
 }
 
 static void CL_GetGlconfig( glconfig_t *glconfig ) {
@@ -1210,11 +1222,11 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return CL_PrecisionTimerEnd( (void *)args[1] );
 
 	case CG_CVAR_REGISTER:
-		Cvar_Register( (vmCvar_t *)VMA(1), (const char *)VMA(2), (const char *)VMA(3), args[4] );
+		CL_LookAround_CvarRegister( (vmCvar_t *)VMA(1), (const char *)VMA(2), (const char *)VMA(3), args[4] );
 		return 0;
 
 	case CG_CVAR_UPDATE:
-		Cvar_Update( (vmCvar_t *)VMA(1) );
+		CL_LookAround_CvarUpdate( (vmCvar_t *)VMA(1) );
 		return 0;
 
 	case CG_CVAR_SET:
@@ -2026,9 +2038,9 @@ void CL_BindCGame( void ) {
 		cgi.RealTime							= Com_RealTime;
 		cgi.PrecisionTimerStart					= CL_PrecisionTimerStart;
 		cgi.PrecisionTimerEnd					= CL_PrecisionTimerEnd;
-		cgi.Cvar_Register						= Cvar_Register;
+		cgi.Cvar_Register						= CL_LookAround_CvarRegister;
 		cgi.Cvar_Set							= CGVM_Cvar_Set;
-		cgi.Cvar_Update							= Cvar_Update;
+		cgi.Cvar_Update							= CL_LookAround_CvarUpdate;
 		cgi.Cvar_VariableStringBuffer			= Cvar_VariableStringBuffer;
 		cgi.AddCommand							= CL_AddCgameCommand;
 		cgi.Cmd_Argc							= Cmd_Argc;

@@ -58,7 +58,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <string>
 #include <vector>
 
-#define SP_NEAR			1400.0f		// nearer than this, drawn where it is
+#define SP_SCENE		0.125f		// the ships and stations are drawn this much smaller and nearer: the same picture, but
+									// with room for true depth out to SP_NEAR / SP_SCENE (a big ship's camera is far back)
+#define SP_NEAR			1400.0f		// nearer than this (once smaller), drawn where it is
 #define SP_FAR			1950.0f		// everything farther squeezed in before this
 #define SP_BOX			900.0f		// the sky's polygons round the camera
 #define SP_SHELL_RANGE	15000.0f	// ships nearer than this get their light shells (cl_spaceShipLight)
@@ -2949,16 +2951,16 @@ The view
 ===============================================================================
 */
 
-// a point relative to the camera, drawn nearer and smaller when far: where, and the scale
+// a point relative to the camera as it's drawn, smaller, and nearer still when far: where, and the scale
 static float SP_Squeeze( const vec3_t rel, vec3_t out ) {
 	const float d = VectorLength( rel );
 	float to;
 
-	if ( d <= SP_NEAR ) {
-		VectorCopy( rel, out );
-		return 1.0f;
+	if ( d * SP_SCENE <= SP_NEAR ) {
+		VectorScale( rel, SP_SCENE, out );
+		return SP_SCENE;
 	}
-	to = SP_NEAR + ( SP_FAR - SP_NEAR ) * ( 1.0f - expf( -( d - SP_NEAR ) / 30000.0f ) );
+	to = SP_NEAR + ( SP_FAR - SP_NEAR ) * ( 1.0f - expf( -( d - SP_NEAR / SP_SCENE ) / 30000.0f ) );
 	VectorScale( rel, to / d, out );
 	return to / d;
 }
@@ -3188,18 +3190,19 @@ static void SP_AddShip( const spShip_t *s, const spLook_t *constLook, const vec3
 	ent.shaderRGBA[0] = ent.shaderRGBA[1] = ent.shaderRGBA[2] = ent.shaderRGBA[3] = 255;
 	ent.radius = s->radius * 2.0f * Q_max( 1.0f, k );
 	if ( s->g2 ) {
-		// Ghoul2 scales by modelScale, its axes left whole; drawn round its middle, not the floor it stands on
+		// drawn round its middle, not the floor it stands on. Ghoul2's modelScale only tells the renderer how big
+		// it is (culling, level of detail): the axes scale it, as any model
 		ent.ghoul2 = s->g2;
 		VectorSet( ent.modelScale, k, k, k );
 		VectorMA( ent.origin, -s->zMid * k, axis[2], ent.origin );
 		VectorCopy( ent.origin, ent.oldorigin );
 	} else {
 		ent.hModel = s->hModel;
-		if ( k != 1.0f ) {
-			for ( int i = 0; i < 3; i++ )
-				VectorScale( ent.axis[i], k, ent.axis[i] );
-			ent.nonNormalizedAxes = qtrue;
-		}
+	}
+	if ( k != 1.0f ) {
+		for ( int i = 0; i < 3; i++ )
+			VectorScale( ent.axis[i], k, ent.axis[i] );
+		ent.nonNormalizedAxes = qtrue;
 	}
 	ent.customSkin = SP_SkinOf( s, look );
 	re->AddRefEntityToScene( &ent );

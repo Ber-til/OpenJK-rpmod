@@ -313,6 +313,8 @@ typedef struct refexport_s {
 		// that couldn't be found are looked for again the next time they're asked for; what was
 		// handed out for them before stays as it was. How many were forgotten
 		int					(*ForgetMissing)						( const char **shaderFiles, int numShaderFiles );
+		// loadpk3: a shader by that name: 0 it isn't loaded, 1 it is but nothing was found for it, 2 it is
+		int					(*ShaderLoaded)							( const char *name );
 		// the animation manager: a bone turned as G2API_SetBoneAngles does, and moved by offset too,
 		// in the model's space
 		qboolean			(*G2API_SetBoneAnglesOffset)			( CGhoul2Info_v &ghoul2, const int modelIndex, const char *boneName, const vec3_t angles,
@@ -372,6 +374,10 @@ typedef struct refexport_s {
 		// model as seen, tilted toward fillDir: its edges, in rim's colour); NULL fill or rim: off.
 		// NULL on renderers without it
 		void				(*SpaceShellLight)						( const float *fill, const float *fillDir, const float *rim );
+		// a garment's model stood as the body it comes off is (its bones' angles and animations taken over),
+		// to be drawn with refEntity_t's data.garment; qfalse when their skeletons differ. NULL on renderers
+		// that don't move garments
+		qboolean			(*GarmentPose)							( CGhoul2Info_v &garment, CGhoul2Info_v &body );
 	} ext;
 
 } refexport_t;
