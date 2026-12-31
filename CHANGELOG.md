@@ -43,6 +43,7 @@ OpenJK-rpmod is built on [OpenJK](https://github.com/JACoders/OpenJK); for the c
 - [Fixed] `Sound: a restart during a game`. Turning **EAX** on or off, or any `snd_restart`, while on a server silenced the map's doors, lifts and ambient sounds until the next map load, and after turning EAX off the game could crash the next time a missing sound played. The map's sounds come back at once now, and the crash is gone
 - [Fixed] `Storyteller: a ; in a name`. A `;` in the name of a Walk NPC or Play cinematic step ran what came after it as another console command; the step is skipped now
 - [Fixed] `Head only: a head held still`. On others' screens, a head turned with `+headlook` went back after 3 seconds if it didn't move. It stays now as long as you hold it
+- [Fixed] `Effect sizes with rpdump`. An effect made bigger or smaller came back at its usual size when an `rpdump` was loaded later. The sizes are kept with the dump now, for everyone with this client. Dumps saved before need saving again. Needs C1B3R 1.2.1
 
 ## 0.11.0 - Dec 28th 2026
 

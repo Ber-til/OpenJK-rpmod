@@ -1254,15 +1254,19 @@ static void WT_DumpDone( void ) {
 	char why[160];
 
 	if ( wtDumpHttp.status == 200 && !strncmp( wtDumpHttp.answer, "ok", 2 ) ) {
-		// ok <count> <map edits 0|1> [<aura rules>]
+		// ok <count> <map edits 0|1> [<aura rules> [<effect sizes>]]
 		const char *tab = strchr( wtDumpHttp.answer + 3, '\t' );
 		const qboolean edits = (qboolean)( tab && tab[1] == '1' );
 		const char *tab2 = tab ? strchr( tab + 1, '\t' ) : NULL;
 		const int auras = tab2 ? atoi( tab2 + 1 ) : 0;		// NPCs' aura rules (/aura model)
-		char aura[64] = "";
+		const char *tab3 = tab2 ? strchr( tab2 + 1, '\t' ) : NULL;
+		const int sizes = tab3 ? atoi( tab3 + 1 ) : 0;		// effects drawn bigger or smaller
+		char aura[96] = "";
 
 		if ( auras )
 			Com_sprintf( aura, sizeof( aura ), " and %i aura rule%s", auras, auras == 1 ? "" : "s" );
+		if ( sizes )
+			Q_strcat( aura, sizeof( aura ), va( " and %i effect size%s", sizes, sizes == 1 ? "" : "s" ) );
 
 		if ( !strcmp( wtDumpWhat, "save" ) )
 			Com_Printf( "World: %i world thing%s%s%s kept with the dump %s, for any server\n", count, count == 1 ? "" : "s",

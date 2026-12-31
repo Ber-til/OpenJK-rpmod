@@ -324,7 +324,7 @@ Browse every effect, watch it play live, put it exactly where you want (or on so
 
 - Fly a free camera around the map while the effect plays where your crosshair points
 - Lock it in place, then fine-tune it with the arrow keys and Page Up/Down, or press J for move arrows and drag the X, Y or Z one with the mouse
-- **Size**: [ and ] (or - and +) make the effect bigger or smaller before you send it, from 0.1x to 8x, also next to Once/Loop in the manager. Everyone with this client sees it that size (sent through C1B3R, again a little after someone joins); others see it as made
+- **Size**: [ and ] (or - and +) make the effect bigger or smaller before you send it, from 0.1x to 8x, also next to Once/Loop in the manager. Everyone with this client sees it that size (sent through C1B3R, again a little after someone joins); others see it as made. An RPMod admin's `rpdump save` keeps the sizes, and loading it brings them back
 - Rotate it (pitch, yaw, roll), or let it face away from the wall or floor you aim at
 - Send each effect as you place it, or put down several and send them all together
 - Click and it's done: the manager sends the matching `rpeffect once/add` command for you, so your usual RPMod permissions apply
