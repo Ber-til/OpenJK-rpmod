@@ -1479,6 +1479,7 @@ void		RE_RenderSkyScene( const refdef_t *fd );
 void		RE_SetSkyZoom( float zoom );
 int			RE_ForgetMissing( const char **shaderFiles, int numShaderFiles );
 int RE_ShaderLoaded( const char *name );
+qboolean RE_GarmentPose( CGhoul2Info_v &garment, CGhoul2Info_v &body );
 int			R_ForgetBadModels( void );
 int			R_ForgetBadSkins( void );
 qhandle_t	RE_WorldPieceModel( const int *surfaces, const int *triangles, int count, const vec3_t origin );
@@ -1770,6 +1771,9 @@ public:
 #endif
 	CBoneCache 		*boneCache;
 	mdxmSurface_t	*surfaceData;	// pointer to surface data loaded into file - only used by client renderer DO NOT USE IN GAME SIDE - if there is a vid restart this will be out of wack on the game
+	int				garmentMotion;		// OpenJK-rpmod: tr_garment.h, 0 none
+	qboolean		garmentOn;
+	float			garmentPull;
 #ifdef _G2_GORE
 	float			*alternateTex;		// alternate texture coordinates.
 	void			*goreChain;
@@ -1785,6 +1789,9 @@ public:
 		ident	 = src.ident;
 		boneCache = src.boneCache;
 		surfaceData = src.surfaceData;
+		garmentMotion = src.garmentMotion;
+		garmentOn = src.garmentOn;
+		garmentPull = src.garmentPull;
 		alternateTex = src.alternateTex;
 		goreChain = src.goreChain;
 
@@ -1797,10 +1804,16 @@ CRenderableSurface():
 	boneCache(0),
 #ifdef _G2_GORE
 	surfaceData(0),
+	garmentMotion( 0 ),
+	garmentOn( qfalse ),
+	garmentPull( 0.0f ),
 	alternateTex(0),
 	goreChain(0)
 #else
-	surfaceData(0)
+	surfaceData(0),
+	garmentMotion( 0 ),
+	garmentOn( qfalse ),
+	garmentPull( 0.0f )
 #endif
 	{}
 
@@ -1810,6 +1823,9 @@ CRenderableSurface():
 		ident = SF_MDX;
 		boneCache=0;
 		surfaceData=0;
+		garmentMotion = 0;
+		garmentOn = qfalse;
+		garmentPull = 0.0f;
 		alternateTex=0;
 		goreChain=0;
 	}

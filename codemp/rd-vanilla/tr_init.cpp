@@ -2269,6 +2269,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.RenderSkyScene					= RE_RenderSkyScene;
 	re.ext.SetSkyZoom						= RE_SetSkyZoom;
 	re.ext.ForgetMissing					= RE_ForgetMissing;
+	re.ext.GarmentPose						= RE_GarmentPose;	// OpenJK-rpmod
 	re.ext.ShaderLoaded						= RE_ShaderLoaded;
 	re.ext.G2API_SetBoneAnglesOffset = G2API_SetBoneAnglesOffset;	// OpenJK-rpmod
 	re.ext.G2API_FreeBone = G2API_FreeBone;	// OpenJK-rpmod

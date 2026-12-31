@@ -36,7 +36,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // custom emotes are (cl_animmanager.cpp), made anew each frame from the body as it is, so the new
 // skin, a new body to the game, goes on with it.
 //
-// The gestures' arm poses are from the "Hood MP" mod for OpenJK (GPLv2), made for RPMod's players.
+// What comes off, or goes on, moves: the robe opens and slides down, the hood rolls over the head. The
+// two presets' skins say what it is (shown in one, not in the other, and named as one: hips_robe), and
+// it's drawn over the body as a model of its own, whose points the renderer moves (rd-common/tr_garment.h).
+// Nothing of it apart from the body in the skins, or a renderer without it: the skin just changes.
+//
+// The gestures' arm poses, and the ways the garments move, are from Vytorin's "Hood MP" mod for OpenJK
+// (GPLv2), made for RPMod's players.
 
 #include "client.h"
 #include "ghoul2/G2.h"
@@ -47,11 +53,13 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define OF_WAIT_MS			1200		// the hands wait this long for the new skin
 #define OF_AGAIN_MS			3000		// a change the server let drop (it takes 3 in 6 seconds) sent again
 #define OF_DEFER_MS			1500		// cg_deferPlayers is put back this long after the last gesture
+#define OF_ASK_MS			100			// a change is asked for this much over a ping ahead: a server frame, and loading it
 #define OF_LEAD_MS			120			// before the arms move
 #define OF_BLEND_MS			150			// into the standing pose the gestures are made on, and out of it
 #define OF_STILL			20.0f		// standing still
 #define OF_ARM_BONES		4
 #define OF_KEYS				9
+#define OF_PIECES			48			// a garment's surfaces
 
 enum {
 	OG_HOOD, OG_MASK, OG_HELMET, OG_CLOAK, OG_CLOAK_NECK, OG_CLOAK_SHOULDERS, OG_ROBE, OG_SCARF, OG_BLINDFOLD, OG_NUM
@@ -86,6 +94,8 @@ static const struct {
 } ofLinks[] = {
 	{ "own", 0 }, { "cloak", OF_CLOAK }, { "hood", OF_HOOD },
 };
+
+static_assert( OG_HOOD + 1 == GARMENT_HOOD && OG_CLOAK_NECK + 1 == GARMENT_CLOAK_NECK && OG_ROBE + 1 == GARMENT_ROBE && OG_NUM == GARMENT_BLINDFOLD, "tr_types.h's garments" );
 
 typedef struct {
 	int			character;						// whose presets they are (C1B3R's id), 0 none's
@@ -122,6 +132,19 @@ static struct {
 	qboolean	asked;							// yours: the preset put on
 	char		preset[9], before[9];			// yours: it, and the one worn before
 } ofPlay[MAX_CLIENTS];
+
+// the garment of a gesture playing, by client: those of the look with it that aren't in the one without
+static struct {
+	qboolean		there, shown;				// it has one; it's on its way now
+	CGhoul2Info_v	*g2;						// the look with it, all but it left out
+	qhandle_t		skin;
+	const void		*body;						// this frame's body it's drawn over
+	float			pull;
+	int				num;
+	char			names[OF_PIECES][MAX_QPATH];
+	int				numLow;						// the hood's: it lowered, in the look without
+	char			low[8][MAX_QPATH];
+} ofCloth[MAX_CLIENTS];
 
 // each key's left humerus, left radius, right humerus and right radius, from standing (BOTH_STAND1)
 static const float ofPoses[OG_NUM][OF_KEYS][OF_ARM_BONES * 3] = {
@@ -301,6 +324,79 @@ static qboolean OF_SkinPath( const char *model, char *glm, char *skin, int size 
 	}
 	Com_sprintf( skin, size, "models/players/%s/model_%s.skin", name, part );
 	return (qboolean)( FS_ReadFile( skin, NULL ) > 0 );
+}
+
+// whether a skin shows a surface: a line "surface,shader", the shader not *off or such
+static qboolean OF_Shown( const char *text, const char *name ) {
+	const int len = (int)strlen( name );
+
+	for ( const char *line = text; line && *line; line = strchr( line, '\n' ) ? strchr( line, '\n' ) + 1 : NULL ) {
+		const char *p = line;
+
+		while ( *p == ' ' || *p == '\t' )
+			p++;
+		if ( Q_stricmpn( p, name, len ) )
+			continue;
+		for ( p += len; *p == ' ' || *p == '\t'; p++ ) {
+		}
+		if ( *p != ',' )
+			continue;
+		for ( p++; *p == ' ' || *p == '\t'; p++ ) {
+		}
+		return (qboolean)( (unsigned char)*p > ' ' && Q_stricmpn( p, "*off", 4 ) && Q_stricmpn( p, "nodraw", 6 ) && Q_stricmpn( p, "*nodraw", 7 ) );
+	}
+	return qfalse;
+}
+
+// a skin's text, a head|torso|lower one's three together
+static void OF_SkinText( const char *model, char *out, int size ) {
+	char name[MAX_QPATH], parts[MAX_QPATH], *part;
+	char *slash;
+
+	out[0] = '\0';
+	Q_strncpyz( name, model, sizeof( name ) );
+	slash = strchr( name, '/' );
+	if ( slash )
+		*slash = '\0';
+	Q_strncpyz( parts, slash && slash[1] ? slash + 1 : "default", sizeof( parts ) );
+	for ( part = parts; part; ) {
+		char *bar = strchr( part, '|' ), *buf;
+
+		if ( bar )
+			*bar = '\0';
+		if ( FS_ReadFile( va( strchr( slash ? model : "", '|' ) ? "models/players/%s/%s.skin" : "models/players/%s/model_%s.skin", name, part ), (void **)&buf ) > 0 && buf ) {
+			Q_strcat( out, size, buf );
+			Q_strcat( out, size, "\n" );
+			FS_FreeFile( buf );
+		}
+		part = bar ? bar + 1 : NULL;
+	}
+}
+
+static qboolean OF_Named( const char *name, const char *const *words, int num ) {
+	for ( int i = 0; i < num; i++ ) {
+		if ( Q_stristr( name, words[i] ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+// a surface that goes with a gesture, by its name: those of a skin that differ are more than it (the
+// body under a robe, the hair a hood hides)
+static qboolean OF_IsPiece( int gesture, const char *name ) {
+	static const char *const robes[] = { "robe", "cloak", "cape", "hood", "mantle", "parka", "cowl", "capuch", "poncho", "shawl", "coat" };
+	static const char *const hoods[] = { "hood", "capuch", "cowl", "head_robe", "head_cloak", "head_cape" };
+	static const char *const noHoods[] = { "nohood", "down", "neck", "face" };
+	static const char *const masks[] = { "mask", "helm", "respir", "visor", "goggle", "scarf", "blindfold", "headband", "bandana" };
+	static const char *const bare[] = { "hair", "nomask", "nohelm" };
+
+	if ( OF_Named( name, bare, ARRAY_LEN( bare ) ) )
+		return qfalse;
+	if ( gesture == OG_HOOD )
+		return (qboolean)( OF_Named( name, hoods, ARRAY_LEN( hoods ) ) && !OF_Named( name, noHoods, ARRAY_LEN( noHoods ) ) );
+	if ( gesture == OG_CLOAK || gesture == OG_CLOAK_NECK || gesture == OG_CLOAK_SHOULDERS || gesture == OG_ROBE )
+		return OF_Named( name, robes, ARRAY_LEN( robes ) );
+	return OF_Named( name, masks, ARRAY_LEN( masks ) );
 }
 
 // loaded before it's worn, its textures in the background, so the change doesn't stall or show grey
@@ -523,6 +619,55 @@ qboolean CL_Outfit_Linked( const char *preset, int *outfit, int *look ) {
 	return qfalse;
 }
 
+// where a preset is linked first, whoever's it is
+static qboolean OF_FirstLink( const char *preset, int *outfit, int *look ) {
+	CL_Outfit_Count();
+	for ( int i = 0; preset[0] && i < ofNum; i++ ) {
+		for ( int k = 0; k < OF_LOOKS; k++ ) {
+			if ( OF_Possible( &ofOutfits[i], k ) && !strcmp( ofOutfits[i].looks[k], preset ) ) {
+				*outfit = i;
+				*look = k;
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+// linked presets share a card, their base's (the first look there is without one). A base in two outfits
+// has both's: each step goes to an earlier look or an earlier outfit, so it ends
+const char *CL_Outfit_Card( const char *preset ) {
+	int outfit, look;
+
+	while ( OF_FirstLink( preset, &outfit, &look ) ) {
+		int k = 0;
+
+		while ( k < look && !( OF_Possible( &ofOutfits[outfit], k ) && CL_Outfit_Look( outfit, k )[0] ) )
+			k++;
+		if ( k == look )
+			break;
+		preset = ofOutfits[outfit].looks[k];
+	}
+	return preset;
+}
+
+int CL_Outfit_CardLooks( const char *card, const char **ids, const char **names, int max ) {
+	int num = 0, outfit, look;
+
+	CL_Outfit_Count();
+	for ( int i = 0; i < ofNum; i++ ) {
+		for ( int k = 0; k < OF_LOOKS && num < max; k++ ) {
+			const char *id = CL_Outfit_Look( i, k );
+
+			if ( !OF_FirstLink( id, &outfit, &look ) || outfit != i || look != k || strcmp( CL_Outfit_Card( id ), card ) )
+				continue;
+			ids[num] = id;
+			names[num++] = OF_LookName( &ofOutfits[i], k );
+		}
+	}
+	return num;
+}
+
 void CL_Outfit_SetLook( int i, int look, const char *preset ) {
 	if ( i < 0 || i >= ofNum || look < 0 || look >= OF_LOOKS )
 		return;
@@ -621,15 +766,160 @@ static float OF_Pose( int gesture, qboolean on, float ms ) {
 	return ( on != qfalse ) == ( gesture == OG_HOOD ) ? t : 1.0f - t;
 }
 
+// how far off the garment is (tr_garment.h), by how far the hands are; 0 or less, or 1 or more, it isn't
+// on its way: worn, or off. The hood the other way about, up at 1
+static float OF_Pull( int gesture, qboolean on, float pose ) {
+	switch ( gesture ) {
+	case OG_HOOD:				return ( pose - 0.358f ) / 0.32f;
+	case OG_ROBE:				return !on ? ( pose > 0.035f ? pose : 0.0f ) : pose < 0.71f ? ( pose > 0.037f ? pose / 0.71f * 0.675f : 0.0f ) : 1.0f;
+	case OG_CLOAK:				return ( pose - 0.36f ) / 0.56f;
+	case OG_CLOAK_NECK:
+	case OG_CLOAK_SHOULDERS:	return ( pose - 0.29f ) / 0.66f;
+	case OG_SCARF:
+	case OG_BLINDFOLD:			return ( pose - 0.355f ) / 0.505f;
+	default:					return ( pose - 0.36f ) / 0.41f;
+	}
+}
+
+// where the skin changes with a garment to move: as it starts to come off, so it's the body under it that
+// shows; a hood's once it's over the head, which often is another in the hooded skin
+static float OF_ClothSwap( int gesture ) {
+	return gesture == OG_HOOD ? 0.55f : gesture == OG_ROBE ? 0.036f : gesture == OG_CLOAK_NECK || gesture == OG_CLOAK_SHOULDERS ? 0.29f
+		: gesture == OG_SCARF || gesture == OG_BLINDFOLD ? 0.355f : 0.36f;
+}
+
 // when the skin changes, ms into it
-static float OF_SwapMs( int gesture, qboolean on ) {
-	const float swap = ofGestures[gesture].swap;
+static float OF_SwapMs( int client ) {
+	const int gesture = ofPlay[client].gesture;
+	const qboolean on = ofPlay[client].on;
+	const float swap = ofCloth[client].there ? OF_ClothSwap( gesture ) : ofGestures[gesture].swap;
 
 	return OF_LEAD_MS + ofGestures[gesture].ms * ( ( on != qfalse ) == ( gesture == OG_HOOD ) ? swap : 1.0f - swap );
 }
 
 static float OF_EndMs( int gesture ) {
 	return (float)( OF_LEAD_MS + ofGestures[gesture].ms );
+}
+
+static void OF_ClothEnd( int client ) {
+	CL_G2_FreeLater( &ofCloth[client].g2 );
+	ofCloth[client].there = ofCloth[client].shown = qfalse;
+	ofCloth[client].body = NULL;
+}
+
+// the garment of a gesture that starts, found and made
+static void OF_ClothStart( int client ) {
+	static char with[32768], without[32768];
+	const int gesture = ofPlay[client].gesture;
+	const char *look = ofPlay[client].on ? ofPlay[client].to : ofPlay[client].from, *other = ofPlay[client].on ? ofPlay[client].from : ofPlay[client].to;
+	const int dir = (int)strcspn( look, "/" );
+	const qboolean same = (qboolean)( dir == (int)strcspn( other, "/" ) && !Q_stricmpn( look, other, dir ) );
+	char glm[MAX_QPATH * 2], skin[MAX_QPATH * 2];
+	char names[256][MAX_QPATH];
+	int num = 0;
+
+	OF_ClothEnd( client );
+	if ( !re->ext.GarmentPose || !OF_GoodModel( look ) || !OF_GoodModel( other ) || !OF_SkinPath( look, glm, skin, sizeof( glm ) )
+		|| strlen( glm ) >= MAX_QPATH || strlen( skin ) >= MAX_QPATH )
+		return;
+	OF_SkinText( look, with, sizeof( with ) );
+	OF_SkinText( other, without, sizeof( without ) );
+	ofCloth[client].num = 0;
+	for ( const char *line = with; line && *line; line = strchr( line, '\n' ) ? strchr( line, '\n' ) + 1 : NULL ) {
+		char name[MAX_QPATH];
+		int len;
+
+		while ( *line == ' ' || *line == '\t' )
+			line++;
+		len = (int)strcspn( line, ", \t\r\n" );
+		if ( len <= 0 || len >= MAX_QPATH || !Q_stricmpn( line, "tag_", 4 ) || !strchr( ", \t", line[len] ) )
+			continue;
+		Q_strncpyz( name, line, len + 1 );
+		// on another model the names it shares with this one's say nothing
+		if ( OF_Shown( with, name ) && !( same && OF_Shown( without, name ) ) && OF_IsPiece( gesture, name ) && ofCloth[client].num < OF_PIECES )
+			Q_strncpyz( ofCloth[client].names[ofCloth[client].num++], name, MAX_QPATH );
+		else if ( num < (int)ARRAY_LEN( names ) )
+			Q_strncpyz( names[num++], name, MAX_QPATH );
+		else
+			return;
+	}
+	ofCloth[client].numLow = 0;
+	for ( const char *line = without; gesture == OG_HOOD && line && *line; line = strchr( line, '\n' ) ? strchr( line, '\n' ) + 1 : NULL ) {
+		char name[MAX_QPATH];
+		int len;
+
+		while ( *line == ' ' || *line == '\t' )
+			line++;
+		len = (int)strcspn( line, ", \t\r\n" );
+		if ( len <= 0 || len >= MAX_QPATH || ofCloth[client].numLow >= (int)ARRAY_LEN( ofCloth[0].low ) )
+			continue;
+		Q_strncpyz( name, line, len + 1 );
+		if ( Q_stristr( name, "hood" ) && !Q_stristr( name, "nohood" ) && !Q_stristr( name, "hair" ) && OF_Shown( without, name ) && !OF_Shown( with, name ) )
+			Q_strncpyz( ofCloth[client].low[ofCloth[client].numLow++], name, MAX_QPATH );
+	}
+	Com_DPrintf( "Outfit: %i's gesture %i moves %i surfaces of %s (%s)\n", client, gesture, ofCloth[client].num, look, other );
+	if ( !ofCloth[client].num )
+		return;
+	ofCloth[client].skin = re->RegisterSkin( skin );
+	if ( re->G2API_InitGhoul2Model( &ofCloth[client].g2, glm, 0, ofCloth[client].skin, 0, 0, 0 ) < 0 || !ofCloth[client].g2 ) {
+		OF_ClothEnd( client );
+		return;
+	}
+	for ( int i = 0; i < num; i++ )
+		re->G2API_SetSurfaceOnOff( *ofCloth[client].g2, names[i], G2SURFACEFLAG_OFF );
+	ofCloth[client].there = qtrue;
+}
+
+// this frame's: stood as the body is, over it as the server has it. The change comes a little before or
+// after the hands are there: what's drawn is where they have it all the same
+static void OF_ClothFrame( int client, CGhoul2Info_v &g2 ) {
+	const int gesture = ofPlay[client].gesture;
+	const qboolean on = ofPlay[client].on, hood = (qboolean)( gesture == OG_HOOD );
+	const char *model = CL_PlayerInfo( client, "model" );
+	const qboolean with = OF_SameModel( model, on ? ofPlay[client].to : ofPlay[client].from );
+	const qboolean without = (qboolean)( !with && OF_SameModel( model, on ? ofPlay[client].from : ofPlay[client].to ) );
+	qboolean worn, off;
+
+	ofCloth[client].shown = qfalse;
+	if ( !ofCloth[client].there || ( !with && !without ) )
+		return;
+	ofCloth[client].pull = OF_Pull( gesture, on, OF_Pose( gesture, on, ofPlay[client].ms ) );
+	worn = (qboolean)( hood ? ofCloth[client].pull >= 1.0f : ofCloth[client].pull <= 0.0f );
+	off = (qboolean)( hood ? ofCloth[client].pull <= 0.0f : ofCloth[client].pull >= 1.0f );
+	// the body's own does
+	if ( ( worn && with ) || ( off && without ) )
+		return;
+	if ( !re->ext.GarmentPose( *ofCloth[client].g2, g2 ) )
+		return;
+	for ( int i = 0; i < ofCloth[client].num && with; i++ )
+		re->G2API_SetSurfaceOnOff( g2, ofCloth[client].names[i], G2SURFACEFLAG_OFF );
+	for ( int i = 0; i < ofCloth[client].numLow && without; i++ )
+		re->G2API_SetSurfaceOnOff( g2, ofCloth[client].low[i], G2SURFACEFLAG_OFF );
+	if ( off )
+		return;
+	if ( worn )
+		ofCloth[client].pull = -1.0f;		// at rest
+	ofCloth[client].body = &g2;
+	ofCloth[client].shown = qtrue;
+}
+
+// a body just given to the renderer: its garment on its way, over it
+void CL_Outfit_Entity( const refEntity_t *ent ) {
+	for ( int c = 0; c < MAX_CLIENTS && ent && ent->reType == RT_MODEL && ent->ghoul2; c++ ) {
+		refEntity_t cloth;
+
+		if ( !ofPlay[c].active || !ofCloth[c].shown || ofCloth[c].body != ent->ghoul2 || !ofCloth[c].g2 )
+			continue;
+		cloth = *ent;
+		cloth.ghoul2 = ofCloth[c].g2;
+		cloth.customSkin = ofCloth[c].skin;
+		memset( &cloth.data, 0, sizeof( cloth.data ) );
+		cloth.data.garment.tag = GARMENT_TAG;
+		cloth.data.garment.motion = ofCloth[c].pull >= 0.0f ? ofPlay[c].gesture + 1 : GARMENT_NONE;
+		cloth.data.garment.on = ofPlay[c].on;
+		cloth.data.garment.pull = ofCloth[c].pull;
+		re->AddRefEntityToScene( &cloth );
+	}
 }
 
 static qboolean OF_Start( int client, int gesture, qboolean on, const char *to ) {
@@ -642,6 +932,7 @@ static qboolean OF_Start( int client, int gesture, qboolean on, const char *to )
 	Q_strncpyz( ofPlay[client].from, CL_PlayerInfo( client, "model" ), sizeof( ofPlay[client].from ) );
 	Q_strncpyz( ofPlay[client].to, to, sizeof( ofPlay[client].to ) );
 	OF_Preload( to );
+	OF_ClothStart( client );
 	return qtrue;
 }
 
@@ -682,6 +973,7 @@ void CL_Outfit_PoseBody( int client, CGhoul2Info_v &g2, int standFrame ) {
 		}
 		re->G2API_SetBoneAngles( g2, 0, bones[i], angles, BONE_ANGLES_POSTMULT, POSITIVE_X, NEGATIVE_Y, NEGATIVE_Z, NULL, 0, now );
 	}
+	OF_ClothFrame( client, g2 );
 }
 
 // yours: the preset put on, once
@@ -714,6 +1006,7 @@ static void OF_End( int client ) {
 	if ( client == clc.clientNum )
 		OF_Ask( client );
 	ofPlay[client].active = qfalse;
+	OF_ClothEnd( client );
 	CL_AnimManager_GestureStop( client );
 }
 
@@ -754,14 +1047,14 @@ void CL_Outfit_Frame( void ) {
 			OF_End( c );		// an emote took its place
 			continue;
 		}
-		swap = OF_SwapMs( ofPlay[c].gesture, ofPlay[c].on );
+		swap = OF_SwapMs( c );
 		if ( c == clc.clientNum ) {
 			// walked off or killed: over, the skin changed all the same
 			if ( cl.snap.ps.stats[STAT_HEALTH] <= 0 || VectorLength( cl.snap.ps.velocity ) > OF_STILL * 3 ) {
 				OF_End( c );
 				continue;
 			}
-			if ( ofPlay[c].ms >= swap - Com_Clamp( 0.0f, swap, (float)cl.snap.ping ) )
+			if ( ofPlay[c].ms >= swap - Com_Clamp( 0.0f, swap, (float)( cl.snap.ping + ( ofCloth[c].there ? OF_ASK_MS : 0 ) ) ) )
 				OF_Ask( c );
 		}
 		model = CL_PlayerInfo( c, "model" );
@@ -918,8 +1211,16 @@ static void OF_Outfits_f( void ) {
 	CL_Presets_OpenOutfits( qfalse );
 }
 
+// the renderer is going away, the garments with it
+void CL_Outfit_Shutdown( void ) {
+	for ( int c = 0; c < MAX_CLIENTS; c++ )
+		OF_ClothEnd( c );
+}
+
 void CL_Outfit_Disconnect( void ) {
 	OF_DeferBack();
+	if ( re )
+		CL_Outfit_Shutdown();
 	memset( ofPlay, 0, sizeof( ofPlay ) );
 	memset( &ofSent, 0, sizeof( ofSent ) );
 	ofNext = 0;

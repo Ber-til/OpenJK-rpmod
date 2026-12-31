@@ -47,9 +47,13 @@ const char	*CL_Outfit_With( int i, qboolean mask );	// what its hood, or its mas
 void		CL_Outfit_NextWith( int i, qboolean mask );
 int			CL_Outfit_WornLook( int i );			// the look of it you wear, -1 none
 qboolean	CL_Outfit_Linked( const char *preset, int *outfit, int *look );
+const char	*CL_Outfit_Card( const char *preset );		// the preset whose card it shows on: its base, or itself
+int			CL_Outfit_CardLooks( const char *card, const char **ids, const char **names, int max );	// all on a card
 int			CL_Outfit_Worn( void );					// the outfit you wear a look of, -1 none
 
 void		CL_Outfit_PoseBody( int client, CGhoul2Info_v &g2, int standFrame );
+void		CL_Outfit_Entity( const refEntity_t *ent );	// a body given to the renderer: its robe on its way, over it
+void		CL_Outfit_Shutdown( void );
 void		CL_Outfit_Frame( void );
 void		CL_Outfit_Hook( char **argv, int argc, const char *message );
 void		CL_Outfit_Disconnect( void );

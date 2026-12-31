@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/stringed_ingame.h"
 #include "qcommon/timing.h"
 #include "client.h"
+#include "cl_outfit.h"
 #include "cl_assets.h"
 #include "cl_uiapi.h"
 #include "cl_space.h"
@@ -357,6 +358,8 @@ static void CL_R_AddRefEntityToScene( const refEntity_t *ent ) {
 	// the E-11's burst charging: where its muzzle is
 	CL_BurstFire_Entity( ent );
 	re->AddRefEntityToScene( ent );
+	// a robe, hood or mask on its way on or off it (/robe)
+	CL_Outfit_Entity( ent );
 	// a vision's glow on the living (Force Sight, thermal)
 	CL_Vision_Entity( ent );
 	// what they wear (/holster), on the body as it's drawn

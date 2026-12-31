@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // cl_cgame.c  -- client system interaction with client game
 #include "client.h"
+#include "cl_outfit.h"
 #include "cl_cgameapi.h"
 #include "botlib/botlib.h"
 #include "FXExport.h"
@@ -741,6 +742,7 @@ void CL_ShutdownCGame( void ) {
 	CL_Storyteller_Shutdown();
 	CL_SoundManager_Shutdown();
 	CL_AnimManager_Shutdown();
+	CL_Outfit_Shutdown();
 	CL_Presets_Shutdown();
 	CL_EscMenu_Close();
 	CL_SpecialMoves_Shutdown();

@@ -62,6 +62,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #define PR_GRID_X			( ( SCREEN_WIDTH - ( PR_COLS * PR_CARD_W + ( PR_COLS - 1 ) * PR_CARD_GAP ) ) * 0.5f )
 #define PR_GRID_Y			60.0f
 #define PR_VIEW_H			110.0f
+#define PR_CARD_LOOKS		16			// linked presets named on their card, two columns
 #define PR_CARD_VIEW_H		96.0f		// a preset card's: its own name's field under it
 
 // what a preset keeps: the userinfo that makes a character
@@ -130,6 +131,7 @@ static struct {
 	qboolean	picking;		// the preset clicked is an outfit's look, not worn
 	int			pickOutfit, pickLook;
 	char		placing[9];		// the preset a place is clicked for, its id, "" none
+	char		looking[9];		// the linked look a card was turned to, its id, "" none: they show their base
 	qboolean	linkBack;		// the outfits were come to from the presets: Esc goes back
 } pr;
 
@@ -1247,6 +1249,7 @@ static qboolean PR_Open( int mode ) {
 		pr.click = qfalse;
 		pr.wheel = 0;
 		pr.confirm = -1;
+		pr.looking[0] = '\0';
 		pr.open = qtrue;
 		Key_SetCatcher( Key_GetCatcher() | KEYCATCH_PRESETS );
 	}
@@ -1639,16 +1642,24 @@ static void PR_DrawCard( int i, float x, float y ) {
 	const char *slash = strchr( ps->values[PR_K_MODEL], '/' );
 	const qboolean hover = PR_InRect( x, y, PR_CARD_W, PR_CARD_H );
 	const float bottom = y + PR_CARD_H;
+	const char *looks[PR_CARD_LOOKS], *lookNames[PR_CARD_LOOKS];
+	const int numLooks = pr.picking || !ps->id[0] ? 0 : CL_Outfit_CardLooks( CL_Outfit_Card( ps->id ), looks, lookNames, PR_CARD_LOOKS );
+	qboolean favorite = ps->favorite;
 	char model[MAX_QPATH];
 
 	PR_Box( x, y, PR_CARD_W, PR_CARD_H, hover ? prCardHover : prCard );
-	// a favorite's star, clicked on and off
+	// a favorite's star, clicked on and off, for every look on the card
+	for ( int k = 0; k < numLooks; k++ )
+		favorite = (qboolean)( favorite || prPresets[CL_Presets_Find( looks[k] )].favorite );
 	if ( PR_Clicked( x + PR_CARD_W - 18, y + 2, 16, 16 ) ) {
-		prPresets[i].favorite = (qboolean)!prPresets[i].favorite;
+		favorite = (qboolean)!favorite;
+		prPresets[i].favorite = favorite;
+		for ( int k = 0; k < numLooks; k++ )
+			prPresets[CL_Presets_Find( looks[k] )].favorite = favorite;
 		PR_Save();
-		PR_Message( prPresets[i].favorite ? va( "%s" S_COLOR_WHITE " is a favorite", ps->values[PR_K_NAME] ) : va( "%s" S_COLOR_WHITE " isn't a favorite now", ps->values[PR_K_NAME] ) );
+		PR_Message( favorite ? va( "%s" S_COLOR_WHITE " is a favorite", ps->values[PR_K_NAME] ) : va( "%s" S_COLOR_WHITE " isn't a favorite now", ps->values[PR_K_NAME] ) );
 	}
-	PR_Text( x + PR_CARD_W - 16, y + 2, 14, "*", ps->favorite ? prAccent : PR_InRect( x + PR_CARD_W - 18, y + 2, 16, 16 ) ? prWhite : prBorder, 1.1f, qtrue );
+	PR_Text( x + PR_CARD_W - 16, y + 2, 14, "*", favorite ? prAccent : PR_InRect( x + PR_CARD_W - 18, y + 2, 16, 16 ) ? prWhite : prBorder, 1.1f, qtrue );
 	// its own name over the character, else the name it gives, in its colours
 	if ( ps->label[0] )
 		PR_Text( x + 16, y + 4, PR_CARD_W - 32, ps->label, prAccent, 0.9f, qtrue );
@@ -1710,13 +1721,23 @@ static void PR_DrawCard( int i, float x, float y ) {
 		}
 		return;
 	}
-	// linked to its others: with the hood up, without the cloak...
+	// linked to its others: with the hood up, without the cloak... A click on one's name turns the card to it
+	for ( int k = 0; k < numLooks; k++ ) {
+		const int column = k / 8, rows = Q_min( 8, numLooks - column * 8 );
+		const float lw = numLooks > 8 ? PR_CARD_W * 0.5f - 4 : 60.0f, lx = x + 4 + column * lw, ly = y + 20 + PR_CARD_VIEW_H - 9 - ( rows - 1 - k % 8 ) * 10;
+		const qboolean shown = (qboolean)!strcmp( looks[k], ps->id );
+
+		PR_Text( lx, ly, lw, lookNames[k], shown ? prAccent : PR_InRect( lx, ly, lw, 10 ) ? prWhite : prDim, 0.65f, qfalse );
+		if ( numLooks > 1 && PR_Clicked( lx, ly, lw, 10 ) ) {
+			PR_LabelDone();
+			Q_strncpyz( pr.looking, looks[k], sizeof( pr.looking ) );
+			return;
+		}
+	}
 	if ( !CL_Characters_ActiveId() || ps->character == CL_Characters_ActiveId() ) {
 		int outfit, look;
 		const qboolean linked = CL_Outfit_Linked( ps->id, &outfit, &look );
 
-		if ( linked )
-			PR_Text( x + 4, y + 20 + PR_CARD_VIEW_H - 9, PR_CARD_W - 8, CL_Outfit_LookName( outfit, look ), prAccent, 0.65f, qfalse );
 		if ( PR_Button( x + 51, bottom - PR_CTRL_H - 3, 44, linked ? "Linked" : "Link", linked ? prAccentFill : prPanelLight ) ) {
 			char id[sizeof( ps->id )];
 
@@ -1834,9 +1855,20 @@ static void PR_DrawPartsCard( int slot, float x, float y ) {
 static int PR_BuildShown( void ) {
 	pr.numShown = 0;
 	if ( pr.mode == PR_MODE_PRESETS ) {
+		static byte cards[PR_MAX];		// whether each has one
+		const int looking = CL_Presets_Find( pr.looking );
+
+		memset( cards, 0, sizeof( cards ) );
+		// the linked ones on their base's card, which shows when one of them does; each its own to pick from
 		for ( int i = 0; i < prNumPresets; i++ ) {
+			const int card = pr.picking ? i : CL_Presets_Find( CL_Outfit_Card( prPresets[i].id ) );
+
 			if ( PR_Matches( &prPresets[i] ) )
-				pr.shown[pr.numShown++] = i;
+				cards[card >= 0 ? card : i] = 1;
+		}
+		for ( int i = 0; i < prNumPresets; i++ ) {
+			if ( cards[i] )
+				pr.shown[pr.numShown++] = !pr.picking && looking >= 0 && !strcmp( CL_Outfit_Card( pr.looking ), prPresets[i].id ) ? looking : i;
 		}
 	} else if ( pr.mode == PR_MODE_SKINS ) {
 		if ( PR_HasParts() && ( !pr.search[0] || Q_stristr( "put together parts head torso lower", pr.search ) ) )
@@ -2017,8 +2049,14 @@ void CL_Presets_Draw( void ) {
 	} else if ( pr.mode == PR_MODE_PRESETS ) {
 		int favorites = 0;
 
-		for ( int i = 0; i < prNumPresets; i++ )
-			favorites += prPresets[i].favorite ? 1 : 0;
+		// the linked ones once
+		for ( int i = 0; i < prNumPresets; i++ ) {
+			qboolean first = prPresets[i].favorite;
+
+			for ( int k = 0; k < i && first; k++ )
+				first = (qboolean)( !prPresets[k].favorite || !prPresets[i].id[0] || strcmp( CL_Outfit_Card( prPresets[k].id ), CL_Outfit_Card( prPresets[i].id ) ) );
+			favorites += first ? 1 : 0;
+		}
 		if ( PR_Button( 244, 34, 100, va( "Favorites (%i)", favorites ), pr.favOnly ? prAccentFill : prPanelLight ) ) {
 			pr.favOnly = (qboolean)!pr.favOnly;
 			pr.page = 0;
@@ -2101,7 +2139,7 @@ void CL_Presets_Draw( void ) {
 		if ( !pr.open )
 			return;
 		// the list changed under it
-		if ( ( pr.mode == PR_MODE_PRESETS && pr.numShown != PR_BuildShown() ) || pr.mode != mode )
+		if ( prViewsDue || ( pr.mode == PR_MODE_PRESETS && pr.numShown != PR_BuildShown() ) || pr.mode != mode )
 			break;
 	}
 	// the pages: first, back, where, on, last

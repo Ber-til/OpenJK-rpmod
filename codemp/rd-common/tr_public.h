@@ -374,6 +374,10 @@ typedef struct refexport_s {
 		// model as seen, tilted toward fillDir: its edges, in rim's colour); NULL fill or rim: off.
 		// NULL on renderers without it
 		void				(*SpaceShellLight)						( const float *fill, const float *fillDir, const float *rim );
+		// a garment's model stood as the body it comes off is (its bones' angles and animations taken over),
+		// to be drawn with refEntity_t's data.garment; qfalse when their skeletons differ. NULL on renderers
+		// that don't move garments
+		qboolean			(*GarmentPose)							( CGhoul2Info_v &garment, CGhoul2Info_v &body );
 	} ext;
 
 } refexport_t;

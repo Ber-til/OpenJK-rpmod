@@ -1572,6 +1572,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.ext.SetDepthOfField					= RE_SetDepthOfField;	// OpenJK-rpmod
 	re.ext.SetScreenFilter					= RE_SetScreenFilter;	// OpenJK-rpmod
 	re.ext.ForgetMissing					= RE_ForgetMissing;		// OpenJK-rpmod
+	re.ext.GarmentPose						= RE_GarmentPose;	// OpenJK-rpmod
 	re.ext.ShaderLoaded						= RE_ShaderLoaded;
 	re.ext.G2API_SetBoneAnglesOffset = G2API_SetBoneAnglesOffset;	// OpenJK-rpmod
 	re.ext.G2API_FreeBone = G2API_FreeBone;	// OpenJK-rpmod

@@ -683,11 +683,12 @@ Characters saved, and swapped to in one click: for missions, or anyone you play.
 
 Your hood, cloak and mask on and off with a gesture, each look one of your character's presets.
 
-- **Link** on a preset's card asks how that preset looks, and you click its place: **Base**, **Robe on**, **Hood up**, and the same with the **Mask**. Set the ones you have; the others stay empty. A linked preset says its place on its card, and `/outfits` opens the links of what you wear
+- **Link** on a preset's card asks how that preset looks, and you click its place: **Base**, **Robe on**, **Hood up**, and the same with the **Mask**. Set the ones you have; the others stay empty. Linked presets share one card, their base's, with the looks named on it: click a name to turn the card to that look, to wear, rename, update or delete it, and the star is for them all. **Linked**, or `/outfits`, opens the links of what you wear
 - The first button at the top says what you put on: a robe with sleeves, a cloak, one with a clasp at the neck or held at the shoulders. Another says what's on your face: a mask, a helmet, a scarf or a blindfold. The cards are named after them
 - **Hood** says whether it's **part of the robe** (it needs the robe on, and comes off with it) or **on its own** (up and down with the robe or without). The mask is on its own, or goes with the robe or with the hood
 - `/robe` (or `/cloak`) puts the robe on with its hood down, `/hood` raises and lowers the hood and leaves the robe on, `/robe` again takes both off, back to your base. `/mask` (or `/helmet`) puts the mask on and off. Best on keys
 - In the links, **Pick** chooses from the character's presets; **As worn** takes who you are now, saved as a preset if it isn't one; **Clear** empties a card. A click on a card wears it at once. **New outfit** starts another set
+- The hood, robe, cloak or mask moves as you put it on or take it off, on Vulkan and OpenGL. It's found by comparing the two presets' skins: what one shows and the other hides, and is named as one in the model (e.g. `hips_robe`, `cape_hood_up`, `head_mask`). When a model has none, or the two presets are models with different skeletons, you change under your hands instead. The gestures and the cloth's movement are from the Hood MP mod, contribution by Vytorin
 - Colours, sabers and holster come with each preset. What you changed by hand (your name, a saber) stays, unless the two presets have different ones
 - Stand still, with your weapon away. If you walk off halfway, the gesture ends and you change all the same
 - Everyone sees you change. The gesture is seen by those with this client, when your game is linked (`/c1b3r link`); if not, only by you

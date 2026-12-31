@@ -116,6 +116,7 @@ set(MPVulkanRendererRdCommonFiles
 	"${MPDir}/rd-common/tr_image_tga.cpp"
 	"${MPDir}/rd-common/tr_image_png.cpp"
 	"${MPDir}/rd-common/tr_image_async.cpp"
+	"${MPDir}/rd-common/tr_garment.h"
 	"${MPDir}/rd-common/tr_image_async.h"
 	"${MPDir}/rd-common/tr_noise.cpp"
 	"${MPDir}/rd-common/tr_public.h"
