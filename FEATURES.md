@@ -1041,12 +1041,15 @@ Run long *.cfg* scripts without being stuck until they finish.
 
 ## Load a pk3 while playing
 
-Put a new pk3 in the game's folder and use it at once, without a vid_restart.
+Put a new pk3 in the game's folder, or a new version of one you have, and use it at once, without starting the game again.
 
-- `/loadpk3` loads every pk3 added to the game's folders since the game started; `/loadpk3 <name>` only that one
-- Models, skins, shaders and sounds the game couldn't find before are looked for again, and the new pk3's .shader files are read
-- Players using a model from the new pk3, who showed as Kyle, change to it straight away; the map's models and sounds in it load again too
-- A pk3 that changes files the game already loaded, or a map, still needs a vid_restart or the next map
+- `/loadpk3` loads every pk3 added to the game's folders since it started, and reads again those that changed since; `/loadpk3 <name>` only that one
+- It works for anything in them: player models and skins, map objects, weapons, textures, shaders, effects, icons, sounds, music, sabers, vehicles, texts, maps
+- What the game never asked for, or can ask for again, is there at once: players whose model you didn't have, who showed as Kyle, change to it straight away; the map's models and sounds load again; changed sounds are heard the next time they play
+- When it has some of it loaded already, or did without it (a texture on the walls, an effect), the graphics are loaded again by themselves, a few seconds. That waits while you record a demo or a video, which it would end
+- The map you're on keeps its shape until it's loaded again
+- To change a pk3 while the game runs, copy the new one over it or replace it: the game no longer stops you. One still being copied is left for the next `/loadpk3`
+- With a server of your own running, its NPCs, vehicles and sabers are read by the server: they need the map loaded again
 - Not on a pure server: it only lets you use the pk3s it lists
 ## Fighter Takeoff Guard
 
@@ -1169,8 +1172,8 @@ See which of RPMod's assets (maps, skins, sounds, RPMod itself) are new or newer
 - The same in the console: `/update_check` looks, in the background: you can go on playing. `/update_status` shows how far it is, `/update_cancel` stops it
 - `/update_list` lists what it found: how much each matters to RPMod, whether it's new or an update of one you have, its size and its place in GameData
 - The first check reads every pk3 and zip in GameData, which takes from half a minute to a few minutes; their hashes are kept in `assethashes.txt`, so later ones only read what changed
-- `/update_download 1 4 5` gets those of the list, `/update_download all` every one it can, in the background, also through a map change; `/update_status` and `/update_cancel` work on it too. At the main menu they're used at once; on a server, once you leave it, or now with `/loadpk3`
-- An update of a pk3 you have, which the game keeps open, waits for the next start and is put in place then: `/update_list` says **restart the game to finish**. If a file is in use at that moment (a second game, the Launcher), it waits for the start after
+- `/update_download 1 4 5` gets those of the list, `/update_download all` every one it can, in the background, also through a map change; `/update_status` and `/update_cancel` work on it too. New ones are used as soon as they're there
+- Updates of pk3s you have are used with **Use them now** in the window or `/loadpk3`, which loads the graphics again, a few seconds; else by themselves once you leave the server, or at the next start. Only RPMod's own files need that start: `/update_list` says **restart the game to finish**. If a file is in use at that moment (the Launcher), it waits for the next time
 - RPMod's own files (`rpmod`, its client among them) are downloaded together and changed together, all or none, so they always fit each other
 - Whatever interrupts that, a crash or a power cut, the next start puts back what was there and does it again. One changed since by the Launcher is left as it is
 - A pk3 is only used once its size, its hash and RPMod's signature are right, checked again as it's put in place. Until then it's in `rpmod/.updates`. Only pk3s for `rpmod`, `base` and `JEDI` are taken

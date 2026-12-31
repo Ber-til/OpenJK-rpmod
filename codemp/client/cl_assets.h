@@ -35,6 +35,7 @@ void	CL_AssetPanel_Init( void );
 void	CL_AssetPanel_Shutdown( void );
 qboolean CL_AssetPanel_Owns( void );
 void	CL_AssetPanel_Close( void );
+void	CL_Assets_Apply( void );		// loadpk3: updates kept, in place now
 void	CL_AssetPanel_Draw( void );
 void	CL_AssetPanel_DrawNotice( qboolean lineTaken );	// on the main menu; lineTaken: cl_update.cpp has the bottom line
 void	CL_AssetPanel_MapWanted( const char *mapname );	// a server's map about to be loaded: when it isn't here, it's offered
@@ -46,6 +47,7 @@ void	CL_AssetPanel_MouseEvent( int dx, int dy );
 #define CL_Assets_Init()
 #define CL_Assets_Frame()
 #define CL_Assets_Shutdown()
+#define CL_Assets_Apply()
 #define CL_Assets_Typed( line )
 #define CL_AssetPanel_Owns()	qfalse
 #define CL_AssetPanel_Close()

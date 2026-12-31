@@ -791,6 +791,8 @@ void CL_InitCGame( void ) {
 	mapname = Info_ValueForKey( info, "mapname" );
 	Com_sprintf( cl.mapname, sizeof( cl.mapname ), "maps/%s.bsp", mapname );
 
+	FS_AskedAnew();		// loadpk3
+
 	// load the dll
 	CL_BindCGame();
 

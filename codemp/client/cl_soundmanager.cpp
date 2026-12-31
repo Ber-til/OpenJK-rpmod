@@ -129,6 +129,7 @@ typedef struct {
 	const char	*exts[2];
 	const char	*what;			// "sounds", for the messages
 	qboolean	indexed;
+	int			paks;			// CL_LoadPk3_Newer's
 
 	smAsset_t	*assets;
 	int			numAssets, numCustom;
@@ -954,7 +955,7 @@ static qboolean SM_Open( smOpen_t which ) {
 	sm.font = re->RegisterFont( "arialnb" );
 	if ( !sm.font )
 		sm.font = cls.menuFont;
-	if ( !b->indexed )
+	if ( CL_LoadPk3_Newer( &b->paks ) || !b->indexed )
 		SM_BuildIndex( b );
 	sm.open = which;
 	sm.forStory = qfalse;

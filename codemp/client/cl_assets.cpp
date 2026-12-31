@@ -54,7 +54,8 @@ static int							asLists;		// how many lists there were
 static std::string					*asAsked;		// the settings the last check was made with
 static qboolean						asGetting;		// the job is a download
 static char							asTyped[MAX_STRING_CHARS];	// the update_download typed in the console
-static std::vector<std::string>		*asToLoad;		// pk3s that came while on a server
+static qboolean						asToLoad;		// new pk3s came, not loaded yet
+static qboolean						asToApply;		// so did updates that can take the old ones' place while the game runs
 static std::vector<std::string>		*asSaid;		// what was done as the game started, for when there's a console
 
 const char *CL_Assets_Size( int64_t bytes ) {
@@ -130,6 +131,10 @@ static qboolean AS_IsRPMod( const assetUpdate_t &u ) {
 	return (qboolean)( !Q_stricmp( u.dir.c_str(), "rpmod" ) && !AssetGet_LauncherOnly( u ) );
 }
 
+qboolean CL_Assets_IsRPMod( const assetUpdate_t &u ) {
+	return AS_IsRPMod( u );
+}
+
 static qboolean AS_Together( void ) {
 	for ( size_t i = 0; i < asUpdates->size(); i++ ) {
 		const assetUpdate_t &u = ( *asUpdates )[i];
@@ -162,7 +167,7 @@ static void AS_Say( void ) {
 			newer += ( *asUpdates )[i].have ? 0 : 1;
 		}
 		if ( waiting )
-			Com_Printf( "Assets: %i downloaded, put in place when you restart the game\n", waiting );
+			Com_Printf( "Assets: %i downloaded, waiting to be put in place: /updates shows how\n", waiting );
 		if ( !older && !newer && waiting )
 			;
 		else if ( !older && !newer )
@@ -244,7 +249,7 @@ static void AS_List_f( void ) {
 		const assetUpdate_t &u = ( *asUpdates )[i];
 
 		Com_Printf( "%3i  %-11s  %-6s  %9s  %s%s\n", (int)i + 1, u.showPriority.c_str(), u.have ? "update" : "new", CL_Assets_Size( u.size ),
-			u.showPath.c_str(), u.installed ? "  (downloaded)" : u.staged ? "  (restart the game to finish)" : CL_Assets_CanGet( u ) ? "" : "  (needs the RPMod Launcher)" );
+			u.showPath.c_str(), u.installed ? "  (downloaded)" : u.staged ? ( AS_IsRPMod( u ) ? "  (restart the game to finish)" : "  (/loadpk3 to use it)" ) : CL_Assets_CanGet( u ) ? "" : "  (needs the RPMod Launcher)" );
 		can += CL_Assets_CanGet( u ) ? 1 : 0;
 	}
 	AS_Say();
@@ -372,7 +377,7 @@ static void AS_Download_f( void ) {
 static void AS_Got( void ) {
 	assetStatus_t status;
 	std::vector<assetUpdate_t> got;
-	int count = 0, waiting = 0;
+	int count = 0, waiting = 0, now = 0;
 
 	AssetJob_End( asJob, status, got );
 	asJob = NULL;
@@ -382,6 +387,7 @@ static void AS_Got( void ) {
 
 		if ( u.staged ) {
 			waiting++;
+			now += AS_IsRPMod( u ) ? 0 : 1;
 			for ( size_t j = 0; j < asUpdates->size(); j++ ) {
 				if ( ( *asUpdates )[j].dir == u.dir && ( *asUpdates )[j].name == u.name )
 					( *asUpdates )[j].staged = true;
@@ -398,7 +404,6 @@ static void AS_Got( void ) {
 			continue;
 		}
 		count++;
-		asToLoad->push_back( u.installedAs );
 		for ( size_t j = 0; j < asUpdates->size(); j++ ) {
 			if ( ( *asUpdates )[j].dir == u.dir && ( *asUpdates )[j].name == u.name )
 				( *asUpdates )[j].installed = true;
@@ -407,10 +412,44 @@ static void AS_Got( void ) {
 	if ( status.state == ASSETS_ERROR )
 		Com_Printf( S_COLOR_YELLOW "Assets: the download stopped: %s\n", status.error.c_str() );
 	Com_Printf( "Assets: %s%i of %i downloaded\n", status.state == ASSETS_CANCELLED ? "cancelled, " : "", count + waiting, (int)got.size() );
-	if ( waiting )
-		Com_Printf( "%i of them %s put in place when you restart the game\n", waiting, waiting == 1 ? "is" : "are" );
-	if ( count && cls.state != CA_DISCONNECTED )
-		Com_Printf( "New ones are used once you leave this server, or now with /loadpk3\n" );
+	if ( waiting > now )
+		Com_Printf( "%i of them, RPMod's own, %s put in place when you restart the game\n", waiting - now, waiting - now == 1 ? "is" : "are" );
+	if ( count )
+		asToLoad = qtrue;
+	if ( now )
+		asToApply = qtrue;
+	if ( cls.state == CA_DISCONNECTED )
+		return;
+	if ( count && FS_ServerIsPure() )
+		Com_Printf( "This server only lets you use the pk3s it lists: new ones are used once you leave it\n" );
+	if ( now )
+		Com_Printf( "%i update%s: /loadpk3 uses %s now (the graphics are loaded again, a few seconds), or %s used once you leave this server\n",
+			now, now == 1 ? "" : "s", now == 1 ? "it" : "them", now == 1 ? "it's" : "they're" );
+}
+
+// loadpk3: the updates kept that needn't wait for the next start, in the old ones' place
+void CL_Assets_Apply( void ) {
+	const std::string gameData = Cvar_VariableString( "fs_basepath" );
+	std::vector<std::string> said, left;
+
+	asToApply = qfalse;
+	if ( asJob && asGetting ) {
+		Com_Printf( "Assets: still downloading: its updates wait for the next /loadpk3\n" );
+		asToApply = qtrue;
+		return;
+	}
+	AssetPending_Apply( gameData, said, true );
+	for ( size_t i = 0; i < said.size(); i++ )
+		Com_Printf( "%s\n", said[i].c_str() );
+	left = AssetPending_Hashes( gameData );
+	for ( size_t i = 0; asUpdates && i < asUpdates->size(); i++ ) {
+		assetUpdate_t &u = ( *asUpdates )[i];
+
+		if ( u.staged && std::find( left.begin(), left.end(), u.hash ) == left.end() ) {
+			u.staged = false;
+			u.installed = true;
+		}
+	}
 }
 
 // as the game starts, before its file system does and any pk3 is open (Com_Init). The settings aren't read yet:
@@ -438,11 +477,13 @@ void CL_Assets_Frame( void ) {
 		AS_Say();
 		return;
 	}
-	// new pk3s used without a restart of the file system, once no server's rules on them are in the way
-	if ( !asToLoad->empty() && cls.state == CA_DISCONNECTED && cls.uiStarted ) {
-		for ( size_t i = 0; i < asToLoad->size(); i++ )
-			Cbuf_AddText( va( "loadpk3 \"%s\"\n", ( *asToLoad )[i].c_str() ) );	// names AssetGet_Place let through
-		asToLoad->clear();
+	// what came is used: new pk3s at once if the server allows, updates of others once off it
+	if ( cls.state == CA_DISCONNECTED && cls.uiStarted && ( asToLoad || asToApply ) ) {
+		asToLoad = asToApply = qfalse;
+		Cbuf_AddText( "loadpk3\n" );
+	} else if ( asToLoad && cls.state == CA_ACTIVE && !FS_ServerIsPure() ) {
+		asToLoad = qfalse;
+		CL_LoadPk3_New();
 	}
 	// once a start, at the main menu
 	if ( !asAutoDone && cls.state == CA_DISCONNECTED && cls.uiStarted ) {
@@ -455,8 +496,6 @@ void CL_Assets_Frame( void ) {
 void CL_Assets_Init( void ) {
 	if ( !asUpdates )
 		asUpdates = new std::vector<assetUpdate_t>;
-	if ( !asToLoad )
-		asToLoad = new std::vector<std::string>;
 	if ( !asAsked )
 		asAsked = new std::string;
 	for ( size_t i = 0; asSaid && i < asSaid->size(); i++ )

@@ -4887,6 +4887,8 @@ static int QDECL ME_CompareNames( const void *a, const void *b ) {
 	return strcmp( *(const char **)a, *(const char **)b );
 }
 
+static int meModelPaks, meSoundPaks;	// CL_LoadPk3_Newer's
+
 static void ME_IndexModels( void ) {
 	int kept = 0;
 
@@ -4941,7 +4943,7 @@ void CL_MapEditor_Open( void ) {
 	CL_Holster_Close();
 	CL_Characters_Close();
 	ME_CheckMap();
-	if ( !me.indexed )
+	if ( CL_LoadPk3_Newer( &meModelPaks ) || !me.indexed )
 		ME_IndexModels();
 
 	me.font = re->RegisterFont( "arialnb" );
@@ -7433,7 +7435,7 @@ static void ME_DrawSoundsTab( float x, float y, float w ) {
 	y += ME_ROW_H;
 	ME_TextBox( x, y, w, ME_FIELD_SOUND, it->noise, "type to look for one, e.g. music/" );
 	y += ME_CTRL_H + ME_GAP;
-	if ( !me.soundsIndexed )
+	if ( CL_LoadPk3_Newer( &meSoundPaks ) || !me.soundsIndexed )
 		ME_IndexSounds();
 	for ( int i = 0; i < me.numSounds; i++ ) {
 		if ( !it->noise[0] || Q_stristr( me.sounds[i], it->noise ) )

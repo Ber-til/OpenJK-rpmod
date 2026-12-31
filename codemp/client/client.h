@@ -1718,9 +1718,12 @@ void CL_ResetCgameCommands( void );
 //
 void CL_LoadPk3_Init( void );
 void CL_LoadPk3_Frame( void );
+void CL_LoadPk3_New( void );		// the new and changed pk3s, without what needs a pause
+qboolean CL_LoadPk3_Newer( int *seen );	// pk3s came or changed since: a list of files is to be made again
 void CL_LoadPk3_Attached( void *ghoul2, int entityNum );
 void CL_EmotePreview_PlayerAnims( void *ghoul2, int legsAnim, int torsoAnim );
 int S_ForgetMissing( void );
+qboolean S_ForgetSound( const char *name );
 void CL_ChatRange_CgamePrint( const char *text );
 
 //

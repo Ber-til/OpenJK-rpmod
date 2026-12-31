@@ -349,7 +349,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `/con_keybind <key>` the key that opens the console; `/con_keybind none` takes it away; `/con_keybind` alone shows it
 - `/execlist` lists the scripts still running
 - `/execstop [file]` stops all running scripts, or only that one
-- `/loadpk3 [name]` loads pk3s added to the game's folders while it runs, without a vid_restart
+- `/loadpk3 [name]` uses the pk3s added to the game's folders, or changed there, while it runs, and the updates `/updates` downloaded
 
 ## Settings
 
@@ -371,7 +371,7 @@ The console commands, keys and settings this client adds. What each feature does
 - `cl_updateCheck 0` never asks GitHub whether there's a newer OpenJK-rpmod
 - `updates` opens the window to check RPMod's assets (maps, skins, RPMod itself) for updates and download them
 - `update_check` asks RPMod's updater service which assets (maps, skins, RPMod's own pk3s) are new or newer than yours, `update_list` lists them, `update_status` shows how far it is, `update_cancel` stops it
-- `update_download <numbers>` downloads those of `update_list`, `update_download all` every one it can; updates of what you have are put in place at the next start; typed in the console only
+- `update_download <numbers>` downloads those of `update_list`, `update_download all` every one it can; updates of what you have are used with `/loadpk3` or once you leave the server, RPMod's own at the next start; typed in the console only
 - `cl_assetUpdate 0` turns that off, `cl_assetUpdateAutoCheck 1` checks as the game starts (0), `cl_assetUpdateUnofficial 1` lists Unofficial updates too (0), `cl_assetUpdateCommunity <names>` lists these communities' assets too (`jedi`)
 - `cl_c1b3rToken` is this game's link, made by `/c1b3r link`: keep it to yourself
 - `cl_c1b3rUrl` is C1B3R's address, for everything that talks to it: the link to everyone with this client, through which the tools' hooks go, /feedback's reports and answers, and the datapad's apps; empty, nothing is shared and hooks show on your screen only. It replaces cl_presenceUrl and cl_feedbackUrl (one set to an address of its own is carried over)

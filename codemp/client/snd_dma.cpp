@@ -6622,6 +6622,43 @@ float CalcDistance(EMPOINT A, EMPOINT B)
 }
 #endif
 
+// loadpk3: a sound's file changed (sound/x.wav, whatever its extension): what's loaded of it is let go of, and
+// it's loaded again the next time it plays. Whether the game knew it
+qboolean S_ForgetSound( const char *name ) {
+	char stripped[MAX_QPATH];
+	qboolean known = qfalse;
+
+	COM_StripExtension( name, stripped, sizeof( stripped ) );
+	Q_strlwr( stripped );
+	for ( sfx_t *sfx = sfxHash[S_HashSFXName( stripped )]; sfx; sfx = sfx->next ) {
+		channel_t *ch = s_channels;
+
+		if ( Q_stricmp( sfx->sSoundName, stripped ) )
+			continue;
+		known = qtrue;
+		// not under a channel playing it
+		for ( int i = 0; i < MAX_CHANNELS; i++, ch++ ) {
+			if ( ch->thesfx != sfx )
+				continue;
+#ifdef USE_OPENAL
+			if ( s_UseOpenAL && i < s_numChannels ) {
+				alSourceStop( ch->alSource );
+				alSourcei( ch->alSource, AL_BUFFER, 0 );
+			}
+#endif
+			ch->thesfx = NULL;
+			memset( &ch->MP3StreamHeader, 0, sizeof( MP3STREAM ) );
+			ch->bLooping = false;
+			ch->bProcessed = false;
+			ch->bPlaying = false;
+			ch->bStreaming = false;
+		}
+		SND_FreeSFXMem( sfx );
+		sfx->bDefaultSound = qfalse;
+	}
+	return known;
+}
+
 // loadpk3: sounds that couldn't be found are looked for again the next time they're registered;
 // how many
 int S_ForgetMissing( void ) {

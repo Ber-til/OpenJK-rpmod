@@ -7750,7 +7750,9 @@ static void CM_AddModelName( const char *name, void *ctx ) {
 }
 
 static void CM_IndexModels( void ) {
-	if ( cmModelsIndexed )
+	static int paks;
+
+	if ( !CL_LoadPk3_Newer( &paks ) && cmModelsIndexed )
 		return;
 	cmModelsIndexed = qtrue;
 	cmModels.clear();

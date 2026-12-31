@@ -313,6 +313,8 @@ typedef struct refexport_s {
 		// that couldn't be found are looked for again the next time they're asked for; what was
 		// handed out for them before stays as it was. How many were forgotten
 		int					(*ForgetMissing)						( const char **shaderFiles, int numShaderFiles );
+		// loadpk3: a shader by that name: 0 it isn't loaded, 1 it is but nothing was found for it, 2 it is
+		int					(*ShaderLoaded)							( const char *name );
 		// the animation manager: a bone turned as G2API_SetBoneAngles does, and moved by offset too,
 		// in the model's space
 		qboolean			(*G2API_SetBoneAnglesOffset)			( CGhoul2Info_v &ghoul2, const int modelIndex, const char *boneName, const vec3_t angles,

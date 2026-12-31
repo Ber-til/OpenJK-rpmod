@@ -240,8 +240,9 @@ bool		AssetPending_Stage( const std::string &gameData, const std::vector<assetUp
 // the hashes of those kept
 std::vector<std::string> AssetPending_Hashes( const std::string &gameData );
 // as the game starts, before any pk3 is open: puts in place what's kept, or what was there back when it was
-// cut short. What it did, a line each for the console
-void		AssetPending_Apply( const std::string &gameData, std::vector<std::string> &said );
+// cut short. What it did, a line each for the console. running: while the game runs (loadpk3), which can swap a
+// pk3 but not RPMod's own files, its code among them
+void		AssetPending_Apply( const std::string &gameData, std::vector<std::string> &said, bool running = false );
 
 // text from the service made fit for the console and the screen
 std::string		Asset_ShowText( const std::string &text, size_t max );

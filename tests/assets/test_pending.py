@@ -136,6 +136,20 @@ def main():
     run(exe, "apply", gd)
     check(game(files(gd)) == new and not left(files(gd)), "and are changed once it's free")
 
+    # loadpk3, while the game runs and has them open: all but RPMod's own, which wait for the next start
+    gd = again(src, "running")
+    if os.name == "nt":
+        _, said = run(exe, "running", gd)
+    else:
+        with open(os.path.join(gd, "JEDI", "old.pk3"), "rb") as f:
+            _, said = run(exe, "running", gd)
+            check(f.read() == OLD["JEDI/old.pk3"], "one the game has open goes on reading the old one")
+    state = game(files(gd))
+    check(all(state.get(n) == (OLD.get(n) if n.startswith("rpmod/") else new[n]) for n in new) and "wait until you start the game again" in said,
+          "while the game runs: every update but RPMod's own")
+    run(exe, "apply", gd)
+    check(game(files(gd)) == new and not left(files(gd)), "and RPMod's own at the next start")
+
     # the Launcher was quicker
     gd = again(src, "changed")
     make("changed", {"JEDI/old.pk3": b"the Launcher's newer one"})

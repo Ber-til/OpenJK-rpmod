@@ -503,7 +503,7 @@ void Apply( const native_t &root, const native_t &staging, const job_t &job, std
 
 }
 
-void AssetPending_Apply( const std::string &gameData, std::vector<std::string> &said ) {
+void AssetPending_Apply( const std::string &gameData, std::vector<std::string> &said, bool running ) {
 	const native_t root = Native( gameData ), staging = Staging( root );
 	std::vector<std::string> done, ids;
 	void *lock;
@@ -530,9 +530,16 @@ void AssetPending_Apply( const std::string &gameData, std::vector<std::string> &
 		job_t job;
 
 		job.id = ids[i];
-		if ( Read( Under( staging, job.id + ".update" ), job ) )
-			Apply( root, staging, job, said );
-		else
+		if ( Read( Under( staging, job.id + ".update" ), job ) ) {
+			bool own = false;
+
+			for ( size_t k = 0; k < job.items.size(); k++ )
+				own = own || job.items[k].dir == "rpmod";
+			if ( running && own )
+				said.push_back( "Assets: RPMod's own files (" + Named( job ) + ") wait until you start the game again" );
+			else
+				Apply( root, staging, job, said );
+		} else
 			said.push_back( "^3Assets: rpmod/" ASSETS_STAGING "/" + job.id + ".update can't be read: left as it is" );
 	}
 	Unlock( lock );

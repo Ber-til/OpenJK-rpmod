@@ -826,6 +826,8 @@ static int QDECL NM_CompareStrings( const void *a, const void *b ) {
 	return Q_stricmp( *(const char **)a, *(const char **)b );
 }
 
+static int nmIndexPaks;		// CL_LoadPk3_Newer's
+
 static void NM_BuildIndex( void ) {
 	int start = Sys_Milliseconds(), numFiles, out;
 	char **files;
@@ -1546,7 +1548,7 @@ const char *CL_NpcManager_SpawnCommand( const char *type, qboolean vehicle, cons
 	const char *model, const char *scale, const vec3_t pos, int yaw ) {
 	nmSpawn_t s;
 
-	if ( !nm.indexed )
+	if ( CL_LoadPk3_Newer( &nmIndexPaks ) || !nm.indexed )
 		NM_BuildIndex();
 	memset( &s, 0, sizeof( s ) );
 	Q_strncpyz( s.type, type, sizeof( s.type ) );
@@ -2783,7 +2785,7 @@ static qboolean NM_Open( nmTab_t tab ) {
 	CL_Inspect_Close();
 	CL_Holster_Close();
 	CL_Characters_Close();
-	if ( !nm.indexed )
+	if ( CL_LoadPk3_Newer( &nmIndexPaks ) || !nm.indexed )
 		NM_BuildIndex();
 
 	nm.font = re->RegisterFont( "arialnb" );

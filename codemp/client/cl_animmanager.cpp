@@ -543,7 +543,13 @@ static void AM_ListSkel( const char *name, void *ctx ) {
 }
 
 // every skeleton in the game's files, the humanoid first
+static void AM_FreeSkels( void );
+
 static void AM_ListSkels( void ) {
+	static int paks;
+
+	if ( CL_LoadPk3_Newer( &paks ) )
+		AM_FreeSkels();
 	if ( amSkelsListed )
 		return;
 	amSkelsListed = qtrue;

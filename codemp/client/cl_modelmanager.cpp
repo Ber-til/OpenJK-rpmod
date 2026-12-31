@@ -559,6 +559,8 @@ static void MM_FirstFolder( void ) {
 	mm.rowScroll = mm.selRow = mm.modelScroll = 0;
 }
 
+static int mmIndexPaks;		// CL_LoadPk3_Newer's
+
 static void MM_BuildIndex( void ) {
 	int start = Sys_Milliseconds(), numCustom = 0;
 
@@ -2080,7 +2082,7 @@ static qboolean MM_EnsureIndex( void ) {
 		return qfalse;
 	}
 	MM_CheckMap();
-	if ( !mm.indexed )
+	if ( CL_LoadPk3_Newer( &mmIndexPaks ) || !mm.indexed )
 		MM_BuildIndex();
 	return qtrue;
 }

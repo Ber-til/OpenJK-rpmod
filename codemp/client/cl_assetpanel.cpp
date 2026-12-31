@@ -295,7 +295,7 @@ static void AP_DrawList( float x, float y, float w, const std::vector<assetUpdat
 		else if ( getting && now.current == u.showPath )
 			state = "downloading", color = apYellow;
 		else if ( u.staged )
-			state = "at next start", color = apGreen;
+			state = CL_Assets_IsRPMod( u ) ? "at next start" : "ready", color = apGreen;
 		else if ( !can )
 			state = "with the Launcher", color = apFaint;
 		else if ( !u.why.empty() )
@@ -528,7 +528,7 @@ static void AP_DrawMap( const std::vector<assetUpdate_t> &list, const assetStatu
 				AP_Text( x + 10, y, w - 10, va( "and %i more", (int)from.size() - 2 ), apWhite );
 			else
 				AP_Text( x + 10, y, w - 10, !u.why.empty() ? va( "%s: %s", u.showPath.c_str(), u.why.c_str() )
-					: va( "%s, %s%s", u.showPath.c_str(), CL_Assets_Size( u.size ), u.staged ? ": start the game again to finish"
+					: va( "%s, %s%s", u.showPath.c_str(), CL_Assets_Size( u.size ), u.staged ? CL_Assets_IsRPMod( u ) ? ": start the game again to finish" : ": Use them now in /" AP_CMD
 					: u.installed ? ": downloaded" : CL_Assets_CanGet( u ) ? "" : ": only the RPMod Launcher can get it" ), !u.why.empty() ? apRed : apWhite );
 		}
 	}
@@ -582,7 +582,7 @@ void CL_AssetPanel_Draw( void ) {
 	const float *color;
 	const char *text;
 	float y = AP_Y + 6, done;
-	int hover = -1, picked = 0, can = 0, waiting = 0;
+	int hover = -1, picked = 0, can = 0, waiting = 0, ready = 0;
 	int64_t bytes = 0;
 
 	if ( !ap.open )
@@ -635,6 +635,7 @@ void CL_AssetPanel_Draw( void ) {
 
 	for ( size_t i = 0; i < list.size(); i++ ) {
 		waiting += list[i].staged ? 1 : 0;
+		ready += list[i].staged && !CL_Assets_IsRPMod( list[i] ) ? 1 : 0;
 		if ( !CL_Assets_CanGet( list[i] ) )
 			continue;
 		can++;
@@ -675,8 +676,14 @@ void CL_AssetPanel_Draw( void ) {
 	}
 	y += AP_CTRL_H + AP_GAP + 2;
 
-	// those kept for the next start
-	if ( waiting && !busy ) {
+	// those that can be used while the game runs, then those kept for the next start
+	if ( ready && !busy ) {
+		AP_Text( x, y + 2, w - 210, FS_ServerIsPure() ? "This server only takes its own pk3s: used once you leave it" : va( "%i ready. The graphics are loaded again, a few seconds", ready ), apGreen );
+		if ( AP_Button( x + w - 200, y, 200, "Use them now", qtrue, (qboolean)!FS_ServerIsPure() ) ) {
+			Cbuf_AddText( "loadpk3\n" );
+			CL_AssetPanel_Close();
+		}
+	} else if ( waiting && !busy ) {
 		AP_Text( x, y + 2, w - 210, va( "%i downloaded: start the game again to finish", waiting ), apGreen );
 		if ( AP_Button( x + w - 200, y, 200, !ap.quitAsked ? "Quit the game" : cls.state > CA_DISCONNECTED ? "Leave the server and quit?" : "Quit now?", ap.quitAsked, qtrue ) ) {
 			if ( ap.quitAsked )
@@ -712,7 +719,7 @@ void CL_AssetPanel_DrawNotice( qboolean lineTaken ) {
 	} else {
 		for ( size_t i = 0; i < list.size(); i++ ) {
 			can += CL_Assets_CanGet( list[i] ) ? 1 : 0;
-			waiting += list[i].staged ? 1 : 0;
+			waiting += list[i].staged && CL_Assets_IsRPMod( list[i] ) ? 1 : 0;
 		}
 		if ( waiting )
 			text = va( "RPMod's assets: %i downloaded, start the game again to finish", waiting );

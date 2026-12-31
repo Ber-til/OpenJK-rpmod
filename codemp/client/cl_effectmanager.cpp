@@ -651,6 +651,8 @@ static int QDECL EM_CompareEffects( const void *a, const void *b ) {
 	return Q_stricmp( ea->base, eb->base );
 }
 
+static int emIndexPaks;		// CL_LoadPk3_Newer's
+
 static void EM_BuildIndex( void ) {
 	int start = Sys_Milliseconds();
 
@@ -3349,7 +3351,7 @@ static void EM_OpenAs( qboolean mineOnly ) {
 	CL_Characters_Close();
 	EM_CheckMap();
 	EM_ListConstructs();
-	if ( !em.indexed ) {
+	if ( CL_LoadPk3_Newer( &emIndexPaks ) || !em.indexed ) {
 		EM_BuildIndex();
 		EM_RebuildEffectView();
 	}

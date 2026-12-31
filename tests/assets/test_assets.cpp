@@ -10,6 +10,7 @@
 // test_assets check <GameData> <cache> [cancel after ms]   one whole check
 // test_assets get <GameData> <cache> <name or all> [cancel after ms]   a check, then the download of what it found
 // test_assets apply <GameData> [die at step]   what the game does as it starts
+// test_assets running <GameData>        what loadpk3 does while the game runs
 // test_assets signed <file>              lines of "hash signature folder/name" that must all be right
 
 #include "cl_assetcore.h"
@@ -176,7 +177,7 @@ static int Get( const char *gameData, const char *cache, const char *only, int c
 extern int assetPending_dieAt;
 #endif
 
-static int Apply( const char *gameData, int dieAt ) {
+static int Apply( const char *gameData, int dieAt, bool running ) {
 	std::vector<std::string> said;
 
 #if defined(ASSETS_TEST_SERVER)
@@ -184,7 +185,7 @@ static int Apply( const char *gameData, int dieAt ) {
 #else
 	(void)dieAt;
 #endif
-	AssetPending_Apply( gameData, said );
+	AssetPending_Apply( gameData, said, running );
 	for ( size_t i = 0; i < said.size(); i++ )
 		printf( "%s\n", said[i].c_str() );
 	return 0;
@@ -230,7 +231,9 @@ int main( int argc, char **argv ) {
 	else if ( argc >= 5 && !strcmp( argv[1], "get" ) )
 		return Get( argv[2], argv[3], argv[4], argc > 5 ? atoi( argv[5] ) : 0 );
 	else if ( argc >= 3 && !strcmp( argv[1], "apply" ) )
-		return Apply( argv[2], argc > 3 ? atoi( argv[3] ) : 0 );
+		return Apply( argv[2], argc > 3 ? atoi( argv[3] ) : 0, false );
+	if ( argc > 2 && !strcmp( argv[1], "running" ) )
+		return Apply( argv[2], 0, true );
 	else if ( argc >= 3 && !strcmp( argv[1], "signed" ) )
 		Signed( argv[2] );
 	else

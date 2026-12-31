@@ -29,6 +29,7 @@ int				CL_Assets_ListCount( void );		// another each time the list is made anew
 // what's going on now: qtrue while there's a check or a download, *getting then which. qfalse: how the last check ended
 qboolean		CL_Assets_Now( assetStatus_t &status, qboolean *getting );
 qboolean		CL_Assets_CanGet( const assetUpdate_t &u );
+qboolean		CL_Assets_IsRPMod( const assetUpdate_t &u );		// RPMod's own: kept for the next start when it's an update
 qboolean		CL_Assets_Together( const assetUpdate_t &u );	// goes with RPMod's others
 const char		*CL_Assets_Size( int64_t bytes );
 void			CL_Assets_Check( void );

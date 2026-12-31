@@ -864,6 +864,10 @@ static void HS_AddFile( const char *name, const char *source, void *ctx ) {
 }
 
 static void HS_BuildFiles( void ) {
+	static int paks;
+
+	if ( CL_LoadPk3_Newer( &paks ) )
+		hsFiles.clear();
 	if ( !hsFiles.empty() )
 		return;
 	FS_ListFilesRecursiveFrom( "models", ".md3", HS_AddFile, NULL );

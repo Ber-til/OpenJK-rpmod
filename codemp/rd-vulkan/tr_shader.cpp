@@ -5187,6 +5187,25 @@ void R_InitShaders( qboolean server )
 
 /*
 ================
+RE_ShaderLoaded
+
+loadpk3: 0 there's no shader by that name yet, 1 there is but nothing was found for it, 2 there is
+================
+*/
+int RE_ShaderLoaded( const char *name ) {
+	char stripped[MAX_QPATH];
+	int loaded = 0;
+
+	COM_StripExtension( name, stripped, sizeof( stripped ) );
+	for ( const shader_t *sh = hashTable[generateHashValue( stripped, FILE_HASH_SIZE )]; sh; sh = sh->next ) {
+		if ( !Q_stricmp( sh->name, stripped ) )
+			loaded = Q_max( loaded, sh->defaultShader ? 1 : 2 );
+	}
+	return loaded;
+}
+
+/*
+================
 RE_ForgetMissing
 
 OpenJK-rpmod (as in rd-vanilla): loadpk3: pk3s were added while the game runs. Their .shader

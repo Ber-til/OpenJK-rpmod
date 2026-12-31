@@ -220,7 +220,9 @@ static const char *AS_ShaderFile( const char *shader ) {
 	char key[MAX_QPATH];
 	std::map<std::string, std::string>::const_iterator it;
 
-	if ( !asShadersIndexed )
+	static int paks;
+
+	if ( CL_LoadPk3_Newer( &paks ) || !asShadersIndexed )
 		AS_IndexShaders();
 	AS_Clean( shader, key, sizeof( key ) );
 	COM_StripExtension( key, key, sizeof( key ) );

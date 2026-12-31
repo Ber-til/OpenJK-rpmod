@@ -1478,6 +1478,7 @@ void		RE_SkySceneMark( void );
 void		RE_RenderSkyScene( const refdef_t *fd );
 void		RE_SetSkyZoom( float zoom );
 int			RE_ForgetMissing( const char **shaderFiles, int numShaderFiles );
+int RE_ShaderLoaded( const char *name );
 int			R_ForgetBadModels( void );
 int			R_ForgetBadSkins( void );
 qhandle_t	RE_WorldPieceModel( const int *surfaces, const int *triangles, int count, const vec3_t origin );
