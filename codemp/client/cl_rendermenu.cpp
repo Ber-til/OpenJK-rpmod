@@ -305,19 +305,27 @@ static const char *RM_Effective( const rmRow_t *row ) {
 	return cv->latchedString ? cv->latchedString : cv->string;
 }
 
+// the copies as the page opened with them. Setup's restart applies the page whether it was opened or
+// not: one never opened has only its defaults (OpenGL, everything off), which nobody picked
+static std::vector<std::string> rmSynced;
+
 // the page's copies made what the settings are
 static void RM_Sync( void ) {
+	rmSynced.assign( rmNumRows, "" );
 	for ( int i = 0; i < rmNumRows; i++ ) {
-		if ( rmRows[i].ui )
+		if ( rmRows[i].ui ) {
 			Cvar_Set( rmRows[i].ui, RM_Effective( &rmRows[i] ) );
+			rmSynced[i] = Cvar_VariableString( rmRows[i].ui );
+		}
 	}
 }
 
-// a copy the page changed: its setting differs from it
+// a copy changed on the page since it opened, and its setting differs from it
 static qboolean RM_Differs( const rmRow_t *row ) {
 	const char *want = row->ui ? Cvar_VariableString( row->ui ) : "";
 
-	return (qboolean)( want[0] && Q_stricmp( want, RM_Effective( row ) ) );
+	return (qboolean)( want[0] && !rmSynced.empty() && Q_stricmp( want, rmSynced[row - rmRows].c_str() )
+		&& Q_stricmp( want, RM_Effective( row ) ) );
 }
 
 static void RM_Settings_f( void ) {
@@ -330,6 +338,7 @@ static void RM_Settings_f( void ) {
 			if ( RM_Differs( &rmRows[i] ) )
 				Cvar_Set( rmRows[i].real, Cvar_VariableString( rmRows[i].ui ) );
 		}
+		rmSynced.clear();	// used: it's filled again as it opens
 	} else {
 		Com_Printf( "renderersettings sync : the Setup menu's RENDERER page shows the settings as they are\n" );
 		Com_Printf( "renderersettings apply : they become what the page has, at the next vid_restart\n" );
