@@ -19,7 +19,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 // cl_outfit.cpp -- /hood, /cloak and /mask: hood up or down, cloak or robe on or off, mask or helmet
-// on or off, each look one of the character's presets (/outfits, a tab of the presets' window).
+// on or off, each look one of the character's presets, linked together in the presets' window (/outfits).
+//
+// A hood is part of the cloak, or on its own; a mask on its own, or goes with the cloak or the hood.
+// What goes with something needs it on, and comes off with it.
 //
 // The preset worn is all there is to know: nothing else is kept or sent about who wears what. A
 // command plays a gesture, the arms going to the hood, the collar or the face, and the preset is put
@@ -67,17 +70,28 @@ static const struct {
 static const struct {
 	const char	*word, *title;
 	int			gesture;
+	const char	*noun, *command;				// what the looks and the messages call it
 } ofCloaks[] = {
-	{ "robe", "Robe", OG_ROBE }, { "cloak", "Cloak", OG_CLOAK }, { "neck", "Cloak, neck clasp", OG_CLOAK_NECK },
-	{ "shoulders", "Cloak, shoulders", OG_CLOAK_SHOULDERS },
+	{ "robe", "Robe", OG_ROBE, "robe", "/robe" }, { "cloak", "Cloak", OG_CLOAK, "cloak", "/cloak" },
+	{ "neck", "Cloak, neck clasp", OG_CLOAK_NECK, "cloak", "/cloak" }, { "shoulders", "Cloak, shoulders", OG_CLOAK_SHOULDERS, "cloak", "/cloak" },
 }, ofMasks[] = {
-	{ "mask", "Mask", OG_MASK }, { "helmet", "Helmet", OG_HELMET }, { "scarf", "Scarf", OG_SCARF }, { "blindfold", "Blindfold", OG_BLINDFOLD },
+	{ "mask", "Mask", OG_MASK, "mask", "/mask" }, { "helmet", "Helmet", OG_HELMET, "helmet", "/helmet" },
+	{ "scarf", "Scarf", OG_SCARF, "scarf", "/mask" }, { "blindfold", "Blindfold", OG_BLINDFOLD, "blindfold", "/mask" },
+};
+
+// what a hood or a mask goes with, as the file has it
+static const struct {
+	const char	*word;
+	int			bit;
+} ofLinks[] = {
+	{ "own", 0 }, { "cloak", OF_CLOAK }, { "hood", OF_HOOD },
 };
 
 typedef struct {
 	int			character;						// whose presets they are (C1B3R's id), 0 none's
 	char		looks[OF_LOOKS][9];				// by OF_HOOD | OF_CLOAK | OF_MASK: a preset's id, "" not set
 	int			cloak, mask;					// in ofCloaks, ofMasks
+	int			hoodWith, maskWith;				// in ofLinks: what has to be on for it, 0 on its own (a hood: never 2)
 } ofOutfit_t;
 
 static ofOutfit_t	ofOutfits[OF_MAX];
@@ -220,12 +234,24 @@ THE OUTFITS
 ===============================================================================
 */
 
-static const char *OF_LookName( int bits ) {
-	static const char *names[OF_LOOKS] = {
-		"Regular", "Hood up", "Cloak", "Cloak, hood up", "Mask", "Mask, hood up", "Mask, cloak", "Mask, cloak, hood up"
-	};
+// a look that can be: the hood and the mask with what they go with
+static qboolean OF_Possible( const ofOutfit_t *o, int bits ) {
+	const int hood = ofLinks[o->hoodWith].bit, mask = ofLinks[o->maskWith].bit;
 
-	return names[bits & ( OF_LOOKS - 1 )];
+	return (qboolean)( !( ( bits & OF_HOOD ) && ( bits & hood ) != hood ) && !( ( bits & OF_MASK ) && ( bits & mask ) != mask ) );
+}
+
+// a look's name, the cloak and the mask called what they are
+static const char *OF_LookName( const ofOutfit_t *o, int bits ) {
+	const char *body;
+
+	switch ( bits & ( OF_HOOD | OF_CLOAK ) ) {
+	case OF_HOOD:				body = "Hood up"; break;
+	case OF_CLOAK:				body = va( "%c%s on", toupper( ofCloaks[o->cloak].noun[0] ), ofCloaks[o->cloak].noun + 1 ); break;
+	case OF_HOOD | OF_CLOAK:	body = o->hoodWith ? "Hood up" : va( "%c%s on, hood up", toupper( ofCloaks[o->cloak].noun[0] ), ofCloaks[o->cloak].noun + 1 ); break;
+	default:					body = "Base"; break;
+	}
+	return ( bits & OF_MASK ) ? va( "%s + %s", body, ofMasks[o->mask].noun ) : body;
 }
 
 // a player model's name as the model cvar has it, and nothing that would leave models/players
@@ -296,8 +322,8 @@ static void OF_Save( void ) {
 	}
 	FS_Printf( f, "// Outfits (/outfits): a character's looks, each the id of a preset. Its number: 1 the hood up, 2 the cloak on, 4 the mask on, added up\n" );
 	for ( int i = 0; i < ofNum; i++ ) {
-		FS_Printf( f, "outfit\n{\n\tcharacter \"%i\"\n\tcloak \"%s\"\n\tmask \"%s\"\n", ofOutfits[i].character,
-			ofCloaks[ofOutfits[i].cloak].word, ofMasks[ofOutfits[i].mask].word );
+		FS_Printf( f, "outfit\n{\n\tcharacter \"%i\"\n\tcloak \"%s\"\n\tmask \"%s\"\n\thoodwith \"%s\"\n\tmaskwith \"%s\"\n", ofOutfits[i].character,
+			ofCloaks[ofOutfits[i].cloak].word, ofMasks[ofOutfits[i].mask].word, ofLinks[ofOutfits[i].hoodWith].word, ofLinks[ofOutfits[i].maskWith].word );
 		for ( int k = 0; k < OF_LOOKS; k++ ) {
 			if ( ofOutfits[i].looks[k][0] )
 				FS_Printf( f, "\tlook%i \"%s\"\n", k, ofOutfits[i].looks[k] );
@@ -305,6 +331,19 @@ static void OF_Save( void ) {
 		FS_Printf( f, "}\n" );
 	}
 	FS_FCloseFile( f );
+}
+
+// the hood made part of the cloak: hooded presets put down as a hood without it are its hood up
+static void OF_LinkHood( ofOutfit_t *o ) {
+	o->hoodWith = 1;
+	for ( int mask = 0; mask <= OF_MASK; mask += OF_MASK ) {
+		char *alone = o->looks[mask | OF_HOOD], *both = o->looks[mask | OF_HOOD | OF_CLOAK];
+
+		if ( alone[0] && !both[0] ) {
+			Q_strncpyz( both, alone, sizeof( o->looks[0] ) );
+			alone[0] = '\0';
+		}
+	}
 }
 
 static void OF_Load( void ) {
@@ -330,6 +369,7 @@ static void OF_Load( void ) {
 		if ( strcmp( COM_ParseExt( &p, qtrue ), "{" ) )
 			break;
 		memset( o, 0, sizeof( *o ) );
+		o->hoodWith = -1;
 		for ( ;; ) {
 			char key[32];
 
@@ -348,8 +388,20 @@ static void OF_Load( void ) {
 				if ( !Q_stricmp( key, "mask" ) && !Q_stricmp( token, ofMasks[k].word ) )
 					o->mask = k;
 			}
+			for ( int k = 0; k < (int)ARRAY_LEN( ofLinks ); k++ ) {
+				if ( !Q_stricmp( key, "hoodwith" ) && !Q_stricmp( token, ofLinks[k].word ) && ofLinks[k].bit != OF_HOOD )
+					o->hoodWith = k;
+				if ( !Q_stricmp( key, "maskwith" ) && !Q_stricmp( token, ofLinks[k].word ) )
+					o->maskWith = k;
+			}
 			if ( !Q_stricmpn( key, "look", 4 ) && key[4] >= '0' && key[4] < '0' + OF_LOOKS && !key[5] )
 				Q_strncpyz( o->looks[key[4] - '0'], token, sizeof( o->looks[0] ) );
+		}
+		// from before links: on its own if that's how it was used, a hood with no cloak and none with it
+		if ( o->hoodWith < 0 ) {
+			o->hoodWith = 0;
+			if ( o->looks[OF_CLOAK][0] || !o->looks[OF_HOOD][0] )
+				OF_LinkHood( o );
 		}
 		ofNum++;
 	}
@@ -368,8 +420,44 @@ qboolean CL_Outfit_Mine( int i ) {
 	return (qboolean)( i >= 0 && i < ofNum && ( !active || ofOutfits[i].character == active ) );
 }
 
-const char *CL_Outfit_LookName( int look ) {
-	return OF_LookName( look );
+const char *CL_Outfit_LookName( int i, int look ) {
+	return i >= 0 && i < ofNum ? OF_LookName( &ofOutfits[i], look ) : "";
+}
+
+qboolean CL_Outfit_Possible( int i, int look ) {
+	return (qboolean)( i >= 0 && i < ofNum && OF_Possible( &ofOutfits[i], look ) );
+}
+
+// how a look is come to, under its name
+const char *CL_Outfit_LookHow( int i, int look ) {
+	const ofOutfit_t *o = &ofOutfits[i];
+	const char *cloak, *mask;
+
+	if ( i < 0 || i >= ofNum )
+		return "";
+	cloak = ofCloaks[o->cloak].command;
+	mask = ofMasks[o->mask].command;
+	if ( look & OF_MASK )
+		return va( "the same, with %s", mask );
+	switch ( look ) {
+	case OF_HOOD:				return va( "/hood, no %s", ofCloaks[o->cloak].noun );
+	case OF_CLOAK:				return va( "%s, hood down", cloak );
+	case OF_HOOD | OF_CLOAK:	return o->hoodWith ? va( "%s, then /hood", cloak ) : va( "%s and /hood", cloak );
+	default:					return va( "no %s, hood down", ofCloaks[o->cloak].noun );
+	}
+}
+
+// what the commands do with it, in a line
+const char *CL_Outfit_Help( int i ) {
+	const ofOutfit_t *o = &ofOutfits[i];
+	const char *noun, *hood;
+
+	if ( i < 0 || i >= ofNum )
+		return "";
+	noun = ofCloaks[o->cloak].noun;
+	hood = o->hoodWith ? va( "/hood raises and lowers its hood, the %s stays on. %s again takes off both", noun, ofCloaks[o->cloak].command )
+		: va( "/hood raises and lowers the hood, with the %s or without", noun );
+	return va( "%s puts the %s on. %s. %s: the %s", ofCloaks[o->cloak].command, noun, hood, ofMasks[o->mask].command, ofMasks[o->mask].noun );
 }
 
 // a look's preset, "" not set or deleted since
@@ -379,21 +467,55 @@ const char *CL_Outfit_Look( int i, int look ) {
 	return ofOutfits[i].looks[look];
 }
 
-// the character played's outfit, and the look of it, worn now
+static qboolean OF_WearsLook( int i, int look, qboolean skinOnly ) {
+	const char *preset;
+
+	if ( !CL_Outfit_Mine( i ) || !OF_Possible( &ofOutfits[i], look ) )
+		return qfalse;
+	preset = CL_Outfit_Look( i, look );
+	return skinOnly ? (qboolean)( preset[0] && OF_SameModel( Cvar_VariableString( "model" ), CL_Presets_Model( preset ) ) ) : CL_Presets_Wears( preset );
+}
+
+// the character played's outfit, and the look of it, worn now: the whole preset, else its skin, with
+// sabers or colours changed by hand
 static qboolean OF_Find( int *outfit, int *bits ) {
 	CL_Outfit_Count();
 	CL_Presets_Count();
-	// put on last, still worn: it, should another look be the same
-	if ( CL_Outfit_Mine( ofLastOutfit ) && CL_Presets_Wears( CL_Outfit_Look( ofLastOutfit, ofLastBits ) ) ) {
-		*outfit = ofLastOutfit;
-		*bits = ofLastBits;
-		return qtrue;
+	for ( int pass = 0; pass < 2; pass++ ) {
+		// put on last, still worn: it, should another look be the same
+		if ( OF_WearsLook( ofLastOutfit, ofLastBits, (qboolean)pass ) ) {
+			*outfit = ofLastOutfit;
+			*bits = ofLastBits;
+			return qtrue;
+		}
+		for ( int i = 0; i < ofNum; i++ ) {
+			for ( int k = 0; k < OF_LOOKS; k++ ) {
+				if ( OF_WearsLook( i, k, (qboolean)pass ) ) {
+					*outfit = i;
+					*bits = k;
+					return qtrue;
+				}
+			}
+		}
 	}
-	for ( int i = 0; i < ofNum; i++ ) {
+	return qfalse;
+}
+
+// the look worn of it, -1 none
+int CL_Outfit_WornLook( int i ) {
+	int outfit, bits;
+
+	return OF_Find( &outfit, &bits ) && outfit == i ? bits : -1;
+}
+
+// the outfit of the character played a preset is linked in, and its look there; qfalse none
+qboolean CL_Outfit_Linked( const char *preset, int *outfit, int *look ) {
+	CL_Outfit_Count();
+	for ( int i = 0; preset[0] && i < ofNum; i++ ) {
 		for ( int k = 0; k < OF_LOOKS && CL_Outfit_Mine( i ); k++ ) {
-			if ( CL_Presets_Wears( CL_Outfit_Look( i, k ) ) ) {
+			if ( OF_Possible( &ofOutfits[i], k ) && !strcmp( ofOutfits[i].looks[k], preset ) ) {
 				*outfit = i;
-				*bits = k;
+				*look = k;
 				return qtrue;
 			}
 		}
@@ -408,15 +530,14 @@ void CL_Outfit_SetLook( int i, int look, const char *preset ) {
 	OF_Save();
 }
 
-// a new one of the character played, that preset its regular look; its number, -1 when there are enough
-int CL_Outfit_New( const char *preset ) {
+// a new one of the character played, nothing linked yet; its number, -1 when there are enough
+int CL_Outfit_New( void ) {
 	if ( CL_Outfit_Count() >= OF_MAX )
 		return -1;
 	memset( &ofOutfits[ofNum], 0, sizeof( ofOutfits[0] ) );
 	ofOutfits[ofNum].character = CL_Characters_ActiveId();
-	Q_strncpyz( ofOutfits[ofNum].looks[0], preset, sizeof( ofOutfits[0].looks[0] ) );
+	ofOutfits[ofNum].hoodWith = 1;
 	ofNum++;
-	OF_Save();
 	return ofNum - 1;
 }
 
@@ -426,6 +547,40 @@ void CL_Outfit_Delete( int i ) {
 	memmove( &ofOutfits[i], &ofOutfits[i + 1], ( ofNum - i - 1 ) * sizeof( ofOutfits[0] ) );
 	ofNum--;
 	ofLastOutfit = ofLastBits = 0;
+	OF_Save();
+}
+
+// those nothing was linked in left out
+void CL_Outfit_Tidy( void ) {
+	for ( int i = CL_Outfit_Count() - 1; i >= 0; i-- ) {
+		qboolean any = qfalse;
+
+		for ( int k = 0; k < OF_LOOKS; k++ )
+			any = (qboolean)( any || ofOutfits[i].looks[k][0] );
+		if ( !any )
+			CL_Outfit_Delete( i );
+	}
+}
+
+// what the hood, or the mask, goes with
+const char *CL_Outfit_With( int i, qboolean mask ) {
+	int with;
+
+	if ( i < 0 || i >= ofNum )
+		return "";
+	with = mask ? ofOutfits[i].maskWith : ofOutfits[i].hoodWith;
+	return !with ? "on its own" : ofLinks[with].bit == OF_HOOD ? "with the hood" : va( mask ? "with the %s" : "part of the %s", ofCloaks[ofOutfits[i].cloak].noun );
+}
+
+void CL_Outfit_NextWith( int i, qboolean mask ) {
+	if ( i < 0 || i >= ofNum )
+		return;
+	if ( mask )
+		ofOutfits[i].maskWith = ( ofOutfits[i].maskWith + 1 ) % (int)ARRAY_LEN( ofLinks );
+	else if ( ofOutfits[i].hoodWith )
+		ofOutfits[i].hoodWith = 0;
+	else
+		OF_LinkHood( &ofOutfits[i] );
 	OF_Save();
 }
 
@@ -678,6 +833,7 @@ static void OF_Toggle( int bit ) {
 	const char *why, *to, *preset, *before;
 	char glm[MAX_QPATH * 2], skin[MAX_QPATH * 2];
 	int outfit, bits, want, gesture;
+	const ofOutfit_t *o;
 	qboolean on;
 
 	if ( cls.state != CA_ACTIVE ) {
@@ -690,27 +846,43 @@ static void OF_Toggle( int bit ) {
 	}
 	ofNext = 0;
 	if ( !OF_Find( &outfit, &bits ) ) {
-		Com_Printf( S_COLOR_YELLOW "What you wear isn't in an outfit yet. Pick the presets to change between in /outfits\n" );
+		Com_Printf( S_COLOR_YELLOW "What you wear isn't linked to anything yet. Link the presets to change between in /outfits\n" );
 		CL_Presets_OpenOutfits( qtrue );
 		return;
 	}
+	o = &ofOutfits[outfit];
 	want = bits ^ bit;
-	// the cloak off takes its hood with it; on, over a hood that's up, it stays up if there's a look for it
-	if ( bit == OF_CLOAK && ( !( want & OF_CLOAK ) || !CL_Outfit_Look( outfit, want )[0] ) )
+	on = (qboolean)( ( want & bit ) != 0 );
+	if ( on && !OF_Possible( o, want ) ) {
+		const int need = ofLinks[bit == OF_HOOD ? o->hoodWith : o->maskWith].bit;
+
+		if ( need == OF_CLOAK )
+			Com_Printf( S_COLOR_YELLOW "The %s goes with the %s: put it on first, with %s\n", bit == OF_HOOD ? "hood" : ofMasks[o->mask].noun,
+				ofCloaks[o->cloak].noun, ofCloaks[o->cloak].command );
+		else
+			Com_Printf( S_COLOR_YELLOW "The %s goes with the hood: put it up first, with /hood\n", ofMasks[o->mask].noun );
+		return;
+	}
+	// what goes with it comes off with it: the hood, and then the mask with that
+	if ( ( want & OF_HOOD ) && !OF_Possible( o, want & ~OF_MASK ) )
 		want &= ~OF_HOOD;
+	if ( !OF_Possible( o, want ) )
+		want &= ~OF_MASK;
+	// the cloak on or off under a hood on its own that's up, and there's no preset of that: the hood goes down
+	if ( bit == OF_CLOAK && ( want & OF_HOOD ) && !CL_Outfit_Look( outfit, want )[0] && OF_Possible( o, want & ~OF_HOOD ) )
+		want &= ~OF_HOOD;
+	// a cloak there's only a preset of with its hood up
+	if ( bit == OF_CLOAK && on && o->hoodWith && !CL_Outfit_Look( outfit, want )[0] && CL_Outfit_Look( outfit, want | OF_HOOD )[0] )
+		want |= OF_HOOD;
 	preset = CL_Outfit_Look( outfit, want );
 	before = CL_Outfit_Look( outfit, bits );
-	on = (qboolean)( ( want & bit ) != 0 );
 	if ( !preset[0] ) {
-		if ( bit == OF_HOOD && on && !( bits & OF_CLOAK ) && CL_Outfit_Look( outfit, want | OF_CLOAK )[0] )
-			Com_Printf( S_COLOR_YELLOW "Put your cloak on first, with /cloak\n" );
-		else
-			Com_Printf( S_COLOR_YELLOW "This outfit has no preset for \"%s\". Pick one in /outfits\n", OF_LookName( want ) );
+		Com_Printf( S_COLOR_YELLOW "No preset is linked as \"%s\" yet. Link one in /outfits\n", OF_LookName( o, want ) );
 		return;
 	}
 	to = CL_Presets_Model( preset );
 	if ( !OF_SkinPath( to, glm, skin, sizeof( glm ) ) ) {
-		Com_Printf( S_COLOR_YELLOW "The skin %s isn't here any more. Pick another preset in /outfits\n", to );
+		Com_Printf( S_COLOR_YELLOW "The skin %s isn't here any more. Link another preset in /outfits\n", to );
 		return;
 	}
 	if ( ( why = OF_CantNow() ) != NULL ) {
@@ -754,10 +926,10 @@ void CL_Outfit_Disconnect( void ) {
 }
 
 void CL_Outfit_Init( void ) {
-	Cmd_AddCommand( "outfits", OF_Outfits_f, "Pick the presets /hood, /cloak and /mask change between" );
-	Cmd_AddCommand( "hood", OF_Hood_f, "Your hood up or down: the presets picked in /outfits" );
-	Cmd_AddCommand( "cloak", OF_Cloak_f, "Your cloak or robe on or off: the presets picked in /outfits" );
+	Cmd_AddCommand( "outfits", OF_Outfits_f, "Link the presets /hood, /cloak and /mask change between" );
+	Cmd_AddCommand( "hood", OF_Hood_f, "Your hood up or down: the presets linked in /outfits" );
+	Cmd_AddCommand( "cloak", OF_Cloak_f, "Your cloak or robe on or off: the presets linked in /outfits" );
 	Cmd_AddCommand( "robe", OF_Cloak_f, "The same as /cloak" );
-	Cmd_AddCommand( "mask", OF_Mask_f, "Your mask, helmet, scarf or blindfold on or off: the presets picked in /outfits" );
+	Cmd_AddCommand( "mask", OF_Mask_f, "Your mask, helmet, scarf or blindfold on or off: the presets linked in /outfits" );
 	Cmd_AddCommand( "helmet", OF_Mask_f, "The same as /mask" );
 }

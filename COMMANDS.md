@@ -234,8 +234,8 @@ The console commands, keys and settings this client adds. What each feature does
 - `/presets` opens or closes them (the in-game menu's TOOLS)
 - `/presets save` saves who you are now as a preset; `/presets list` lists them, numbered (`*` a favorite); `/presets <number>` makes you that one
 - `/skinselect` the skins of your model, to wear in a click; `/skinselect <model>` another model's
-- `/outfits` picks which of your character's presets the next three change between
-- `/hood` your hood up or down; `/cloak` (or `/robe`) your cloak on or off; `/mask` (or `/helmet`) your mask on or off
+- `/outfits` links your character's presets together, for the next three to change between
+- `/hood` your hood up or down, the cloak stays on; `/cloak` (or `/robe`) your cloak on, or off with its hood; `/mask` (or `/helmet`) your mask on or off
 - `/assetmanager` what's on the map and the pk3 each is from; `/assetmanager scan` asks the server again; `/assetmanager list` prints it; `/assetmanager build [name]` packs the custom ones checked into `assetpacks/<name>.pk3`
 - `/quickconnect connect <1-4>` goes to JEDI Temple, Grounds, Region or Galaxy; `/quickconnect refresh` asks them for their map and players; `/quickconnect` lists them
 - `/adminflags` noclip, nodraw, nonsolid and notarget as known for you; `/adminflags reset` all taken as off

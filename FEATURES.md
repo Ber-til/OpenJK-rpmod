@@ -683,11 +683,12 @@ Characters saved, and swapped to in one click: for missions, or anyone you play.
 
 Your hood, cloak and mask on and off with a gesture, each look one of your character's presets.
 
-- `/outfits`, or the **Outfits** tab of the presets' window, has a page for each outfit of the character you play, with a card for each look: **Regular**, **Hood up**, **Cloak**, **Cloak, hood up**, and the same four with the **Mask**. Set the ones you have; the others stay empty
-- **Pick** on a card shows the character's presets to choose from; **As worn** takes who you are now, saved as a preset if it isn't one; **Clear** empties it. A click on the card wears it at once
-- **Cloak** and **Mask** at the top say how it comes off: a robe with sleeves, a cloak, one with a clasp at the neck or held at the shoulders; a mask, a helmet, a scarf or a blindfold
-- `/hood`, `/cloak` (or `/robe`) and `/mask` (or `/helmet`) change between them, best on a key. The outfit is the one with the preset you wear; its colours, sabers and holster come with it. A name you changed by hand stays, unless the two presets have different names
-- Taking the cloak off takes its hood down with it. Without a look for the hood alone, `/hood` asks you to put the cloak on first
+- **Link** on a preset's card asks how that preset looks, and you click its place: **Base**, **Robe on**, **Hood up**, and the same with the **Mask**. Set the ones you have; the others stay empty. A linked preset says its place on its card, and `/outfits` opens the links of what you wear
+- The first button at the top says what you put on: a robe with sleeves, a cloak, one with a clasp at the neck or held at the shoulders. Another says what's on your face: a mask, a helmet, a scarf or a blindfold. The cards are named after them
+- **Hood** says whether it's **part of the robe** (it needs the robe on, and comes off with it) or **on its own** (up and down with the robe or without). The mask is on its own, or goes with the robe or with the hood
+- `/robe` (or `/cloak`) puts the robe on with its hood down, `/hood` raises and lowers the hood and leaves the robe on, `/robe` again takes both off, back to your base. `/mask` (or `/helmet`) puts the mask on and off. Best on keys
+- In the links, **Pick** chooses from the character's presets; **As worn** takes who you are now, saved as a preset if it isn't one; **Clear** empties a card. A click on a card wears it at once. **New outfit** starts another set
+- Colours, sabers and holster come with each preset. What you changed by hand (your name, a saber) stays, unless the two presets have different ones
 - Stand still, with your weapon away. If you walk off halfway, the gesture ends and you change all the same
 - Everyone sees you change. The gesture is seen by those with this client, when your game is linked (`/c1b3r link`); if not, only by you
 - Asked for again while a gesture plays, the next one follows it: `cloak; hood` on one key puts on both

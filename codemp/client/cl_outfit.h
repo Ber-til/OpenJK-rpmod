@@ -31,14 +31,22 @@ class CGhoul2Info_v;
 #define OF_MAX		32
 
 int			CL_Outfit_Count( void );
-const char	*CL_Outfit_LookName( int look );
+const char	*CL_Outfit_LookName( int i, int look );
+const char	*CL_Outfit_LookHow( int i, int look );		// the commands that come to it
+const char	*CL_Outfit_Help( int i );					// what the commands do with it
+qboolean	CL_Outfit_Possible( int i, int look );		// not a hood without the cloak it's part of...
 qboolean	CL_Outfit_Mine( int i );					// of the character played, or none is
 const char	*CL_Outfit_Look( int i, int look );		// its preset's id, "" not set
 void		CL_Outfit_SetLook( int i, int look, const char *preset );
-int			CL_Outfit_New( const char *preset );		// its number, -1 when there are OF_MAX
+int			CL_Outfit_New( void );					// its number, -1 when there are OF_MAX
+void		CL_Outfit_Tidy( void );					// the empty ones out
 void		CL_Outfit_Delete( int i );
 const char	*CL_Outfit_Kind( int i, qboolean mask );	// how its cloak, or its mask, comes off
 void		CL_Outfit_NextKind( int i, qboolean mask );
+const char	*CL_Outfit_With( int i, qboolean mask );	// what its hood, or its mask, goes with
+void		CL_Outfit_NextWith( int i, qboolean mask );
+int			CL_Outfit_WornLook( int i );			// the look of it you wear, -1 none
+qboolean	CL_Outfit_Linked( const char *preset, int *outfit, int *look );
 int			CL_Outfit_Worn( void );					// the outfit you wear a look of, -1 none
 
 void		CL_Outfit_PoseBody( int client, CGhoul2Info_v &g2, int standFrame );
@@ -57,5 +65,5 @@ int			CL_Presets_Find( const char *id );		// its place, -1 none
 const char	*CL_Presets_Model( const char *id );
 qboolean	CL_Presets_Wears( const char *id );		// it's what you wear, the name aside
 void		CL_Presets_Wear( const char *id, const char *before );
-// the Outfits tab; make: a new outfit when what you wear is in none
+// the presets' links; make: what you wear isn't linked, say so
 void		CL_Presets_OpenOutfits( qboolean make );
