@@ -2332,8 +2332,7 @@ void CL_Inventory_CharEvent( int ch ) {
 }
 
 void CL_Inventory_MouseEvent( int dx, int dy ) {
-	inv.cursorX = Com_Clamp( 0, SCREEN_WIDTH, inv.cursorX + dx );
-	inv.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, inv.cursorY + dy );
+	CL_MenuCursor( &inv.cursorX, &inv.cursorY, dx, dy );
 }
 
 // a field typed in first, then whom to give to, then closed

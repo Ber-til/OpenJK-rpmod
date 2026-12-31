@@ -4427,8 +4427,7 @@ void CL_EffectManager_MouseEvent( int dx, int dy ) {
 		em.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, em.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	em.cursorX = Com_Clamp( 0, SCREEN_WIDTH, em.cursorX + dx );
-	em.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, em.cursorY + dy );
+	CL_MenuCursor( &em.cursorX, &em.cursorY, dx, dy );
 }
 
 // escape backs out one level: picker, a text box, the world, then the manager

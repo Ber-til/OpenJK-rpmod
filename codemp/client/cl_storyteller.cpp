@@ -6530,8 +6530,7 @@ void CL_Storyteller_CharEvent( int ch ) {
 }
 
 void CL_Storyteller_MouseEvent( int dx, int dy ) {
-	st.cursorX = Com_Clamp( 0, SCREEN_WIDTH, st.cursorX + dx );
-	st.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, st.cursorY + dy );
+	CL_MenuCursor( &st.cursorX, &st.cursorY, dx, dy );
 }
 
 // escape backs out one level: a popup, a text box, then the storyteller

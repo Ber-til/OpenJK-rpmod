@@ -1486,8 +1486,7 @@ void CL_Characters_CharEvent( int ch_ ) {
 }
 
 void CL_Characters_MouseEvent( int dx, int dy ) {
-	ch.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ch.cursorX + dx );
-	ch.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ch.cursorY + dy );
+	CL_MenuCursor( &ch.cursorX, &ch.cursorY, dx, dy );
 }
 
 // the name typed in first, then sharing, then closed

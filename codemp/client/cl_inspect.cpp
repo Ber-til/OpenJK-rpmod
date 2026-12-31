@@ -1449,8 +1449,7 @@ void CL_Inspect_CharEvent( int ch ) {
 }
 
 void CL_Inspect_MouseEvent( int dx, int dy ) {
-	ins.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ins.cursorX + dx );
-	ins.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ins.cursorY + dy );
+	CL_MenuCursor( &ins.cursorX, &ins.cursorY, dx, dy );
 }
 
 // a field typed in first, then the edit (kept for Save), then closed

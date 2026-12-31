@@ -1409,8 +1409,7 @@ void CL_Feedback_CharEvent( int ch ) {
 }
 
 void CL_Feedback_MouseEvent( int dx, int dy ) {
-	fb.cursorX = Com_Clamp( 0, SCREEN_WIDTH, fb.cursorX + dx );
-	fb.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, fb.cursorY + dy );
+	CL_MenuCursor( &fb.cursorX, &fb.cursorY, dx, dy );
 }
 
 void CL_Feedback_Escape( void ) {

@@ -850,8 +850,7 @@ qboolean SB_MouseEvent( int dx, int dy ) {
 		sb.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, sb.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return qtrue;
 	}
-	sb.cursorX = Com_Clamp( 0.0f, (float)SCREEN_WIDTH, sb.cursorX + dx * 0.6f );
-	sb.cursorY = Com_Clamp( 0.0f, (float)SCREEN_HEIGHT, sb.cursorY + dy * 0.6f );
+	CL_MenuCursor( &sb.cursorX, &sb.cursorY, dx * 0.6f, dy * 0.6f );
 	return qtrue;
 }
 

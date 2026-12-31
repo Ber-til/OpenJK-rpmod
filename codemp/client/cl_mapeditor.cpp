@@ -5658,8 +5658,7 @@ void CL_MapEditor_MouseEvent( int dx, int dy ) {
 		me.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		me.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, me.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 	} else {
-		me.cursorX = Com_Clamp( 0, SCREEN_WIDTH, me.cursorX + dx );
-		me.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, me.cursorY + dy );
+		CL_MenuCursor( &me.cursorX, &me.cursorY, dx, dy );
 	}
 }
 

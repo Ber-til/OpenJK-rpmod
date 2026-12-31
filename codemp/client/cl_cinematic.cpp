@@ -4721,8 +4721,7 @@ void CL_RpCinematic_EditorMouseEvent( int dx, int dy ) {
 		cm.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		cm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, cm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 	} else {
-		cm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, cm.cursorX + dx );
-		cm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, cm.cursorY + dy );
+		CL_MenuCursor( &cm.cursorX, &cm.cursorY, dx, dy );
 	}
 }
 

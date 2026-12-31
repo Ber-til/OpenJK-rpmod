@@ -500,6 +500,7 @@ qboolean CL_CheckPaused(void);
 
 void CL_DrawEngineMenus( void );
 void CL_UpdateCursorPosition( int dx, int dy );
+void CL_MenuCursor( float *x, float *y, float dx, float dy );
 void CL_CursorButton( int key );
 
 //

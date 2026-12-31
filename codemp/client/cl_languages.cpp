@@ -1081,8 +1081,7 @@ void CL_Languages_CharEvent( int ch ) {
 }
 
 void CL_Languages_MouseEvent( int dx, int dy ) {
-	lg.cursorX = Com_Clamp( 0, SCREEN_WIDTH, lg.cursorX + dx );
-	lg.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, lg.cursorY + dy );
+	CL_MenuCursor( &lg.cursorX, &lg.cursorY, dx, dy );
 }
 
 void CL_Languages_Escape( void ) {

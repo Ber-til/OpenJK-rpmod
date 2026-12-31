@@ -1069,12 +1069,53 @@ void CL_KeyMove( usercmd_t *cmd ) {
 	cmd->upmove = ClampChar( up );
 }
 
+// OpenJK-rpmod: a menu's cursor moved, on its 640 x 480. Pushed on past the side of the screen, in
+// borderless, it goes on to the monitor there
+void CL_MenuCursor( float *x, float *y, float dx, float dy ) {
+	const float wantX = *x + dx, wantY = *y + dy;
+
+	*x = Com_Clamp( 0, SCREEN_WIDTH, wantX );
+	*y = Com_Clamp( 0, SCREEN_HEIGHT, wantY );
+	IN_MousePush( wantX - *x, wantY - *y, *x, *y );
+}
+
+// the UI module keeps its cursor to itself: where it can be at the least and at the most, which is
+// where it is once it has been against the sides
+static qboolean uiCursorKnown;
+
+static void CL_UICursor( int dx, int dy ) {
+	static float lowX, lowY, highX, highY;
+	float overX = 0, overY = 0;
+
+	if ( !uiCursorKnown ) {
+		uiCursorKnown = qtrue;
+		lowX = lowY = 0;
+		highX = SCREEN_WIDTH;
+		highY = SCREEN_HEIGHT;
+	}
+	if ( dx < 0 )
+		overX = Q_min( highX + dx, 0.0f );
+	else if ( dx > 0 )
+		overX = Q_max( lowX + dx - SCREEN_WIDTH, 0.0f );
+	if ( dy < 0 )
+		overY = Q_min( highY + dy, 0.0f );
+	else if ( dy > 0 )
+		overY = Q_max( lowY + dy - SCREEN_HEIGHT, 0.0f );
+	lowX = Com_Clamp( 0, SCREEN_WIDTH, lowX + dx );
+	highX = Com_Clamp( 0, SCREEN_WIDTH, highX + dx );
+	lowY = Com_Clamp( 0, SCREEN_HEIGHT, lowY + dy );
+	highY = Com_Clamp( 0, SCREEN_HEIGHT, highY + dy );
+	IN_MousePush( overX, overY, ( lowX + highX ) * 0.5f, ( lowY + highY ) * 0.5f );
+}
+
 /*
 =================
 CL_MouseEvent
 =================
 */
 void CL_MouseEvent( int dx, int dy, int time ) {
+	if ( !( Key_GetCatcher() & KEYCATCH_UI ) )
+		uiCursorKnown = qfalse;
 	// the console down, full screen: its cursor
 	if ( Con_MouseMove( dx, dy ) )
 		return;
@@ -1105,6 +1146,7 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		CL_Feedback_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_UI ) {
 		UIVM_MouseEvent( dx, dy );
+		CL_UICursor( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_MODELMANAGER ) {
 		CL_ModelManager_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_NPCMANAGER ) {

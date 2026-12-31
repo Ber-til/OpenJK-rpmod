@@ -391,6 +391,10 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 		}
 	}
 
+	// the monitor asked for, not the one the last window was on
+	if ( borderless && r_borderlessMonitor->integer > 0 && r_borderlessMonitor->integer <= SDL_GetNumVideoDisplays() )
+		display = r_borderlessMonitor->integer - 1;
+
 	if( display >= 0 && SDL_GetDesktopDisplayMode( display, &desktopMode ) == 0 )
 	{
 		displayAspect = (float)desktopMode.w / (float)desktopMode.h;
@@ -441,6 +445,19 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 		y = bounds.y + ( desktopMode.h / 2 ) - ( glConfig->vidHeight / 2 );
 	}
 
+#ifdef _WIN32
+	if ( borderless )
+	{
+		SDL_Rect bounds;
+
+		if ( SDL_GetDisplayBounds( Q_max( display, 0 ), &bounds ) == 0 )
+		{
+			x = bounds.x;
+			y = bounds.y;
+		}
+	}
+#endif
+
 	// Destroy existing state if it exists
 	if( opengl_context != NULL )
 	{
@@ -468,7 +485,14 @@ static rserr_t GLimp_SetMode(glconfig_t *glConfig, const windowDesc_t *windowDes
 	}
 	else if( borderless )
 	{
+#ifdef _WIN32
+		// a plain window over the monitor. SDL's own (FULLSCREEN_DESKTOP) puts itself in front again
+		// each time the mouse is let go (WIN_SetWindowGrab), and so takes the mouse back from
+		// whatever was gone to
+		flags |= SDL_WINDOW_BORDERLESS;
+#else
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 		glConfig->isFullscreen = qfalse;
 	}
 	else

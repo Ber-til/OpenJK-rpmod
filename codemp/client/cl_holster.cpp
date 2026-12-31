@@ -2500,8 +2500,7 @@ void CL_Holster_MouseEvent( int dx, int dy ) {
 		he.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, he.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	he.cursorX = Com_Clamp( 0, SCREEN_WIDTH, he.cursorX + dx );
-	he.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, he.cursorY + dy );
+	CL_MenuCursor( &he.cursorX, &he.cursorY, dx, dy );
 }
 
 // the search typed in first, then closed (what's not saved stays, till it's opened again)

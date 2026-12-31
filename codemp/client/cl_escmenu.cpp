@@ -1267,8 +1267,7 @@ void CL_EscMenu_CharEvent( int ch ) {
 }
 
 void CL_EscMenu_MouseEvent( int dx, int dy ) {
-	em.cursorX = Com_Clamp( 0, SCREEN_WIDTH, em.cursorX + dx );
-	em.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, em.cursorY + dy );
+	CL_MenuCursor( &em.cursorX, &em.cursorY, dx, dy );
 }
 
 // Esc: the search cleared, then a panel put away, then the menu

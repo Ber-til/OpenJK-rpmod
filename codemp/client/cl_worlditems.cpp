@@ -3111,8 +3111,7 @@ void CL_WorldItems_MouseEvent( int dx, int dy ) {
 		we.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, we.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	we.cursorX = Com_Clamp( 0, SCREEN_WIDTH, we.cursorX + dx );
-	we.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, we.cursorY + dy );
+	CL_MenuCursor( &we.cursorX, &we.cursorY, dx, dy );
 }
 
 // typing stopped first, then a thing let go, then closed

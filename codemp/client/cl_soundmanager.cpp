@@ -1305,8 +1305,7 @@ void CL_SoundManager_CharEvent( int ch ) {
 }
 
 void CL_SoundManager_MouseEvent( int dx, int dy ) {
-	sm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sm.cursorX + dx );
-	sm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sm.cursorY + dy );
+	CL_MenuCursor( &sm.cursorX, &sm.cursorY, dx, dy );
 }
 
 // escape backs out one level: the player list, a text box, then the manager

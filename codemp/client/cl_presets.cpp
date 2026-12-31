@@ -1442,8 +1442,7 @@ void CL_Presets_CharEvent( int ch ) {
 }
 
 void CL_Presets_MouseEvent( int dx, int dy ) {
-	pr.cursorX = Com_Clamp( 0, SCREEN_WIDTH, pr.cursorX + dx );
-	pr.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, pr.cursorY + dy );
+	CL_MenuCursor( &pr.cursorX, &pr.cursorY, dx, dy );
 }
 
 // out of the search first, then a model's skins back to the models, then closed

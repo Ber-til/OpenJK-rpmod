@@ -1103,6 +1103,7 @@ The game over the whole monitor, as easy to leave as a window.
 - **Display Mode** in Setup's video settings: **Window**, **Borderless** or **Full Screen**
 - Borderless always has the desktop's own resolution, whatever the video mode or the custom width and height
 - Alt+Tab is instant, the game stays in view while you do something on another monitor, and other windows can go over it. With the console open the mouse can leave it, as in a window
+- With another monitor beside it, a menu's cursor goes over there too: push it on past the side of the screen. Move the mouse back over the game, or close the menu, and it's the game's again. While you play the mouse stays in the game
 - It covers the monitor the game is on; `r_borderlessMonitor 1`, `2`... picks one
 - Alt+Enter goes between a window and borderless, or full screen, whichever you had
 - In the console: `r_fullscreen 2`, then `vid_restart`

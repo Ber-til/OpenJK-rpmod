@@ -763,6 +763,5 @@ void CL_AssetPanel_KeyEvent( int key ) {
 }
 
 void CL_AssetPanel_MouseEvent( int dx, int dy ) {
-	ap.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ap.cursorX + dx );
-	ap.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ap.cursorY + dy );
+	CL_MenuCursor( &ap.cursorX, &ap.cursorY, dx, dy );
 }

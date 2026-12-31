@@ -2513,8 +2513,7 @@ void CL_ShaderManager_MouseEvent( int dx, int dy ) {
 		sm.camAng[YAW] -= dx * cl_sensitivity->value * m_yaw->value;
 		sm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, sm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 	} else if ( sm.state == SM_EDIT ) {
-		sm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sm.cursorX + dx );
-		sm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sm.cursorY + dy );
+		CL_MenuCursor( &sm.cursorX, &sm.cursorY, dx, dy );
 	}
 }
 

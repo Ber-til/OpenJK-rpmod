@@ -1013,8 +1013,7 @@ void CL_SkyComposer_MouseEvent( int dx, int dy ) {
 		cl.viewangles[PITCH] = Com_Clamp( -89.0f, 89.0f, cl.viewangles[PITCH] + Cvar_VariableValue( "m_pitch" ) * dy * sens );
 		return;
 	}
-	sw.cursorX = Com_Clamp( 0, SCREEN_WIDTH, sw.cursorX + dx );
-	sw.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, sw.cursorY + dy );
+	CL_MenuCursor( &sw.cursorX, &sw.cursorY, dx, dy );
 }
 
 void CL_SkyComposer_CharEvent( int ch ) {

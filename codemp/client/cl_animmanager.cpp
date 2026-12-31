@@ -2299,8 +2299,7 @@ void CL_AnimManager_CharEvent( int ch ) {
 }
 
 void CL_AnimManager_MouseEvent( int dx, int dy ) {
-	am.cursorX = Com_Clamp( 0, SCREEN_WIDTH, am.cursorX + dx );
-	am.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, am.cursorY + dy );
+	CL_MenuCursor( &am.cursorX, &am.cursorY, dx, dy );
 }
 
 void CL_AnimManager_Escape( void ) {

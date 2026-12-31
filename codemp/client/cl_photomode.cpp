@@ -1248,8 +1248,7 @@ void CL_PhotoMode_MouseEvent( int dx, int dy ) {
 		ph.ang[PITCH] = Com_Clamp( -89.0f, 89.0f, ph.ang[PITCH] + Cvar_VariableValue( "m_pitch" ) * dy * sens );
 		return;
 	}
-	ph.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ph.cursorX + dx );
-	ph.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ph.cursorY + dy );
+	CL_MenuCursor( &ph.cursorX, &ph.cursorY, dx, dy );
 }
 
 void CL_PhotoMode_Escape( void ) {

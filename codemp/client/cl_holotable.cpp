@@ -1832,8 +1832,7 @@ void CL_HoloTable_CharEvent( int ch ) {
 }
 
 void CL_HoloTable_MouseEvent( int dx, int dy ) {
-	ht.cursorX = Com_Clamp( 0, SCREEN_WIDTH, ht.cursorX + dx );
-	ht.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, ht.cursorY + dy );
+	CL_MenuCursor( &ht.cursorX, &ht.cursorY, dx, dy );
 }
 
 /*

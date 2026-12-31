@@ -3763,8 +3763,7 @@ void CL_NpcManager_MouseEvent( int dx, int dy ) {
 		nm.camAng[PITCH] = Com_Clamp( -89.0f, 89.0f, nm.camAng[PITCH] + dy * cl_sensitivity->value * m_pitch->value );
 		return;
 	}
-	nm.cursorX = Com_Clamp( 0, SCREEN_WIDTH, nm.cursorX + dx );
-	nm.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, nm.cursorY + dy );
+	CL_MenuCursor( &nm.cursorX, &nm.cursorY, dx, dy );
 }
 
 // escape backs out one level: picker, picking, a text box, then the manager

@@ -1233,8 +1233,7 @@ void CL_RadialMenu_CharEvent( int ch ) {
 }
 
 void CL_RadialMenu_SettingsMouseEvent( int dx, int dy ) {
-	rs.cursorX = Com_Clamp( 0, SCREEN_WIDTH, rs.cursorX + dx );
-	rs.cursorY = Com_Clamp( 0, SCREEN_HEIGHT, rs.cursorY + dy );
+	CL_MenuCursor( &rs.cursorX, &rs.cursorY, dx, dy );
 }
 
 // escape backs out one level: the key waited on, a text box, then the settings

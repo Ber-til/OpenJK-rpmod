@@ -705,8 +705,7 @@ Typing and the mouse
 */
 
 void CL_ChatBox_MouseEvent( int dx, int dy ) {
-	cb.cx = Com_Clamp( 0, SCREEN_WIDTH, cb.cx + dx );
-	cb.cy = Com_Clamp( 0, SCREEN_HEIGHT, cb.cy + dy );
+	CL_MenuCursor( &cb.cx, &cb.cy, dx, dy );
 }
 
 // a key while typing in the box: qtrue taken here; the rest edit the line as the game's prompt does

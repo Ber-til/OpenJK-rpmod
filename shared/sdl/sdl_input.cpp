@@ -445,6 +445,22 @@ static bool IN_WholeScreen( void )
 	return fullscreen && fullscreen != 2;
 }
 
+// the window is the one in front. On Windows by its own word too: minimized or behind another, the
+// mouse is never held, whatever SDL last heard
+static bool IN_HasFocus( void )
+{
+	if( !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
+		return false;
+#ifdef _WIN32
+	SDL_SysWMinfo info;
+
+	SDL_VERSION( &info.version );
+	if( SDL_GetWindowWMInfo( SDL_window, &info ) )
+		return !IsIconic( info.info.win.window ) && GetForegroundWindow( ) == info.info.win.window;
+#endif
+	return true;
+}
+
 /*
 ===============
 IN_ActivateMouse
@@ -512,6 +528,10 @@ static void IN_DeactivateMouse( void )
 		if( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_MOUSE_FOCUS )
 			SDL_WarpMouseInWindow( SDL_window, cls.glconfig.vidWidth / 2, cls.glconfig.vidHeight / 2 );
 
+#ifdef _WIN32
+		// SDL keeps its fence, a point in the middle of the window, if Windows gives it back changed
+		ClipCursor( NULL );
+#endif
 		mouseActive = qfalse;
 	}
 }
@@ -1424,6 +1444,88 @@ int IN_MousePosition( int *x, int *y ) {
 	return 1;
 }
 
+/*
+===============
+IN_MousePush
+
+Borderless with another monitor beside it: a menu's cursor pushed on past the side of the screen
+(x, y: how far past it this move went; the cursor on 640 x 480) goes over to that monitor. The mouse
+is Windows' till it comes back over the game, or the menus are closed. While playing there's no
+cursor to push, so the mouse can't get out in a fight
+===============
+*/
+#define PUSH_DISTANCE	100		// how far on past the side
+
+static bool mouseAway;			// on another monitor, let go by a push
+
+// the monitor the game covers. qfalse: not borderless
+static qboolean IN_BorderlessBounds( SDL_Rect *r ) {
+	if ( !SDL_window || Cvar_VariableIntegerValue( "r_fullscreen" ) != 2 )
+		return qfalse;
+	SDL_GetWindowPosition( SDL_window, &r->x, &r->y );
+	SDL_GetWindowSize( SDL_window, &r->w, &r->h );
+	return (qboolean)( r->w > 0 && r->h > 0 );
+}
+
+void IN_MousePush( float x, float y, float cursorX, float cursorY ) {
+	static float pushX, pushY;
+	SDL_Rect r;
+
+	// off the side, or pushed the other way: from the start again
+	pushX = x && x * pushX >= 0 ? pushX + x : x;
+	pushY = y && y * pushY >= 0 ? pushY + y : y;
+	if ( fabs( pushX ) < PUSH_DISTANCE && fabs( pushY ) < PUSH_DISTANCE )
+		return;
+	// nothing dragged past the side
+	if ( !mouseActive || SDL_GetRelativeMouseMode() != SDL_TRUE || SDL_GetMouseState( NULL, NULL ) || !IN_BorderlessBounds( &r ) )
+		return;
+
+	const bool across = fabs( pushX ) >= PUSH_DISTANCE;
+	SDL_Point p;
+
+	if ( across ) {
+		p.x = pushX < 0 ? r.x - 2 : r.x + r.w + 1;
+		p.y = r.y + (int)( Com_Clamp( 0, 1, cursorY / SCREEN_HEIGHT ) * ( r.h - 1 ) );
+	} else {
+		p.x = r.x + (int)( Com_Clamp( 0, 1, cursorX / SCREEN_WIDTH ) * ( r.w - 1 ) );
+		p.y = pushY < 0 ? r.y - 2 : r.y + r.h + 1;
+	}
+	for ( int i = 0; i < SDL_GetNumVideoDisplays(); i++ ) {
+		SDL_Rect d;
+
+		if ( SDL_GetDisplayBounds( i, &d ) != 0 )
+			continue;
+		// beside the game on that side, if not at that very height: as near as it goes
+		if ( across ? ( p.x < d.x || p.x >= d.x + d.w || d.y >= r.y + r.h || d.y + d.h <= r.y )
+			: ( p.y < d.y || p.y >= d.y + d.h || d.x >= r.x + r.w || d.x + d.w <= r.x ) )
+			continue;
+		p.x = Com_Clampi( d.x, d.x + d.w - 1, p.x );
+		p.y = Com_Clampi( d.y, d.y + d.h - 1, p.y );
+		pushX = pushY = 0;
+		mouseAway = true;
+		IN_DeactivateMouse();
+#ifdef _WIN32
+		ClipCursor( NULL );
+#endif
+		SDL_WarpMouseGlobal( p.x, p.y );
+		return;
+	}
+}
+
+// still over there: not come back over the game, nor all its menus closed
+static bool IN_MouseAway( void ) {
+	SDL_Rect r;
+	SDL_Point p;
+
+	if ( !mouseAway )
+		return false;
+	SDL_GetGlobalMouseState( &p.x, &p.y );
+	if ( !Key_GetCatcher() || !IN_HasFocus()
+		|| !IN_BorderlessBounds( &r ) || SDL_PointInRect( &p, &r ) )
+		mouseAway = false;
+	return mouseAway;
+}
+
 void IN_Frame (void) {
 	qboolean loading;
 	const char *reason;
@@ -1445,11 +1547,17 @@ void IN_Frame (void) {
 		IN_DeactivateMouse( );
 		reason = "loading, in a window";
 	}
-	else if( !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
+	else if( !IN_HasFocus( ) )
 	{
 		// Window not got focus
 		IN_DeactivateMouse( );
 		reason = "the window doesn't have the focus";
+	}
+	else if( IN_MouseAway( ) )
+	{
+		// pushed over to another monitor
+		IN_DeactivateMouse( );
+		reason = "pushed over to another monitor";
 	}
 	else
 	{
